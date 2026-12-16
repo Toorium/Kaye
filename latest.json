@@ -1,12 +1,12 @@
 {
-    "version":  "0.1.5",
-    "notes":  "New: a Rigging tab (join parts with Motor6Ds, move pivots, parts and attachments), reference pictures, GIFs and videos that play with the timeline, move and rotate snapping, F11 fullscreen, and a faster timeline and graph. Deleting a joint now keeps its limb. Kaye now uses the Kaye License: updating means you accept it. Read it at https://github.com/Toorium/Kaye/blob/main/LICENSE",
+    "version":  "0.1.7",
+    "notes":  "New: sounds on the timeline, a Spring modifier for hair, tails and capes, animation priority and markers in exports, a Breakdown slider, scaling keys, inserting and removing frames, preview ranges, key types and Stepped Preview, selection sets, motion paths you can drag, importing animations by ID or from the Curve Editor, and copying an animation to another rig, even from R6 to R15. It also fixes 37 bugs. Projects that use Spring need this version or newer.",
     "files":  [
                   {
                       "path":  "kaye.exe",
-                      "size":  43052032,
-                      "sha256":  "ef53bafbc764f12da69d2a4344e493a9c99f86e778f895385e13299084f09459",
-                      "url":  "https://github.com/Toorium/Kaye/releases/download/v0.1.5/kaye.exe"
+                      "size":  45234176,
+                      "sha256":  "d9d9040a774e221e225e4b6549c7381994158ef5a1b4af407987f296988edfca",
+                      "url":  "https://github.com/Toorium/Kaye/releases/download/v0.1.7/kaye.exe"
                   }
               ]
 }
