@@ -96,10 +96,8 @@ fn collect_sequence(dom: &WeakDom, r: Ref, rig: Option<RigId>, out: &mut Importe
     let Some(inst) = dom.get_by_ref(r) else {
         return;
     };
-    match inst.class.as_str() {
-        "KeyframeSequence" => out.sequences.push(Found { rig, sequence: sequences::read(dom, inst) }),
-        "CurveAnimation" => out.warnings.push(format!("\"{}\" is saved as curves, which Kaye can't read yet. Save it as keyframes in Studio.", inst.name)),
-        _ => {}
+    if let Some(sequence) = sequences::read_any(dom, inst) {
+        out.sequences.push(Found { rig, sequence });
     }
 }
 
@@ -488,6 +486,7 @@ fn build_rig(dom: &WeakDom, group: &Group, file_name: &str) -> (Scene, Vec<Strin
         model,
         folder: None,
         onion: None,
+        sets: Vec::new(),
         prepared: false,
         rigged: false,
     });

@@ -7,12 +7,15 @@
 //!
 //! Reading a sequence out of a file needs nothing from the scene. Putting it on a rig comes
 //! after, in `load`, since a file of nothing but sequences goes on a rig that's already open.
+//! Roblox's other format, CurveAnimation, is read in `curve_animations.rs` and loads here too.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rbx_dom_weak::{Instance, WeakDom};
+use rbx_types::Variant;
 
-use crate::animation::{Animation, CHANNELS, EaseDirection, EaseStyle, Easing, FrameNumber, Key, Track};
+use crate::animation::{Animation, CHANNELS, EaseDirection, EaseStyle, Easing, FrameNumber, Key, KeyKind, Marker, Priority, Track};
+use crate::curve_animations::{self, CurveRow};
 use crate::export::pose_name;
 use crate::import::{bool_prop, cframe_prop, enum_prop, float_prop};
 use crate::math::Xf;
@@ -50,13 +53,29 @@ pub struct Keyframe {
     /// In seconds, since the frame rate belongs to the project.
     pub time: f32,
     pub poses: Vec<PoseRow>,
+    /// Each marker's name and value.
+    pub markers: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Sequence {
     pub name: String,
     pub looping: bool,
+    pub priority: Option<Priority>,
+    /// A CurveAnimation only has these for its markers.
     pub keyframes: Vec<Keyframe>,
+    /// What a CurveAnimation moves.
+    pub curves: Vec<CurveRow>,
+    /// How many of its curves are saved in a way Kaye doesn't know.
+    pub unreadable: usize,
+}
+
+impl Sequence {
+    /// Everything it moves, by the name of what it hangs from and its own.
+    fn moved(&self) -> impl Iterator<Item = (Option<&str>, &str)> {
+        let poses = self.keyframes.iter().flat_map(|k| &k.poses).map(|p| (p.parent.as_deref(), p.name.as_str()));
+        poses.chain(self.curves.iter().map(|row| (row.parent.as_deref(), row.name.as_str())))
+    }
 }
 
 /// A sequence in a file, and where it was found.
@@ -68,7 +87,7 @@ pub struct Found {
     pub sequence: Sequence,
 }
 
-fn children<'a>(dom: &'a WeakDom, instance: &'a Instance) -> impl Iterator<Item = &'a Instance> {
+pub(crate) fn children<'a>(dom: &'a WeakDom, instance: &'a Instance) -> impl Iterator<Item = &'a Instance> {
     instance.children().iter().filter_map(|child| dom.get_by_ref(*child))
 }
 
@@ -88,15 +107,64 @@ fn read_pose(dom: &WeakDom, pose: &Instance, parent: Option<&str>, into: &mut Ve
     }
 }
 
+/// The latest a keyframe can be, in seconds. Only a damaged file goes past it, and frame
+/// numbers that far out would overflow.
+pub const LONGEST: f32 = 3600.0;
+
+/// An animation in either format, or `None` for anything else.
+pub fn read_any(dom: &WeakDom, inst: &Instance) -> Option<Sequence> {
+    match inst.class.as_str() {
+        "KeyframeSequence" => Some(read(dom, inst)),
+        "CurveAnimation" => Some(curve_animations::read(dom, inst)),
+        _ => None,
+    }
+}
+
 pub fn read(dom: &WeakDom, sequence: &Instance) -> Sequence {
-    let keyframes = children(dom, sequence).filter(|c| c.class == "Keyframe").map(|keyframe| {
+    let keyframes = children(dom, sequence).filter(|c| c.class == "Keyframe").filter_map(|keyframe| {
+        let time = float_prop(keyframe, "Time").unwrap_or(0.0).max(0.0);
+        if !(time <= LONGEST) {
+            return None;
+        }
         let mut poses = Vec::new();
         for pose in children(dom, keyframe).filter(|c| c.class == "Pose") {
             read_pose(dom, pose, None, &mut poses);
         }
-        Keyframe { time: float_prop(keyframe, "Time").unwrap_or(0.0).max(0.0), poses }
+        let value = |marker: &Instance| match marker.properties.get(&ustr::ustr("Value")) {
+            Some(Variant::String(text)) => text.clone(),
+            _ => String::new(),
+        };
+        let mut markers: Vec<(String, String)> = children(dom, keyframe).filter(|c| c.class == "KeyframeMarker").map(|m| (m.name.clone(), value(m))).collect();
+        // A keyframe named for `KeyframeReached` is a marker too, unless a marker on it has
+        // that name already, as Kaye's own exports do.
+        let name = keyframe.name.as_str();
+        if !name.is_empty() && name != "Keyframe" && !markers.iter().any(|(n, _)| n == name) {
+            markers.insert(0, (name.to_string(), String::new()));
+        }
+        Some(Keyframe { time, poses, markers })
     });
-    Sequence { name: sequence.name.clone(), looping: bool_prop(sequence, "Loop").unwrap_or(true), keyframes: keyframes.collect() }
+    let priority = enum_prop(sequence, "Priority").and_then(Priority::from_value);
+    Sequence { name: sequence.name.clone(), looping: bool_prop(sequence, "Loop").unwrap_or(true), priority, keyframes: keyframes.collect(), curves: Vec::new(), unreadable: 0 }
+}
+
+/// The sequence's markers, on the frames its keys go on.
+fn markers_of(sequence: &Sequence, fps: f32) -> Vec<Marker> {
+    let mut keyframes: Vec<&Keyframe> = sequence.keyframes.iter().collect();
+    keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
+    keyframes
+        .into_iter()
+        .flat_map(|k| {
+            let frame = (k.time * fps).round() as FrameNumber;
+            k.markers.iter().map(move |(name, value)| Marker { frame, name: name.clone(), value: value.clone() })
+        })
+        .collect()
+}
+
+/// Whether reading this sequence onto the rig keys anything, which is what decides whether
+/// importing the rig took it in.
+pub(crate) fn moves_rig(scene: &Scene, rig: RigId, sequence: &Sequence) -> bool {
+    let joints = Joints::of(scene, rig);
+    sequence.moved().any(|(parent, name)| joints.find(parent, name).is_some())
 }
 
 /// What Roblox really does with a Pose's easing, measured in Studio. Its Cubic runs the
@@ -130,7 +198,7 @@ fn jump_frame(direction: u32, frame: FrameNumber, next: FrameNumber) -> FrameNum
 }
 
 fn key(frame: FrameNumber, pose: Xf, easing: Easing) -> Key {
-    Key { frame, pose, value: 1.0, easing, handles: [None; CHANNELS], channels: crate::animation::ALL_CHANNELS }
+    Key { frame, pose, value: 1.0, easing, handles: [None; CHANNELS], channels: crate::animation::ALL_CHANNELS, kind: KeyKind::default() }
 }
 
 struct Step {
@@ -185,9 +253,9 @@ impl Joints {
         joints
     }
 
-    fn find(&self, pose: &PoseRow) -> Option<BoneId> {
-        let nested = pose.parent.as_ref().and_then(|parent| self.nested.get(&(parent.clone(), pose.name.clone())));
-        nested.or_else(|| self.named.get(&pose.name)).copied()
+    fn find(&self, parent: Option<&str>, name: &str) -> Option<BoneId> {
+        let nested = parent.and_then(|parent| self.nested.get(&(parent.to_owned(), name.to_owned())));
+        nested.or_else(|| self.named.get(name)).copied()
     }
 }
 
@@ -201,23 +269,18 @@ struct Placed {
 
 fn place(scene: &Scene, rig: RigId, sequence: &Sequence, fps: f32) -> Placed {
     let joints = Joints::of(scene, rig);
+    // HumanoidRootPart has a Pose and no joint.
+    let unknown: BTreeSet<&str> = sequence.moved().filter(|(parent, name)| joints.find(*parent, name).is_none() && !joints.parts.contains(*name)).map(|(_, name)| name).collect();
     let mut keyframes: Vec<&Keyframe> = sequence.keyframes.iter().collect();
     keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
     let mut steps: BTreeMap<BoneId, Vec<Step>> = BTreeMap::new();
-    let mut unknown = BTreeSet::new();
     // A range with no length has nowhere to put the playhead.
     let mut end = 1;
     for keyframe in keyframes {
         let frame = (keyframe.time * fps).round() as FrameNumber;
         end = end.max(frame);
         for pose in &keyframe.poses {
-            let Some(bone) = joints.find(pose) else {
-                // HumanoidRootPart has a Pose and no joint.
-                if !joints.parts.contains(&pose.name) {
-                    unknown.insert(pose.name.as_str());
-                }
-                continue;
-            };
+            let Some(bone) = joints.find(pose.parent.as_deref(), &pose.name) else { continue };
             let steps = steps.entry(bone).or_default();
             // Keys that round to one frame are as close as Kaye can get, and the later wins.
             if steps.last().is_some_and(|last| last.frame == frame) {
@@ -226,20 +289,28 @@ fn place(scene: &Scene, rig: RigId, sequence: &Sequence, fps: f32) -> Placed {
             steps.push(Step { frame, pose: pose.pose, style: pose.style, direction: pose.direction });
         }
     }
-    Placed { tracks: steps.iter().map(|(bone, steps)| (*bone, track_of(steps))).collect(), end, unknown: unknown.len() }
+    let mut tracks: BTreeMap<BoneId, Track> = steps.iter().map(|(bone, steps)| (*bone, track_of(steps))).collect();
+    for row in &sequence.curves {
+        let Some(bone) = joints.find(row.parent.as_deref(), &row.name) else { continue };
+        if let Some(track) = curve_animations::track_of(row, fps).filter(|_| !tracks.contains_key(&bone)) {
+            end = track.keys.last().map_or(end, |key| end.max(key.frame));
+            tracks.insert(bone, track);
+        }
+    }
+    Placed { tracks, end, unknown: unknown.len() }
 }
 
 /// The rig a loose sequence belongs on: the one whose joints it names the most of, looking
 /// at what came in the same file first. Ties go to the rig in focus, then the earliest.
 fn best_rig(scene: &Scene, sequence: &Sequence, first_new_rig: RigId, focus: Option<RigId>) -> Option<RigId> {
-    let names: Vec<&PoseRow> = sequence.keyframes.iter().flat_map(|k| &k.poses).collect();
+    let moved: BTreeSet<(Option<&str>, &str)> = sequence.moved().collect();
     let came_with_it = first_new_rig < scene.rigs.len();
     let rigs: Vec<RigId> = if came_with_it { (first_new_rig..scene.rigs.len()).collect() } else { focus.into_iter().chain(0..scene.rigs.len()).collect() };
     let mut best = None;
     let mut most = 0;
     for rig in rigs.into_iter().filter(|r| !scene.rigs[*r].removed) {
         let joints = Joints::of(scene, rig);
-        let found: BTreeSet<BoneId> = names.iter().filter_map(|pose| joints.find(pose)).collect();
+        let found: BTreeSet<BoneId> = moved.iter().filter_map(|(parent, name)| joints.find(*parent, name)).collect();
         if found.len() > most {
             most = found.len();
             best = Some(rig);
@@ -249,9 +320,11 @@ fn best_rig(scene: &Scene, sequence: &Sequence, first_new_rig: RigId, focus: Opt
 }
 
 fn fitting_rate(found: &[Found], current: f32) -> f32 {
+    let times = |sequence: &Sequence| sequence.keyframes.iter().map(|k| k.time).chain(sequence.curves.iter().flat_map(CurveRow::times)).collect::<Vec<f32>>();
+    let times: Vec<f32> = found.iter().flat_map(|f| times(&f.sequence)).collect();
     let fits = |rate: f32| {
-        found.iter().flat_map(|f| &f.sequence.keyframes).all(|keyframe| {
-            let at = keyframe.time * rate;
+        times.iter().all(|time| {
+            let at = time * rate;
             (at - at.round()).abs() < ON_A_FRAME
         })
     };
@@ -276,6 +349,9 @@ pub fn load(animation: &mut Animation, scene: &mut Scene, found: Vec<Found>, fir
         };
         let placed = place(scene, rig, &sequence, animation.fps);
         let rig_name = &scene.rigs[rig].name;
+        if sequence.unreadable > 0 {
+            warnings.push(format!("Some of \"{name}\"'s curves are saved in a way Kaye can't read, so it may be missing motion. Saving it as keyframes in Studio brings in everything."));
+        }
         if placed.tracks.is_empty() {
             warnings.push(format!("\"{name}\" doesn't move anything on {rig_name}, so it was skipped."));
             continue;
@@ -284,13 +360,10 @@ pub fn load(animation: &mut Animation, scene: &mut Scene, found: Vec<Found>, fir
             warnings.push(format!("\"{name}\" moves {} parts {rig_name} doesn't have.", placed.unknown));
         }
         let clip = animation.add_keyed_clip(rig, name, placed.end, sequence.looping, placed.tracks);
+        animation.clips[clip].priority = sequence.priority.unwrap_or_default();
+        animation.clips[clip].markers = markers_of(&sequence, animation.fps);
         if rig < first_new_rig && switched.insert(rig) {
-            let old = animation.active_clip(rig);
-            animation.switch_clip(scene, clip);
-            animation.rest_unkeyed(scene, rig);
-            if let Some(old) = old.filter(|old| animation.clips_of(rig).len() == 2 && animation.clips[*old].tracks.is_empty()) {
-                animation.remove_clip(scene, old);
-            }
+            animation.play_added_clip(scene, clip);
         }
     }
     warnings

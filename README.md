@@ -43,7 +43,9 @@ Blender can animate anything, which is why it takes a 300 MB download, a long li
 **Rigs from Studio**
 
 - Opens `.rbxm` and `.rbxmx` files: R6, R15, Rthro, custom Motor6D rigs and skinned rigs, with their hats and other accessories attached
-- Brings in animations already saved in a rig's `AnimSaves`
+- Brings in animations already saved in a rig's `AnimSaves`, from the Animation Editor or the Curve Editor
+- Opens an animation from Roblox by its ID
+- Copies an animation onto another rig, even between R6 and R15
 - Shows real meshes, textures and clothing once you give it a Roblox Open Cloud key, and Roblox's own materials with no key at all
 
 **Posing**
@@ -52,7 +54,10 @@ Blender can animate anything, which is why it takes a 300 MB download, a long li
 - Box select, and moving or turning several bones at once
 - IK with poles and bend limits on R6, R15 and custom rigs, plus Look At, Copy Bone, Limit Rotation, Inherit Rotation and Ragdoll
 - Switching a limb between IK and FK, or unparenting it, without it moving
+- Spring, so hair, tails and capes swing along and settle by themselves
+- Breakdowns: a pose anywhere between two keys, or past either one
 - Copy, paste and mirror poses
+- Selection sets, to pick the same bones again in one click
 - Snapping to steps of studs and degrees, like Studio's Move and Rotate increments
 
 **Rigging**
@@ -68,13 +73,17 @@ Blender can animate anything, which is why it takes a 300 MB download, a long li
 - Timeline with per-axis keys, playback, loops and Smooth Loop
 - Auto-smooth Bezier curves by default, and every Roblox easing style from a right click
 - A Graph Editor where you drag keys and handles on every channel
-- Onion skins, motion paths, and any number of animations per rig
+- Scale keys in time, insert and remove frames, and loop just the part you're working on
+- Sounds on the timeline with their waveforms, heard while you play and scrub
+- Key types and Stepped Preview, for blocking out poses first
+- Onion skins, motion paths you can drag keys along, and any number of animations per rig
 - Cameras you can animate, field of view included, with a corner preview
 - Reference pictures, GIFs and videos in their own windows, playing along with the timeline, which can pop out onto a second screen
 
 **Back to Roblox**
 
-- Exports a `KeyframeSequence`, on its own or inside the rig's model
+- Exports a `KeyframeSequence`, on its own or inside the rig's model, with its animation priority
+- Markers your scripts can wait for with `GetMarkerReachedSignal`, for footsteps and hits
 - Drag rigs, cameras and shapes from the Workspace straight into Studio
 
 **Everything else**
@@ -227,7 +236,7 @@ Kaye is early. Releases are test builds, and things will break. If something doe
 
 ## Credits
 
-Kaye is built on [egui](https://github.com/emilk/egui) and [wgpu](https://github.com/gfx-rs/wgpu), reads and writes Roblox files with [rbx-dom](https://github.com/rojo-rbx/rbx-dom), and runs plugins with [mlua](https://github.com/mlua-rs/mlua) and [Luau](https://github.com/luau-lang/luau). Icons are from [Phosphor](https://phosphoricons.com) under the MIT license.
+Kaye is built on [egui](https://github.com/emilk/egui) and [wgpu](https://github.com/gfx-rs/wgpu), reads and writes Roblox files with [rbx-dom](https://github.com/rojo-rbx/rbx-dom), plays sounds with [Symphonia](https://github.com/pdeljanov/Symphonia) and [cpal](https://github.com/RustAudio/cpal), and runs plugins with [mlua](https://github.com/mlua-rs/mlua) and [Luau](https://github.com/luau-lang/luau). Icons are from [Phosphor](https://phosphoricons.com) under the MIT license. Symphonia is used unchanged under the [MPL 2.0](https://www.mozilla.org/MPL/2.0/), and its source is at the link above.
 
 ## License
 

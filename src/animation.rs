@@ -17,6 +17,10 @@ use crate::modifiers::{self, Setup};
 use crate::scene::{BoneId, RigId, Scene};
 
 pub type FrameNumber = i32;
+
+/// How far from zero a range can run. Frame numbers past it would overflow on the way out.
+pub const LAST_FRAME: FrameNumber = 1_000_000;
+
 pub type KeyId = (BoneId, FrameNumber);
 
 /// What the Graph tab draws and edits: position in studs, rotation in degrees, and
@@ -284,7 +288,7 @@ pub fn angles_near(rot: Quat, near: [f32; 3]) -> [f32; 3] {
     if distance(&a) <= distance(&b) { a } else { b }
 }
 
-fn pose_from_channels(c: &[f32; CHANNELS]) -> Xf {
+pub(crate) fn pose_from_channels(c: &[f32; CHANNELS]) -> Xf {
     Xf::new(
         Quat::from_euler(EulerRot::XYZ, c[3].to_radians(), c[4].to_radians(), c[5].to_radians()).normalize(),
         Vec3::new(c[0], c[1], c[2]),
@@ -444,6 +448,32 @@ fn solve_smooth_runs(gaps: &[f32], secants: &[f32], locked: &[bool], slopes: &mu
     }
 }
 
+/// What a key is there for, as Blender's keyframe types have it. It only changes how the key
+/// is drawn, so the poses a motion hangs on stand out from the ones in between.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyKind {
+    #[default]
+    Key,
+    Extreme,
+    Breakdown,
+}
+
+impl KeyKind {
+    pub const ALL: [KeyKind; 3] = [KeyKind::Key, KeyKind::Extreme, KeyKind::Breakdown];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            KeyKind::Key => "Key",
+            KeyKind::Extreme => "Extreme",
+            KeyKind::Breakdown => "Breakdown",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Key {
     pub frame: FrameNumber,
@@ -459,6 +489,8 @@ pub struct Key {
     /// none, and every key there sets everything.
     #[serde(default = "every_channel", skip_serializing_if = "sets_every_channel")]
     pub channels: u8,
+    #[serde(default, skip_serializing_if = "KeyKind::is_default")]
+    pub kind: KeyKind,
 }
 
 /// Every channel at once: position, rotation and the value.
@@ -527,6 +559,8 @@ struct Wrapped {
     track: Track,
     /// Where each of the track's own keys is in `track`. Keys outside the loop aren't.
     index: Vec<Option<usize>>,
+    /// How far each channel of `track` is ahead of the track's own keys.
+    wound: [f32; CHANNELS],
     /// The track's own keys' handles, as the wrapped curve has them.
     points: [OnceLock<Points>; 2],
 }
@@ -542,6 +576,8 @@ struct KeyData {
     points: [OnceLock<Points>; 2],
     /// The last wrapped copy asked for. A loop's range rarely changes, so one is enough.
     wrapped: Mutex<Option<Arc<Wrapped>>>,
+    /// The same keys, each held until the next.
+    held: OnceLock<Box<Track>>,
     /// Different every time the keys change, and shared by copies that haven't. The timeline
     /// and Graph tab keep their drawing until it moves. 0 is an empty list nobody changed.
     generation: u64,
@@ -557,7 +593,7 @@ fn next_generation() -> u64 {
 impl Clone for KeyData {
     /// Only runs when the keys are about to change, so the points wouldn't apply.
     fn clone(&self) -> Self {
-        Self { keys: self.keys.clone(), points: Default::default(), wrapped: Default::default(), generation: next_generation() }
+        Self { keys: self.keys.clone(), generation: next_generation(), ..Default::default() }
     }
 }
 
@@ -581,6 +617,7 @@ impl DerefMut for Keys {
         let data = Arc::make_mut(&mut self.0);
         data.points = Default::default();
         data.wrapped = Default::default();
+        data.held = Default::default();
         data.generation = next_generation();
         &mut data.keys
     }
@@ -667,7 +704,8 @@ impl Curves<'_> {
     /// This is what the Graph tab draws, so it has to match `Track::sample_with`.
     pub fn at(&self, frame: f32) -> Option<[f32; CHANNELS]> {
         if let Some(wrapped) = self.wrapped.as_ref().filter(|w| w.covers(frame)) {
-            return curve_at(&wrapped.track, wrapped.track.curves(self.smoothing).points, frame);
+            let ahead = curve_at(&wrapped.track, wrapped.track.curves(self.smoothing).points, frame)?;
+            return Some(std::array::from_fn(|c| ahead[c] - wrapped.wound[c]));
         }
         curve_at(self.track, self.points, frame)
     }
@@ -775,7 +813,7 @@ impl Track {
                 key.value = value;
                 key.channels |= channels;
             }
-            Err(i) => self.keys.insert(i, Key { frame, pose, value, easing, handles: [None; CHANNELS], channels }),
+            Err(i) => self.keys.insert(i, Key { frame, pose, value, easing, handles: [None; CHANNELS], channels, kind: KeyKind::default() }),
         }
     }
 
@@ -869,6 +907,14 @@ impl Track {
         Some((Xf::new(rot, Vec3::new(values[0], values[1], values[2])), values[VALUE_CHANNEL]))
     }
 
+    /// The same keys with each pose held until the next, which is how Stepped Preview shows them.
+    pub fn held(&self) -> &Track {
+        self.keys.0.held.get_or_init(|| {
+            let hold = |key: &Key| Key { easing: Easing { style: EaseStyle::Constant, ..key.easing }, ..*key };
+            Box::new(Track { keys: Keys::from(self.keys.iter().map(hold).collect::<Vec<Key>>()) })
+        })
+    }
+
     /// `sample_onto`, with the curves wrapping round the loop when there is one.
     pub fn sample_looped(&self, frame: f32, smoothing: Smoothing, own: (Xf, f32), wrap: Option<Wrap>) -> Option<(Xf, f32)> {
         match wrap.and_then(|w| self.wrapped(w)).filter(|w| w.covers(frame)) {
@@ -877,9 +923,32 @@ impl Track {
         }
     }
 
+    /// What a key on each end of a loop plays as, since they're the same moment: the first, with
+    /// the last filling in any channel that only it sets.
+    fn ends_joined(&self, first: usize, last: usize) -> Key {
+        let (mut key, end) = (self.keys[first], self.keys[last]);
+        let added = end.channels & !key.channels;
+        if added == 0 {
+            return key;
+        }
+        let values = self.key_channels();
+        let joined: [f32; CHANNELS] = std::array::from_fn(|c| values[if added & 1 << c != 0 { last } else { first }][c]);
+        let rot = match added & ROTATION_CHANNELS {
+            0 => key.pose.rot,
+            ROTATION_CHANNELS => end.pose.rot,
+            _ => pose_from_channels(&joined).rot,
+        };
+        (key.pose, key.value) = (Xf::new(rot, Vec3::new(joined[0], joined[1], joined[2])), joined[VALUE_CHANNEL]);
+        for c in (0..CHANNELS).filter(|c| added & 1 << c != 0) {
+            key.handles[c] = end.handles[c];
+        }
+        key.channels |= added;
+        key
+    }
+
     /// The keys in the loop with a copy a loop length before and after, so the ends'
     /// handles see the keys across the join. A last key exactly a loop after the first is
-    /// the same moment, and the first key stands in for it.
+    /// the same moment, so the two are one key.
     fn wrapped(&self, wrap: Wrap) -> Option<Arc<Wrapped>> {
         let period = wrap.end - wrap.start;
         if period <= 0 {
@@ -897,10 +966,18 @@ impl Track {
         }
         let same = keys[last].frame == keys[first].frame + period;
         let base = if same { &inside[..inside.len() - 1] } else { &inside[..] };
-        let mut copied = Vec::with_capacity(base.len() * 3);
-        for shift in [-period, 0, period] {
-            copied.extend(base.iter().map(|i| Key { frame: keys[*i].frame + shift, ..keys[*i] }));
+        let mut once: Vec<Key> = base.iter().map(|i| keys[*i]).collect();
+        if same {
+            once[0] = self.ends_joined(first, last);
         }
+        let mut copied = Vec::with_capacity(once.len() * 3);
+        for shift in [-period, 0, period] {
+            copied.extend(once.iter().map(|key| Key { frame: key.frame + shift, ..*key }));
+        }
+        let track = Track { keys: Keys::from(copied) };
+        // A bone that spins has wound up by whole turns over the copy before.
+        let (ours, theirs) = (self.key_channels()[first], track.key_channels()[base.len()]);
+        let wound = std::array::from_fn(|c| if (3..VALUE_CHANNEL).contains(&c) { ((theirs[c] - ours[c]) / 360.0).round() * 360.0 } else { 0.0 });
         let mut index = vec![None; keys.len()];
         for (p, &i) in base.iter().enumerate() {
             index[i] = Some(base.len() + p);
@@ -908,7 +985,7 @@ impl Track {
         if same {
             index[last] = Some(base.len() * 2);
         }
-        let made = Arc::new(Wrapped { wrap, track: Track { keys: Keys::from(copied) }, index, points: Default::default() });
+        let made = Arc::new(Wrapped { wrap, track, index, wound, points: Default::default() });
         *cached = Some(made.clone());
         Some(made)
     }
@@ -941,7 +1018,8 @@ impl Track {
         };
         wrapped.points[smoothing as usize].get_or_init(|| {
             let theirs = wrapped.track.curves(smoothing).points;
-            std::array::from_fn(|c| (0..self.keys.len()).map(|i| wrapped.index[i].map_or(plain.points[c][i], |j| theirs[c][j])).collect())
+            let unwound = |c: usize, point: CurvePoint| CurvePoint { value: point.value - wrapped.wound[c], ..point };
+            std::array::from_fn(|c| (0..self.keys.len()).map(|i| wrapped.index[i].map_or(plain.points[c][i], |j| unwound(c, theirs[c][j]))).collect())
         });
         Curves { wrapped: Some(wrapped), ..plain }
     }
@@ -1039,6 +1117,71 @@ impl Track {
     }
 }
 
+/// `Enum.AnimationPriority`: which of two animations playing in a game moves a joint both
+/// of them move. Listed lowest first, as Studio lists them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Priority {
+    Core,
+    Idle,
+    Movement,
+    #[default]
+    Action,
+    Action2,
+    Action3,
+    Action4,
+}
+
+impl Priority {
+    pub const ALL: [Priority; 7] = [Priority::Core, Priority::Idle, Priority::Movement, Priority::Action, Priority::Action2, Priority::Action3, Priority::Action4];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Priority::Core => "Core",
+            Priority::Idle => "Idle",
+            Priority::Movement => "Movement",
+            Priority::Action => "Action",
+            Priority::Action2 => "Action 2",
+            Priority::Action3 => "Action 3",
+            Priority::Action4 => "Action 4",
+        }
+    }
+
+    /// Its number in Roblox's enum, where Core comes last.
+    pub fn value(self) -> u32 {
+        match self {
+            Priority::Idle => 0,
+            Priority::Movement => 1,
+            Priority::Action => 2,
+            Priority::Action2 => 3,
+            Priority::Action3 => 4,
+            Priority::Action4 => 5,
+            Priority::Core => 1000,
+        }
+    }
+
+    pub fn from_value(value: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.value() == value)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A moment a game waits for, with `AnimationTrack:GetMarkerReachedSignal(name)`, to play a
+/// footstep or land a hit. Exported as a `KeyframeMarker`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub frame: FrameNumber,
+    pub name: String,
+    /// What the signal passes along, which can be left empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
+}
+
+/// What a new marker is called until it's renamed.
+pub const MARKER_NAME: &str = "Marker";
+
 /// One animation of a rig. Each rig plays its active one, and the rest wait here. A project
 /// can hold any number, and all of them can be exported.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1064,6 +1207,15 @@ pub struct Clip {
     /// on the scene then, and for one that takes on whatever its rig has when it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<Setup>,
+    #[serde(default, skip_serializing_if = "Priority::is_default")]
+    pub priority: Priority,
+    /// In the order they were added. Unlike the range, they stay here while it's showing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    /// The part of it that plays while working on it. The whole range still exports. It
+    /// stays here too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<(FrameNumber, FrameNumber)>,
 }
 
 /// Only read from older project files, which `Animation::flatten_layers` brings into one
@@ -1083,13 +1235,189 @@ fn weighted(change: Xf, weight: f32) -> Xf {
     Xf::new(Quat::IDENTITY.slerp(change.rot, weight).normalize(), change.pos * weight)
 }
 
-/// How far a merged curve is from what it should show. Over 1 is too far to leave:
-/// a hundredth of a stud or a tenth of a degree, each small enough not to be seen.
-fn merge_miss(shown: (Xf, f32), wanted: (Xf, f32)) -> f32 {
-    let moved = shown.0.pos.distance(wanted.0.pos) / 0.01;
-    let turned = shown.0.rot.angle_between(wanted.0.rot).to_degrees() / 0.1;
-    let value = (shown.1 - wanted.1).abs() / 0.01;
-    moved.max(turned).max(value)
+/// How closely keys made to follow a motion have to follow it.
+#[derive(Clone, Copy, Debug)]
+pub struct Fit {
+    pub studs: f32,
+    pub degrees: f32,
+    pub smoothing: Smoothing,
+    pub wrap: Option<Wrap>,
+}
+
+/// Keys that follow a motion, which is a pose and a value for every frame from `first` on.
+/// Each frame in `on` gets one with that easing. Where what plays between two of them strays,
+/// their curve is shaped to the motion, and only where that isn't enough are there more keys,
+/// so it stays something a person can edit.
+pub fn follow_motion(first: FrameNumber, motion: &[(Xf, f32)], on: &BTreeMap<FrameNumber, Easing>, fit: Fit) -> Track {
+    let last = first + motion.len() as FrameNumber - 1;
+    let mut follower = Follower { first, last, motion, fit, track: Track::default(), shaped: BTreeSet::new() };
+    for (frame, easing) in on.range(first..=last) {
+        follower.key(*frame, *easing);
+    }
+    if follower.track.keys.is_empty() && !motion.is_empty() {
+        follower.key(first, Easing::default());
+    }
+    // Shaping a span or adding a key can move the curves next to it, so this goes over all of
+    // it until nothing strays. It can't run past one key per frame.
+    while follower.improve() {}
+    follower.settle();
+    follower.track
+}
+
+/// How far along a span a handle shaped to a motion can reach, as shares of it. The middle two
+/// are the plain cubic's and the one automatic handles have.
+const REACHES: [f32; 5] = [0.2, SMOOTH_HANDLE, AUTO_HANDLE, 0.5, 0.7];
+
+/// A span's curve with its handles reaching this far in time, which leaves only how far up or
+/// down each goes. The curve is a sum of both, so the best fit has an exact answer.
+struct HandleFit {
+    reach: (f32, f32),
+    /// On each frame between the keys, how much of it is the first handle's, the second's,
+    /// and the second key's. The rest is the first key's.
+    shares: Vec<[f32; 3]>,
+    squares: [f32; 3],
+}
+
+impl HandleFit {
+    fn new(first: f32, second: f32, frames: FrameNumber) -> Self {
+        let share = |frame: FrameNumber| {
+            let u = solve_bezier_time(first, 1.0 - second, frame as f32 / frames as f32);
+            let v = 1.0 - u;
+            let (near, far) = (3.0 * v * v * u, 3.0 * v * u * u);
+            [near, far, far + u * u * u]
+        };
+        let shares: Vec<[f32; 3]> = (1..frames).map(share).collect();
+        let sum = |i: usize, j: usize| shares.iter().map(|s| s[i] * s[j]).sum::<f32>();
+        Self { reach: (first, second), squares: [sum(0, 0), sum(0, 1), sum(1, 1)], shares }
+    }
+
+    /// How far each handle goes up or down to bring the curve closest to these values, and
+    /// how far off that still is.
+    fn best(&self, start: f32, end: f32, wanted: &[f32]) -> (f32, f32, f32) {
+        // A little pull toward a straight line settles a span too short to say.
+        const PULL: f32 = 1e-4;
+        let (up, down) = ((end - start) * self.reach.0, (start - end) * self.reach.1);
+        let misses = || self.shares.iter().zip(wanted).map(|(s, wanted)| (s, wanted - start - (end - start) * s[2]));
+        let toward = |i: usize| misses().map(|(s, miss)| s[i] * miss).sum::<f32>();
+        let (near, far) = (toward(0) + up * PULL, toward(1) + down * PULL);
+        let [aa, ab, bb] = [self.squares[0] + PULL, self.squares[1], self.squares[2] + PULL];
+        let size = aa * bb - ab * ab;
+        let (up, down) = ((near * bb - far * ab) / size, (far * aa - near * ab) / size);
+        (up, down, misses().map(|(s, miss)| (miss - s[0] * up - s[1] * down).powi(2)).sum())
+    }
+}
+
+struct Follower<'a> {
+    first: FrameNumber,
+    last: FrameNumber,
+    motion: &'a [(Xf, f32)],
+    fit: Fit,
+    track: Track,
+    /// Where the spans start whose curves have been shaped to the motion already.
+    shaped: BTreeSet<FrameNumber>,
+}
+
+impl Follower<'_> {
+    fn wanted(&self, frame: FrameNumber) -> (Xf, f32) {
+        self.motion[(frame - self.first) as usize]
+    }
+
+    fn key(&mut self, frame: FrameNumber, easing: Easing) {
+        let (pose, value) = self.wanted(frame);
+        self.track.set_key_full(frame, pose, value, easing);
+    }
+
+    /// How far off the track is on a frame. Over 1 is too far to leave.
+    fn miss(&self, frame: FrameNumber) -> f32 {
+        let wanted = self.wanted(frame);
+        let Some(shown) = self.track.sample_looped(frame as f32, self.fit.smoothing, wanted, self.fit.wrap) else { return 0.0 };
+        let moved = shown.0.pos.distance(wanted.0.pos) / self.fit.studs;
+        let turned = shown.0.rot.angle_between(wanted.0.rot).to_degrees() / self.fit.degrees;
+        moved.max(turned).max((shown.1 - wanted.1).abs() / 0.01)
+    }
+
+    /// The worst frame from one frame to another that's too far off.
+    fn worst(&self, from: FrameNumber, to: FrameNumber) -> Option<FrameNumber> {
+        let strays = (from..=to).map(|f| (f, self.miss(f))).filter(|(_, miss)| *miss > 1.0);
+        strays.max_by(|a, b| a.1.total_cmp(&b.1)).map(|(frame, _)| frame)
+    }
+
+    /// Brings every span that strays closer, and returns whether any did.
+    fn improve(&mut self) -> bool {
+        let frames: Vec<FrameNumber> = self.track.keys.iter().map(|k| k.frame).collect();
+        let (Some(&start), Some(&end)) = (frames.first(), frames.last()) else { return false };
+        let strays: Vec<(FrameNumber, FrameNumber, FrameNumber)> = frames.windows(2).filter_map(|w| self.worst(w[0] + 1, w[1] - 1).map(|worst| (w[0], worst, w[1]))).collect();
+        // Before the first key and after the last there's no curve to shape.
+        let ends = [self.worst(self.first, start - 1).map(|_| self.first), self.worst(end + 1, self.last).map(|_| self.last)];
+        for frame in ends.into_iter().flatten() {
+            self.key(frame, Easing::default());
+        }
+        for &(from, worst, to) in &strays {
+            if self.shaped.insert(from) {
+                self.shape(from, to);
+            } else {
+                self.key(worst, Easing::default());
+                self.shaped.insert(worst);
+                self.shape(from, worst);
+                self.shape(worst, to);
+            }
+        }
+        !strays.is_empty() || ends.iter().any(Option::is_some)
+    }
+
+    /// Gives the span between two keys the handles that bring its curves closest to the motion.
+    fn shape(&mut self, from: FrameNumber, to: FrameNumber) {
+        let (Some(a), Some(b)) = (self.track.index(from), self.track.index(to)) else { return };
+        self.track.keys[a].easing = Easing { handle_type: self.track.keys[a].easing.handle_type, ..Easing::default() };
+        let channels = self.track.key_channels();
+        let gap = (to - from) as f32;
+        let mut angles = [channels[a][3], channels[a][4], channels[a][5]];
+        let between: Vec<[f32; CHANNELS]> = (from + 1..to)
+            .map(|frame| {
+                let (pose, value) = self.wanted(frame);
+                angles = angles_near(pose.rot, angles);
+                [pose.pos.x, pose.pos.y, pose.pos.z, angles[0], angles[1], angles[2], value]
+            })
+            .collect();
+        let pairs = REACHES.iter().flat_map(|left| REACHES.iter().map(move |right| (*left, *right)));
+        let fits: Vec<HandleFit> = pairs.map(|(left, right)| HandleFit::new(left, right, to - from)).collect();
+        for c in 0..CHANNELS {
+            let wanted: Vec<f32> = between.iter().map(|values| values[c]).collect();
+            let found = fits.iter().map(|fit| (fit, fit.best(channels[a][c], channels[b][c], &wanted))).min_by(|x, y| x.1.2.total_cmp(&y.1.2));
+            let Some((fit, (rise, fall, _))) = found else { continue };
+            self.set_handle(a, c, true, [gap * fit.reach.0, rise]);
+            self.set_handle(b, c, false, [-gap * fit.reach.1, fall]);
+        }
+    }
+
+    /// Sets one handle and pins the other where it is. With Smooth Loop on, a key on each end
+    /// of the loop is one key, so they share their handles.
+    fn set_handle(&mut self, index: usize, channel: usize, right: bool, offset: [f32; 2]) {
+        let frame = self.track.keys[index].frame;
+        let twin = self.fit.wrap.and_then(|w| if frame == w.start { Some(w.end) } else { (frame == w.end).then_some(w.start) });
+        for i in [Some(index), twin.and_then(|f| self.track.index(f))].into_iter().flatten() {
+            let mut handles = self.track.keys[i].handles[channel].unwrap_or_else(|| {
+                let point = self.track.curves_looped(self.fit.smoothing, self.fit.wrap).points()[channel][i];
+                Handles { left: point.left, right: point.right, aligned: false }
+            });
+            *if right { &mut handles.right } else { &mut handles.left } = offset;
+            self.track.keys[i].handles[channel] = Some(handles);
+        }
+    }
+
+    /// Where a key's two handles came out in line, moving one moves the other, as it would for
+    /// someone who had drawn them that way.
+    fn settle(&mut self) {
+        for key in self.track.keys.iter_mut() {
+            for (channel, handles) in key.handles.iter_mut().enumerate() {
+                if let Some(handles) = handles {
+                    let close = if (3..VALUE_CHANNEL).contains(&channel) { self.fit.degrees } else { self.fit.studs };
+                    let run = handles.right[0].min(-handles.left[0]);
+                    handles.aligned = (handle_slope(handles.left) - handle_slope(handles.right)).abs() * run < close;
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1175,8 +1503,9 @@ impl Animation {
     /// Keys an edit made on `frame`. A bone's very first key can also store where it
     /// was on the start frame, so posing partway along animates toward the new pose
     /// instead of snapping the whole animation to it.
-    /// Only the channels that changed are keyed, as Blender keys one axis at a time.
-    pub fn record_edit(&mut self, bone: BoneId, frame: FrameNumber, before: Xf, after: Xf, value: f32, key_start_pose: bool) {
+    /// Only the channels that changed are keyed, as Blender keys one axis at a time, and
+    /// those are what this returns.
+    pub fn record_edit(&mut self, bone: BoneId, frame: FrameNumber, before: Xf, after: Xf, value: f32, key_start_pose: bool) -> u8 {
         let changed = changed_channels((before, value), (after, value));
         let channels = if changed == 0 { ALL_CHANNELS } else { changed };
         let easing = self.default_easing;
@@ -1184,6 +1513,77 @@ impl Animation {
             self.tracks.entry(bone).or_default().set_key_channels(self.start, before, value, easing, channels);
         }
         self.tracks.entry(bone).or_default().set_key_channels(frame, after, value, easing, channels);
+        channels
+    }
+
+    /// With Smooth Loop on, a loop's last frame is its first come round again, so a key on each
+    /// is one key. This is the frame of the other one, which a change to either goes to as well.
+    pub fn loop_twin(&self, rig: RigId, bone: BoneId, frame: FrameNumber) -> Option<FrameNumber> {
+        let wrap = self.wrap_of(rig)?;
+        let other = match frame {
+            f if f == wrap.start => wrap.end,
+            f if f == wrap.end => wrap.start,
+            _ => return None,
+        };
+        self.key_at(bone, other).map(|_| other)
+    }
+
+    /// Carries a change to some channels of a key on one end of a loop over to the other end's.
+    pub fn close_loop(&mut self, rig: RigId, bone: BoneId, frame: FrameNumber, channels: u8) {
+        let twin = self.loop_twin(rig, bone, frame);
+        let (Some(twin), Some(track)) = (twin, self.tracks.get_mut(&bone)) else {
+            return;
+        };
+        let (Some(from), Some(to)) = (track.index(frame), track.index(twin)) else {
+            return;
+        };
+        let changed = track.keys[from];
+        let key = &mut track.keys[to];
+        for axis in (0..3).filter(|axis| channels & 1 << axis != 0) {
+            key.pose.pos[axis] = changed.pose.pos[axis];
+        }
+        if channels & ROTATION_CHANNELS != 0 {
+            key.pose.rot = changed.pose.rot;
+        }
+        if channels & 1 << VALUE_CHANNEL != 0 {
+            key.value = changed.value;
+        }
+        key.channels |= channels;
+    }
+
+    /// Gives a key on one end of a loop the pose and handles it shows, for an edit that only
+    /// changes part of it. The ends can have been keyed differently before Smooth Loop was on.
+    pub fn refresh_loop_end(&mut self, rig: RigId, bone: BoneId, frame: FrameNumber) {
+        let twin = self.loop_twin(rig, bone, frame);
+        let (Some(twin), Some(track)) = (twin, self.tracks.get_mut(&bone)) else {
+            return;
+        };
+        if let (Some(first), Some(last), Some(key)) = (track.index(frame.min(twin)), track.index(frame.max(twin)), track.index(frame)) {
+            let shown = track.ends_joined(first, last);
+            let key = &mut track.keys[key];
+            (key.pose, key.value, key.handles) = (shown.pose, shown.value, shown.handles);
+        }
+    }
+
+    /// Moves the key on `frame` from where `from` has the bone to where `to` does, and returns
+    /// the channels that took. A direction nothing keys yet stays put the whole way through, so
+    /// every other key takes that on first, or moving one would move them all.
+    pub fn move_key(&mut self, bone: BoneId, frame: FrameNumber, from: Xf, to: Xf) -> u8 {
+        let Some(track) = self.tracks.get_mut(&bone) else {
+            return 0;
+        };
+        let moved = changed_channels((from, 0.0), (Xf::new(from.rot, to.pos), 0.0));
+        let keyed = track.keys.iter().fold(0, |set, k| set | k.channels);
+        for axis in (0..3).filter(|axis| moved & 1 << axis != 0) {
+            for key in track.keys.iter_mut() {
+                let place = if key.frame == frame { to.pos } else { from.pos };
+                if key.frame == frame || keyed & 1 << axis == 0 {
+                    key.pose.pos[axis] = place[axis];
+                    key.channels |= 1 << axis;
+                }
+            }
+        }
+        moved
     }
 
     /// Keys a bone as it's showing.
@@ -1243,6 +1643,19 @@ impl Animation {
                 self.clips.push(clip);
             }
         }
+        self.follow_shown(scene);
+    }
+
+    /// A camera or shape never shows its own range, so its animations play the range,
+    /// loop and Smooth Loop showing, as its frame rate already does.
+    pub fn follow_shown(&mut self, scene: &Scene) {
+        let shown = (self.start, self.end, self.looping, self.smooth_loop);
+        for (index, clip) in self.clips.iter_mut().enumerate() {
+            let single = scene.rigs.get(clip.rig).is_some_and(|r| r.kind.is_single());
+            if single && Some(index) != self.shown {
+                (clip.start, clip.end, clip.looping, clip.smooth_loop) = shown;
+            }
+        }
     }
 
     /// Every animation of a rig, as places in `clips`.
@@ -1268,7 +1681,60 @@ impl Animation {
             tracks: BTreeMap::new(),
             fps: self.separate.then_some(self.fps),
             setup: None,
+            priority: Priority::default(),
+            markers: Vec::new(),
+            preview: None,
         }
+    }
+
+    /// The markers of the animation showing.
+    pub fn markers(&self) -> &[Marker] {
+        self.shown.and_then(|i| self.clips.get(i)).map_or(&[], |c| c.markers.as_slice())
+    }
+
+    pub fn markers_mut(&mut self) -> Option<&mut Vec<Marker>> {
+        self.shown.and_then(|i| self.clips.get_mut(i)).map(|c| &mut c.markers)
+    }
+
+    /// Adds a marker to the animation showing, last in the list.
+    pub fn add_marker(&mut self, frame: FrameNumber, name: &str) -> Option<usize> {
+        let markers = self.markers_mut()?;
+        markers.push(Marker { frame, name: name.to_string(), value: String::new() });
+        Some(markers.len() - 1)
+    }
+
+    /// The priority of the animation showing.
+    pub fn priority(&self) -> Priority {
+        self.shown.and_then(|i| self.clips.get(i)).map_or_else(Priority::default, |c| c.priority)
+    }
+
+    pub fn set_priority(&mut self, priority: Priority) {
+        if let Some(clip) = self.shown.and_then(|i| self.clips.get_mut(i)) {
+            clip.priority = priority;
+        }
+    }
+
+    /// The preview range of the animation showing.
+    pub fn preview(&self) -> Option<(FrameNumber, FrameNumber)> {
+        self.shown.and_then(|i| self.clips.get(i)).and_then(|c| c.preview)
+    }
+
+    /// Sets or clears the preview range. One with no length is none at all.
+    pub fn set_preview(&mut self, range: Option<(FrameNumber, FrameNumber)>) {
+        if let Some(clip) = self.shown.and_then(|i| self.clips.get_mut(i)) {
+            clip.preview = range.filter(|(start, end)| end > start);
+        }
+    }
+
+    /// The first and last frame that play: the preview range, or the whole animation.
+    pub fn played_range(&self) -> (FrameNumber, FrameNumber) {
+        self.preview().unwrap_or((self.start, self.end))
+    }
+
+    /// Playing goes round again at the end. A preview range always does, since it's there to
+    /// be watched over and over.
+    pub fn goes_round(&self) -> bool {
+        self.looping || self.preview().is_some()
     }
 
     /// Puts what's being edited back on the animation it belongs to.
@@ -1424,6 +1890,30 @@ impl Animation {
         self.clips.len() - 1
     }
 
+    /// Adds an animation to another rig with everything but the keys and modifiers of this
+    /// one, which are only any use on its own rig. See `retarget.rs` for the keys.
+    pub fn add_clip_like(&mut self, index: usize, rig: RigId, tracks: BTreeMap<BoneId, Track>) -> usize {
+        self.store_range();
+        let source = &self.clips[index];
+        let name = self.unused_clip_name(rig, &source.name, None);
+        let clip = Clip { name, rig, tracks, active: false, setup: None, ..source.clone() };
+        self.clips.push(clip);
+        self.clips.len() - 1
+    }
+
+    /// Has a rig play an animation that was just brought in for it, and drops the empty one
+    /// every rig starts with.
+    pub fn play_added_clip(&mut self, scene: &mut Scene, index: usize) {
+        let rig = self.clips[index].rig;
+        let old = self.active_clip(rig);
+        self.switch_clip(scene, index);
+        self.rest_unkeyed(scene, rig);
+        let untouched = |clip: &Clip| clip.tracks.is_empty() && clip.markers.is_empty();
+        if let Some(old) = old.filter(|old| *old != index && self.clips_of(rig).len() == 2 && untouched(&self.clips[*old])) {
+            self.remove_clip(scene, old);
+        }
+    }
+
     /// Takes an animation and its keys away. A rig always keeps one, and if this was the
     /// one playing, the next one takes over, with its own modifiers. Returns false when
     /// it's the rig's last.
@@ -1460,17 +1950,20 @@ impl Animation {
         // A camera or shape goes along with what's showing, as it does in Kaye.
         if world.rigs[self.clips[index].rig].kind.is_single() {
             playing.fps = self.fps;
+            (playing.start, playing.end, playing.looping, playing.smooth_loop) = (self.start, self.end, self.looping, self.smooth_loop);
         }
         playing
     }
 
     /// Bones this rig's animation doesn't key go back to where they sit with no pose, so
-    /// one animation's pose doesn't show through in another. A camera or a spawned shape
-    /// keeps its pose, since that's where it was put.
+    /// one animation's pose doesn't show through in another. That takes in a bone keyed
+    /// on only some channels, since the rest come from where it sits. A camera or a
+    /// spawned shape keeps its pose, since that's where it was put.
     pub fn rest_unkeyed(&self, scene: &mut Scene, rig: RigId) {
         for bone in scene.rigs[rig].bones.clone() {
             let kind = scene.bones[bone].kind;
-            if (kind.is_joint() || kind.is_control()) && !self.tracks.contains_key(&bone) {
+            let keyed = self.tracks.get(&bone).is_some_and(|t| t.keys.iter().fold(0, |set, k| set | k.channels) & ALL_CHANNELS == ALL_CHANNELS);
+            if (kind.is_joint() || kind.is_control()) && !keyed {
                 scene.bones[bone].pose = Xf::IDENTITY;
                 scene.bones[bone].value = 1.0;
             }
@@ -1556,39 +2049,14 @@ impl Animation {
             (pose * change, value + added)
         };
         let (lower, upper) = (self.layer_tracks(below).get(&bone), self.layer_tracks(index).get(&bone));
-        let easing_at = |frame: FrameNumber| {
-            let key = |track: Option<&Track>| track.and_then(|t| t.key_at(frame)).map(|k| k.easing);
-            key(lower).or(key(upper)).unwrap_or(self.default_easing)
+        // Where both have a key, the lower layer's easing stays.
+        let on: BTreeMap<FrameNumber, Easing> = [upper, lower].into_iter().flatten().flat_map(|t| t.keys.iter().map(|k| (k.frame, k.easing))).collect();
+        let (Some(first), Some(last)) = (on.keys().next().copied(), on.keys().next_back().copied()) else {
+            return Track::default();
         };
-        let frames: BTreeSet<FrameNumber> = [lower, upper].into_iter().flatten().flat_map(|t| t.keys.iter().map(|k| k.frame)).collect();
-        let mut track = Track::default();
-        for frame in &frames {
-            let (pose, value) = wanted(*frame as f32);
-            track.set_key_full(*frame, pose, value, easing_at(*frame));
-        }
-        let (Some(first), Some(last)) = (frames.first().copied(), frames.last().copied()) else {
-            return track;
-        };
-        // Each key added reshapes the curve near it, so this goes back over the whole
-        // stretch every time. It can't run past one key per frame.
-        for _ in first..=last {
-            let mut worst: Option<(FrameNumber, f32)> = None;
-            for frame in first..=last {
-                let Some(shown) = track.sample_full(frame as f32, self.smoothing) else {
-                    continue;
-                };
-                let miss = merge_miss(shown, wanted(frame as f32));
-                if miss > 1.0 && worst.is_none_or(|(_, m)| miss > m) {
-                    worst = Some((frame, miss));
-                }
-            }
-            let Some((frame, _)) = worst else {
-                break;
-            };
-            let (pose, value) = wanted(frame as f32);
-            track.set_key_full(frame, pose, value, easing_at(frame));
-        }
-        track
+        let motion: Vec<(Xf, f32)> = (first..=last).map(|frame| wanted(frame as f32)).collect();
+        // A hundredth of a stud or a tenth of a degree, each small enough not to be seen.
+        follow_motion(first, &motion, &on, Fit { studs: 0.01, degrees: 0.1, smoothing: self.smoothing, wrap: None })
     }
 
     /// What one layer adds to a bone at this point in time.
@@ -1609,6 +2077,16 @@ impl Animation {
     /// Poses every keyed bone for this point in time. Bones with no keys keep
     /// whatever pose they have.
     pub fn apply(&self, scene: &mut Scene, frame: f32) {
+        self.pose(scene, frame, false);
+    }
+
+    /// `apply`, with every pose held until the next key, for looking at the poses without
+    /// the motion between them. The keys themselves don't change.
+    pub fn apply_held(&self, scene: &mut Scene, frame: f32) {
+        self.pose(scene, frame, true);
+    }
+
+    fn pose(&self, scene: &mut Scene, frame: f32, held: bool) {
         // Each rig's curves wrap round its own animation's loop.
         let mut wraps: Vec<(RigId, Option<Wrap>)> = Vec::new();
         for (bone, track) in &self.tracks {
@@ -1622,6 +2100,7 @@ impl Animation {
                 }
             };
             let own = (scene.bones[*bone].pose, scene.bones[*bone].value);
+            let track = if held { track.held() } else { track };
             if let Some((pose, value)) = track.sample_looped(frame, self.smoothing, own, wrap) {
                 scene.bones[*bone].pose = pose;
                 scene.bones[*bone].value = value;
@@ -1631,22 +2110,30 @@ impl Animation {
         scene.evaluate();
     }
 
-    /// Where a rig's curves wrap, when its animation loops with Smooth Loop on.
-    pub fn wrap_of(&self, rig: RigId) -> Option<Wrap> {
-        let clip = self.active_clip(rig);
-        let (start, end, looping, smooth) = match clip.filter(|c| Some(*c) != self.shown).map(|c| &self.clips[c]) {
+    /// The range, Loop and Smooth Loop a rig's active animation plays with, which are the
+    /// ones showing for the rig in focus.
+    fn playing_of(&self, rig: RigId) -> (FrameNumber, FrameNumber, bool, bool) {
+        match self.active_clip(rig).filter(|c| Some(*c) != self.shown).map(|c| &self.clips[c]) {
             Some(c) => (c.start, c.end, c.looping, c.smooth_loop),
             None => (self.start, self.end, self.looping, self.smooth_loop),
-        };
+        }
+    }
+
+    /// Where a rig's curves wrap, when its animation loops with Smooth Loop on.
+    pub fn wrap_of(&self, rig: RigId) -> Option<Wrap> {
+        let (start, end, looping, smooth) = self.playing_of(rig);
         (looping && smooth && end > start).then_some(Wrap { start, end })
     }
 
-    /// The frames a rig's active animation plays, which is the shown range for the rig in focus.
+    /// The frames a rig's active animation plays.
     pub fn range_of(&self, rig: RigId) -> (FrameNumber, FrameNumber) {
-        match self.active_clip(rig).filter(|c| Some(*c) != self.shown).map(|c| &self.clips[c]) {
-            Some(c) => (c.start, c.end),
-            None => (self.start, self.end),
-        }
+        let (start, end, ..) = self.playing_of(rig);
+        (start, end)
+    }
+
+    /// Whether a rig's active animation goes round again at its end.
+    pub fn loops(&self, rig: RigId) -> bool {
+        self.playing_of(rig).2
     }
 
     /// A bone's curves as they play, wrapping round its rig's loop with Smooth Loop on.
@@ -1710,11 +2197,12 @@ impl Animation {
 
     /// Moves time forward. Returns the new frame and whether playback continues.
     pub fn advance(&self, frame: f32, seconds: f32) -> (f32, bool) {
-        let (start, end) = (self.start as f32, self.end as f32);
+        let (start, end) = self.played_range();
+        let (start, end) = (start as f32, end as f32);
         let next = frame.max(start) + seconds * self.fps;
         if next <= end {
             (next, true)
-        } else if self.looping && end > start {
+        } else if self.goes_round() && end > start {
             (start + (next - start) % (end - start), true)
         } else {
             (end, false)

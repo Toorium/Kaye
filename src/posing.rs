@@ -3,7 +3,7 @@
 
 use glam::{Quat, Vec3};
 
-use crate::animation::{Animation, EaseStyle, Easing, FrameNumber, Key, KeyId};
+use crate::animation::{Animation, EaseStyle, Easing, FrameNumber, Key, KeyId, changed_channels};
 use crate::dynamics;
 use crate::math::Xf;
 use crate::modifiers::{self, ModifierKind};
@@ -219,7 +219,11 @@ pub fn mirror_keys(scene: &Scene, animation: &Animation, keys: &[KeyId]) -> Vec<
         posed.evaluate();
         for (from, target, pose) in mirror_pairs(&posed, &bones) {
             if let Some(key) = animation.key_at(from, frame) {
-                out.push((target, Key { pose, handles: Default::default(), ..*key }));
+                // A key that sets some channels sets the same ones across, plus any the
+                // mirror turns, for rigs whose two sides' joints point different ways.
+                let now = (posed.bones[target].pose, posed.bones[target].value);
+                let channels = key.channels | changed_channels(now, (pose, key.value));
+                out.push((target, Key { pose, handles: Default::default(), channels, ..*key }));
             }
         }
     }
@@ -229,22 +233,29 @@ pub fn mirror_keys(scene: &Scene, animation: &Animation, keys: &[KeyId]) -> Vec<
 /// Turns what these modifiers do into plain keys on every frame of the animation, then
 /// takes them off, so the result plays with nothing solving it.
 pub fn bake(scene: &mut Scene, animation: &mut Animation, indices: &[usize]) {
-    let physics = dynamics::bake(scene, animation);
-    scene.dynamics.set_baked(physics);
     let mut baked: Vec<(BoneId, bool)> = Vec::new();
     for index in indices {
         let unparent = matches!(scene.modifiers[*index].kind, ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_));
         for bone in modifiers::driven_bones(scene, *index) {
-            if !baked.iter().any(|(b, _)| *b == bone) {
-                baked.push((bone, unparent));
+            match baked.iter_mut().find(|(b, _)| *b == bone) {
+                Some((_, held)) => *held |= unparent,
+                None => baked.push((bone, unparent)),
             }
         }
     }
-    let (start, end) = (animation.start, animation.end);
+    // Each bone over its own rig's animation, which needn't end where the one showing does.
+    let ranges: Vec<(FrameNumber, FrameNumber)> = baked.iter().map(|(bone, _)| animation.range_of(scene.bones[*bone].rig)).collect();
+    let start = ranges.iter().map(|r| r.0).min().unwrap_or(animation.start);
+    let end = ranges.iter().map(|r| r.1).max().unwrap_or(animation.end);
+    let physics = dynamics::bake_over(scene, animation, start, end);
+    scene.dynamics.set_baked(physics);
     let mut keys: Vec<(BoneId, FrameNumber, Xf, f32)> = Vec::with_capacity(baked.len() * (end - start + 1).max(0) as usize);
     for frame in start..=end {
         animation.apply(scene, frame as f32);
-        for (id, unparent) in &baked {
+        for ((id, unparent), (from, to)) in baked.iter().zip(&ranges) {
+            if frame < *from || frame > *to {
+                continue;
+            }
             let bone = &scene.bones[*id];
             // These results are only true of the bone's real joint. IK's is a pose.
             let pose = if *unparent { bone.output() } else { bone.solved };
@@ -258,9 +269,9 @@ pub fn bake(scene: &mut Scene, animation: &mut Animation, indices: &[usize]) {
             animation.forget_gone(scene, gone);
         }
     }
-    for (bone, _) in &baked {
+    for ((bone, _), (from, to)) in baked.iter().zip(&ranges) {
         if let Some(track) = animation.tracks.get_mut(bone) {
-            track.keys.retain(|k| k.frame < start || k.frame > end);
+            track.keys.retain(|k| k.frame < *from || k.frame > *to);
         }
     }
     let default_easing = animation.default_easing;

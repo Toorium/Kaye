@@ -7,10 +7,11 @@ use egui::{Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Label, L
 use super::icons::{self, Icon};
 use super::theme;
 use super::{KayeApp, Leave, Selection, Tool};
+use crate::animation::Priority;
 use crate::camera::ViewPreset;
 use crate::export::{self, Pack};
 use crate::modifiers;
-use crate::scene::{BoneId, BoneKind, PartShape, RigKind};
+use crate::scene::{BoneId, BoneKind, PartShape, RigId, RigKind};
 use crate::settings::{Action, Shading, ShelfTab};
 
 /// The strip along the top of an editor, holding its tabs or menus.
@@ -156,6 +157,23 @@ pub fn menu(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// Gives a field the keyboard with all of its text picked, so typing replaces it.
+pub fn type_over(ctx: &egui::Context, field: &egui::Response, text: &str) {
+    field.request_focus();
+    let mut state = egui::TextEdit::load_state(ctx, field.id).unwrap_or_default();
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(text)));
+    state.store(ctx, field.id);
+}
+
+/// A menu entry that shows whether it's the one chosen. Returns true when clicked.
+pub fn pick(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    let clicked = ui.add(Button::new(label).selected(selected)).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
 /// A menu entry with its shortcut right-aligned. Returns true when clicked.
 pub fn item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
     let clicked = ui
@@ -232,8 +250,12 @@ fn file_menu(app: &mut KayeApp, ui: &mut Ui) {
             app.save_project_as(ui.ctx());
         }
         ui.separator();
-        if item(ui, "Import Rig...", &app.key_text(Action::Import), true) {
+        if item(ui, "Import...", &app.key_text(Action::Import), true) {
             app.open_import_dialog(ui.ctx());
+        }
+        let has_rig = app.scene.rigs.iter().any(|r| !r.removed && !r.kind.is_single());
+        if item(ui, "Import Animation by ID...", "", editing && has_rig) {
+            app.by_id.open();
         }
         ui.separator();
         ui.add_enabled_ui(editing && app.export_rig().is_some(), |ui| {
@@ -324,6 +346,9 @@ fn create_menu(app: &mut KayeApp, ui: &mut Ui) {
         if item(ui, "Reference...", "", true) {
             super::references::pick_files(app, ui.ctx());
         }
+        if item(ui, "Sound...", "", true) {
+            super::sounds::pick_files(app, ui.ctx());
+        }
         ui.separator();
         let bone = app.modifier_bone();
         let has_ik = bone.is_some_and(|b| app.has_ik(b));
@@ -362,6 +387,9 @@ fn animation_menu(app: &mut KayeApp, ui: &mut Ui) {
         if item(ui, "Delete Key", &app.key_text(Action::DeleteKey), can_key) {
             app.delete_keys_at_frame();
         }
+        if item(ui, "Breakdown", &app.key_text(Action::Breakdown), !app.breakdown_bones().is_empty()) {
+            app.start_breakdown();
+        }
         ui.checkbox(&mut app.settings.animation.auto_key, "Auto Key");
         ui.separator();
         let has_keys = !app.timeline.selected.is_empty();
@@ -377,12 +405,69 @@ fn animation_menu(app: &mut KayeApp, ui: &mut Ui) {
         if item(ui, "Paste Keys", &app.key_text(Action::PastePose), !app.key_clipboard.is_empty()) {
             app.paste_keys();
         }
+        if item(ui, "Scale Selected Keys", &app.key_text(Action::ScaleKeys), has_keys) {
+            app.scale_selected_keys();
+        }
+        ui.add_enabled_ui(has_keys, |ui| menu(ui, "Key Type", |ui| super::timeline::key_types(app, ui)));
+        ui.separator();
+        for (name, action, insert) in [("Insert Frames", Action::InsertFrames, true), ("Remove Frames", Action::RemoveFrames, false)] {
+            if item(ui, name, &app.key_text(action), app.focused_rig().is_some()) {
+                app.change_frames(insert);
+            }
+        }
         ui.separator();
         if item(ui, if app.playing { "Pause" } else { "Play" }, &app.key_text(Action::PlayPause), true) {
             app.toggle_play();
         }
-        ui.checkbox(&mut app.animation.looping, "Loop");
+        let mut looping = app.animation.looping;
+        if ui.checkbox(&mut looping, "Loop").changed() {
+            app.edit_animation("Loop", |a| a.looping = looping);
+        }
+        if ui.checkbox(&mut app.view.stepped, "Stepped Preview").changed() {
+            app.show_frame();
+        }
+        let shown = app.animation.shown.is_some();
+        ui.add_enabled_ui(shown, |ui| {
+            menu(ui, "Priority", |ui| {
+                let current = app.animation.priority();
+                for priority in Priority::ALL {
+                    if pick(ui, priority.label(), current == priority) {
+                        app.edit_animation("Priority", |a| a.set_priority(priority));
+                    }
+                }
+            });
+        });
+        ui.separator();
+        if item(ui, "Add Marker", &app.key_text(Action::AddMarker), shown) {
+            app.add_marker();
+        }
+        menu(ui, "Preview Range", |ui| preview_items(app, ui));
+        ui.separator();
+        let focus = app.focused_rig().filter(|r| !app.scene.rigs[*r].kind.is_single());
+        let others: Vec<RigId> = (0..app.scene.rigs.len()).filter(|r| Some(*r) != focus && !app.scene.rigs[*r].removed && !app.scene.rigs[*r].kind.is_single()).collect();
+        ui.add_enabled_ui(focus.is_some() && !others.is_empty(), |ui| {
+            menu(ui, "Copy Animation To", |ui| {
+                for rig in others {
+                    if item(ui, &app.scene.rigs[rig].name.clone(), "", true) {
+                        app.copy_animation_to(rig);
+                    }
+                }
+            });
+        });
     });
+}
+
+/// The entries for the preview range, here and on the timeline's ruler.
+pub fn preview_items(app: &mut KayeApp, ui: &mut Ui) {
+    if item(ui, "Set Preview Range", &app.key_text(Action::MarkPreview), app.animation.shown.is_some()) {
+        app.mark_preview();
+    }
+    if item(ui, "Preview Selected Keys", &app.key_text(Action::PreviewSelected), !app.timeline.selected.is_empty()) {
+        app.preview_selected_keys();
+    }
+    if item(ui, "Clear Preview Range", &app.key_text(Action::ClearPreview), app.animation.preview().is_some()) {
+        app.clear_preview();
+    }
 }
 
 fn plugins_menu(app: &mut KayeApp, ui: &mut Ui) {
@@ -555,6 +640,9 @@ fn animation_tools(app: &mut KayeApp, ui: &mut Ui) {
     if shelf_button(ui, Icon::Eraser, tint, can_key, false, &app.tip(Action::DeleteKey)).clicked() {
         app.delete_keys_at_frame();
     }
+    if shelf_button(ui, Icon::Breakdown, tint, !app.breakdown_bones().is_empty(), false, &app.tip(Action::Breakdown)).clicked() {
+        app.start_breakdown();
+    }
     shelf_gap(ui);
     let posable = app.selected_bone().is_some() || app.movable_rig().is_some();
     if shelf_button(ui, Icon::Reset, tint, posable, false, "Clear Pose").clicked() {
@@ -622,12 +710,13 @@ fn modifier_tools(app: &mut KayeApp, ui: &mut Ui) {
         }
     }
     // The rest can only be added once, as in the Add Modifier menu.
-    let add: [(Icon, &str, u8, fn(&mut KayeApp, BoneId)); 5] = [
+    let add: [(Icon, &str, u8, fn(&mut KayeApp, BoneId)); 6] = [
         (Icon::Target, "Look At", 2, KayeApp::add_look_at),
         (Icon::Copy, "Copy Bone", 3, KayeApp::add_copy),
         (Icon::Limit, "Limit Rotation", 4, KayeApp::add_limit),
         (Icon::Rotate, "Inherit Rotation", 5, KayeApp::add_inherit),
         (Icon::Ragdoll, "Ragdoll", modifiers::RAGDOLL_KIND, KayeApp::add_ragdoll),
+        (Icon::Spring, "Spring", modifiers::SPRING_KIND, KayeApp::add_spring),
     ];
     for (icon, tip, kind, add) in add {
         let free = bone.filter(|b| !app.has_modifier(*b, kind));
@@ -667,6 +756,9 @@ fn object_tools(app: &mut KayeApp, ui: &mut Ui) {
     shelf_gap(ui);
     if shelf_button(ui, Icon::Image, theme::text(), true, false, "Reference").clicked() {
         super::references::pick_files(app, ui.ctx());
+    }
+    if shelf_button(ui, Icon::Sound, theme::text(), true, false, "Sound").clicked() {
+        super::sounds::pick_files(app, ui.ctx());
     }
     if shelf_button(ui, Icon::NewFolder, theme::text(), true, false, "New Folder").clicked() {
         let parent = app.selected_folder();

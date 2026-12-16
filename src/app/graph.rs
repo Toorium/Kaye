@@ -71,12 +71,18 @@ pub struct GraphState {
     /// Every point selected on the bones being shown.
     pub selected: HashSet<Point>,
     /// The point the inspector shows.
-    active: Option<Point>,
+    pub active: Option<Point>,
     drag: Option<GraphDrag>,
     /// The bones the view was last set up for, active one first.
     bones: Vec<BoneId>,
     /// The curves as last drawn, see `kept.rs`.
     kept: Kept,
+}
+
+impl GraphState {
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
 }
 
 impl Default for GraphState {
@@ -271,8 +277,12 @@ pub fn opened(app: &mut KayeApp) {
         selected.extend(visible_channels(app, *bone).into_iter().map(|c| Point::key(*bone, *frame, c)));
     }
     let graph = &mut app.timeline.graph;
+    // Noted as what's showing, or the first frame would take these for another bone's
+    // and let them go.
+    graph.bones = bones;
     graph.selected = selected;
     graph.active = None;
+    graph.drag = None;
     fit_values(app);
 }
 
@@ -303,13 +313,13 @@ pub fn cancel_drag(app: &mut KayeApp) -> bool {
             let graph = &mut app.timeline.graph;
             graph.selected = points.into_iter().collect();
             graph.active = graph.active.map(|p| Point { frame: p.frame - moved.0, ..p });
-            app.animation.apply(&mut app.scene, app.frame);
+            app.show_frame();
             sync_keys(app);
             true
         }
         Some(GraphDrag::Handle { before, .. }) => {
             app.animation = before;
-            app.animation.apply(&mut app.scene, app.frame);
+            app.show_frame();
             true
         }
         Some(GraphDrag::Box { base, .. }) => {
@@ -369,7 +379,7 @@ pub(super) fn input(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: 
     let plot = Plot::new(app, layout);
     let (pressed, released, mouse, modifiers) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.latest_pos(), i.modifiers));
 
-    if pressed && app.timeline.graph.drag.is_none() {
+    if pressed && app.timeline.graph.drag.is_none() && !app.timeline.is_dragging() {
         if let Some(pos) = response.hover_pos().filter(|p| layout.area.contains(*p)) {
             press(app, layout, &plot, pos, modifiers.shift);
         }
@@ -399,8 +409,9 @@ fn press(app: &mut KayeApp, layout: &Layout2, plot: &Plot, pos: Pos2, shift: boo
         sync_keys(app);
         return;
     };
-    let before = app.animation.clone();
     app.pause();
+    app.commit_open_edits();
+    let before = app.animation.clone();
     let graph = &mut app.timeline.graph;
     if point.grip != Grip::Key {
         graph.selected.insert(point);
@@ -439,21 +450,31 @@ fn drag_keys(app: &mut KayeApp, layout: &Layout2, plot: &Plot, mouse: Pos2, lock
         }
     }
     if !app.settings.animation.allow_negative_frames {
-        frames = frames.max(-points.iter().map(|p| p.frame).min().unwrap_or(0));
+        frames = frames.max((-points.iter().map(|p| p.frame).min().unwrap_or(0)).min(0));
     }
     if (frames, value) == previous {
         return;
     }
     let keys: HashSet<KeyId> = points.iter().map(|p| (p.bone, p.frame)).collect();
-    let mut next = if frames != 0 { before.moved(&keys, frames) } else { before.clone() };
+    let rig_of = |bone: BoneId| app.scene.bones[bone].rig;
+    let mut shown = before.clone();
+    for (bone, frame) in &keys {
+        shown.refresh_loop_end(rig_of(*bone), *bone, *frame);
+    }
+    let mut next = if frames != 0 { shown.moved(&keys, frames) } else { shown.clone() };
     let mut starts: BTreeMap<BoneId, Vec<[f32; CHANNELS]>> = BTreeMap::new();
     for p in points {
-        let (Some(old), Some(track)) = (before.tracks.get(&p.bone), next.tracks.get_mut(&p.bone)) else {
+        let (Some(old), Some(track)) = (shown.tracks.get(&p.bone), next.tracks.get_mut(&p.bone)) else {
             continue;
         };
         let values = starts.entry(p.bone).or_insert_with(|| old.key_channels());
         if let (Some(from), Some(to)) = (old.index(p.frame), track.index(p.frame + frames)) {
             track.set_channel(to, p.channel, values[from][p.channel] + value);
+        }
+    }
+    if frames == 0 {
+        for p in points {
+            next.close_loop(rig_of(p.bone), p.bone, p.frame, 1 << p.channel);
         }
     }
     app.animation = next;
@@ -465,7 +486,7 @@ fn drag_keys(app: &mut KayeApp, layout: &Layout2, plot: &Plot, mouse: Pos2, lock
         *moved = (frames, value);
     }
     sync_keys(app);
-    app.animation.apply(&mut app.scene, app.frame);
+    app.show_frame();
 }
 
 fn drag_handle(app: &mut KayeApp, layout: &Layout2, plot: &Plot, mouse: Pos2, break_handle: bool) {
@@ -474,18 +495,22 @@ fn drag_handle(app: &mut KayeApp, layout: &Layout2, plot: &Plot, mouse: Pos2, br
     };
     let point = *point;
     let mut next = before.clone();
-    let wrap = before.wrap_of(app.scene.bones[point.bone].rig);
+    let rig = app.scene.bones[point.bone].rig;
+    let (wrap, twin) = (before.wrap_of(rig), before.loop_twin(rig, point.bone, point.frame));
+    next.refresh_loop_end(rig, point.bone, point.frame);
     if let Some(track) = next.tracks.get_mut(&point.bone) {
         if let Some(index) = track.index(point.frame) {
             let value = track.key_channels()[index][point.channel];
             let offset = [layout.frame_at(mouse.x) - point.frame as f32, plot.value_at(mouse.y) - value];
             // Alt breaks a handle free of its partner, and it stays free after that.
             let aligned = !break_handle && track.handle_mode(index, point.channel).unwrap_or(true);
-            track.set_handle(index, point.channel, point.grip == Grip::Right, offset, aligned, app.animation.smoothing, wrap);
+            for index in [Some(index), twin.and_then(|f| track.index(f))].into_iter().flatten() {
+                track.set_handle(index, point.channel, point.grip == Grip::Right, offset, aligned, app.animation.smoothing, wrap);
+            }
         }
     }
     app.animation = next;
-    app.animation.apply(&mut app.scene, app.frame);
+    app.show_frame();
 }
 
 fn drag_box(app: &mut KayeApp, layout: &Layout2, plot: &Plot, mouse: Pos2) {
@@ -505,13 +530,40 @@ fn drag_box(app: &mut KayeApp, layout: &Layout2, plot: &Plot, mouse: Pos2) {
 
 fn release(app: &mut KayeApp) {
     match app.timeline.graph.drag.take() {
-        Some(GraphDrag::Keys { before, .. }) | Some(GraphDrag::Handle { before, .. }) => {
+        Some(GraphDrag::Keys { before, points, .. }) => {
+            sync_keys(app);
+            if before != app.animation {
+                app.history.push_edit("Edit curve", Vec::new(), before, app.animation.clone());
+                let picked: HashSet<KeyId> = points.iter().map(|p| (p.bone, p.frame)).collect();
+                app.history.tag_keys(&picked, &app.timeline.selected);
+            }
+        }
+        Some(GraphDrag::Handle { before, .. }) => {
             if before != app.animation {
                 app.history.push_edit("Edit curve", Vec::new(), before, app.animation.clone());
             }
             sync_keys(app);
         }
         _ => {}
+    }
+}
+
+/// After undo or redo picks keys again, the points on their curves are picked to match:
+/// the ones still picked stay, and a key with none gets every curve it shows.
+pub fn follow_keys(app: &mut KayeApp) {
+    let keys = app.timeline.selected.clone();
+    let graph = &mut app.timeline.graph;
+    graph.selected.retain(|p| keys.contains(&(p.bone, p.frame)));
+    let covered: HashSet<KeyId> = graph.selected.iter().map(|p| (p.bone, p.frame)).collect();
+    let bones = graph.bones.clone();
+    let mut added = Vec::new();
+    for key in keys.iter().filter(|k| !covered.contains(k) && bones.contains(&k.0)) {
+        added.extend(visible_channels(app, key.0).into_iter().map(|c| Point::key(key.0, key.1, c)));
+    }
+    let graph = &mut app.timeline.graph;
+    graph.selected.extend(added);
+    if graph.active.is_some_and(|p| !keys.contains(&(p.bone, p.frame))) {
+        graph.active = None;
     }
 }
 
@@ -747,7 +799,9 @@ fn channel_list(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2) {
         }
         let text = if hidden { theme::text_faint() } else { theme::text() };
         painter.text(pos2(list.left() + 42.0, y), Align2::LEFT_CENTER, channel_name(app, bone, channel), FontId::proportional(11.5), text);
-        painter.text(pos2(list.right() - 6.0, y), Align2::RIGHT_CENTER, format!("{:.2}", live[channel]), FontId::proportional(11.0), theme::text_dim());
+        // The zero added takes the minus off a value that rounds to nothing.
+        let value = (live[channel] * 100.0).round() / 100.0 + 0.0;
+        painter.text(pos2(list.right() - 6.0, y), Align2::RIGHT_CENTER, format!("{value:.2}"), FontId::proportional(11.0), theme::text_dim());
 
         if response.clicked() {
             let on_eye = response.interact_pointer_pos().is_some_and(|p| p.x < list.left() + 20.0);
@@ -811,7 +865,8 @@ fn inspect(app: &mut KayeApp, ui: &mut Ui, area: Rect) {
         return;
     };
     let smoothing = app.animation.smoothing;
-    let curves = track.curves(smoothing);
+    // The curves as drawn, which wrap round the loop with Smooth Loop on.
+    let curves = app.animation.curves_of(&app.scene, bone, track);
     let shown = curves.points()[point.channel][index];
     let has = [handle_shown(track, index, Grip::Left), handle_shown(track, index, Grip::Right)];
     let mode = track.handle_mode(index, point.channel);
@@ -887,19 +942,26 @@ fn inspect(app: &mut KayeApp, ui: &mut Ui, area: Rect) {
         }
     }
     if let Some(value) = new_value {
+        let rig = app.scene.bones[bone].rig;
         app.touch_keys("Edit key", |a| {
+            a.refresh_loop_end(rig, bone, point.frame);
             if let Some(track) = a.tracks.get_mut(&bone) {
                 track.set_channel(index, point.channel, value);
             }
+            a.close_loop(rig, bone, point.frame, 1 << point.channel);
         });
     }
     if let Some((right_side, handle)) = new_handle {
         let offset = [handle[0] - point.frame as f32, handle[1] - shown.value];
         let aligned = mode.unwrap_or(true);
-        let wrap = app.animation.wrap_of(app.scene.bones[bone].rig);
+        let rig = app.scene.bones[bone].rig;
+        let (wrap, twin) = (app.animation.wrap_of(rig), app.animation.loop_twin(rig, bone, point.frame));
         app.touch_keys("Edit handle", |a| {
+            a.refresh_loop_end(rig, bone, point.frame);
             if let Some(track) = a.tracks.get_mut(&bone) {
-                track.set_handle(index, point.channel, right_side, offset, aligned, smoothing, wrap);
+                for index in [Some(index), twin.and_then(|f| track.index(f))].into_iter().flatten() {
+                    track.set_handle(index, point.channel, right_side, offset, aligned, smoothing, wrap);
+                }
             }
         });
     }

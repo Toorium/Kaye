@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::animation::{Animation, Easing};
+use crate::animation::{Animation, Easing, FrameNumber, LAST_FRAME};
 use crate::math::Xf;
 use crate::modifiers::{Modifier, ModifierKind};
 use crate::scene::{BoneId, BoneLink, BuiltShape, Drive, MeshFit, Scene};
@@ -68,6 +68,20 @@ pub fn is_project(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
 }
 
+/// Points references and sounds that aren't where they were at the same file beside the
+/// project, as when the whole folder has moved or come from someone else.
+pub fn find_moved_files(scene: &mut Scene, folder: &Path) {
+    let paths = scene.references.iter_mut().map(|r| &mut r.path).chain(scene.sounds.iter_mut().map(|s| &mut s.path));
+    for path in paths.filter(|path| !Path::new(path.as_str()).exists()) {
+        // Split here, since a project from a Mac has its own kind of path.
+        let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        let beside = folder.join(name);
+        if !name.is_empty() && beside.is_file() {
+            *path = beside.to_string_lossy().into_owned();
+        }
+    }
+}
+
 /// The path with `.kaye` on the end, for a name typed without it.
 pub fn with_extension(path: PathBuf) -> PathBuf {
     if is_project(&path) { path } else { path.with_added_extension(EXTENSION) }
@@ -78,7 +92,10 @@ pub fn with_extension(path: PathBuf) -> PathBuf {
 pub fn save(path: &Path, scene: &Scene, animation: &Animation, view: &View) -> Result<(), String> {
     let bytes = serde_json::to_vec(&Outgoing { kaye_project: VERSION, scene, animation, view }).map_err(|e| e.to_string())?;
     parse(&bytes)?;
-    let temporary = path.with_added_extension("tmp");
+    // Each save writes its own file first, so two at once can't mix their bytes.
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let number = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temporary = path.with_added_extension(format!("{}-{number}.tmp", std::process::id()));
     let written = write_through(&temporary, &bytes).and_then(|()| std::fs::rename(&temporary, path));
     if let Err(error) = written {
         let _ = std::fs::remove_file(&temporary);
@@ -126,6 +143,11 @@ fn parse(bytes: &[u8]) -> Result<Project, String> {
 fn upgrade_joints(scene: &mut Scene) {
     let mut attached = false;
     for r in 0..scene.rigs.len() {
+        // A rig the Rigging tab has had was saved by a Kaye that reads every joint, and a
+        // part left standing there was let go on purpose.
+        if scene.rigs[r].prepared {
+            continue;
+        }
         let Some(model) = scene.rigs[r].model.clone() else { continue };
         let ours = scene.rigs[r].parts.clone();
         let roots = ours.iter().filter(|p| matches!(scene.parts[**p].drive, Drive::Root)).count();
@@ -307,7 +329,7 @@ fn check(project: &Project) -> Result<(), String> {
     let folder = |id: usize| if id < scene.folders.len() { Ok(()) } else { Err(format!("no folder {id}")) };
     for r in &scene.rigs {
         r.parts.iter().try_for_each(|p| part(*p))?;
-        r.bones.iter().try_for_each(|b| bone(*b))?;
+        r.bones.iter().chain(r.sets.iter().flat_map(|s| &s.bones)).try_for_each(|b| bone(*b))?;
         r.folder.map_or(Ok(()), folder)?;
     }
     for (id, f) in scene.folders.iter().enumerate() {
@@ -317,6 +339,7 @@ fn check(project: &Project) -> Result<(), String> {
         }
     }
     scene.part_order.iter().try_for_each(|p| part(*p))?;
+    scene.attachments.iter().try_for_each(|a| part(a.part))?;
     scene.skinned_order.iter().chain(&scene.free_order).try_for_each(|b| bone(*b))?;
     let modifier = |m: &Modifier| -> Result<(), String> {
         bone(m.bone)?;
@@ -329,12 +352,19 @@ fn check(project: &Project) -> Result<(), String> {
             ModifierKind::LookAt(look) => bone(look.target),
             ModifierKind::Copy(copy) => copy.source.map_or(Ok(()), bone),
             ModifierKind::Ragdoll(ragdoll) => ragdoll.objects.iter().flatten().try_for_each(|r| rig(*r)),
-            ModifierKind::Limit(_) | ModifierKind::Inherit(_) => Ok(()),
+            ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Spring(_) => Ok(()),
         }
     };
     scene.modifiers.iter().try_for_each(modifier)?;
+    let usable_range = |start: FrameNumber, end: FrameNumber| [start, end].iter().all(|f| f.abs() <= LAST_FRAME);
+    if !usable_range(animation.start, animation.end) {
+        return Err("the range runs too far".to_string());
+    }
     for (index, clip) in animation.clips.iter().enumerate() {
         rig(clip.rig)?;
+        if !usable_range(clip.start, clip.end) || clip.markers.iter().any(|m| m.frame.abs() > LAST_FRAME) {
+            return Err(format!("animation {index}'s range runs too far"));
+        }
         if clip.fps.is_some_and(|fps| !(fps > 0.0 && fps.is_finite())) {
             return Err(format!("animation {index}'s frame rate isn't a usable number"));
         }

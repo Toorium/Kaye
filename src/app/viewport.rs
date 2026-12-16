@@ -9,7 +9,7 @@ use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use super::chrome::{self, icon_button};
 use super::icons::{self, Icon};
 use super::rig_mode::Mode;
-use super::{FrameShape, KayeApp, Selection, ToastKind, theme};
+use super::{FrameShape, KayeApp, Selection, ToastKind, breakdown, paths, sets, theme};
 use crate::camera::{ThroughView, ViewPreset};
 use crate::gizmo::{self, GizmoView, Handle, Space, axis_colors};
 use crate::assets::TextureData;
@@ -202,8 +202,8 @@ fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Fr
 
     paint_cameras(app, &painter, rect);
     paint_camera_roots(app, &painter, rect);
-    paint_motion_paths(app, &painter, rect);
     if app.mode == Mode::Animation {
+        paths::paint(app, &painter, rect);
         paint_ik_controls(app, &painter, rect);
     }
     paint_attachments(app, &painter, rect);
@@ -338,13 +338,19 @@ fn pose_input(
         )
     });
     let inside = rect.contains(mouse) && response.hovered();
+    app.hovered_dot = None;
 
+    if breakdown::follow(app, ctx, mouse) {
+        app.hover = Selection::None;
+        return;
+    }
     let snap = app.drag_snap(modifiers.ctrl);
     if let Some(session) = &mut app.session {
         app.hover = Selection::None;
         session.snap = snap;
         session.update(&mut app.scene, &app.camera, rect, mouse);
         let modal = session.modal;
+        app.move_held_key();
         ctx.request_repaint();
         if secondary {
             app.cancel_session();
@@ -412,10 +418,18 @@ fn pose_input(
         }
         return;
     }
-    if let Some(view) = gizmo_view(app, rect) {
-        *hot = view.hit_test(mouse);
+    if app.mode == Mode::Animation {
+        app.hovered_dot = paths::dot_at(app, rect, mouse);
+    }
+    // The dot of the frame showing sits in the middle of the handles, which a ring can cross.
+    if app.hovered_dot.is_none() {
+        *hot = gizmo_view(app, rect).and_then(|view| view.hit_test(mouse));
     }
     if pressed && !(modifiers.alt && app.settings.navigation.alt_left_orbit) {
+        if let Some(dot) = app.hovered_dot {
+            app.pick_up_key(dot, mouse);
+            return;
+        }
         if let Some(handle) = *hot {
             let (op, lock) = handle.session_args(app.view.space);
             if app.mode == Mode::Rigging && app.rig_moving().is_some() {
@@ -438,7 +452,7 @@ fn pose_input(
         app.box_select = ctx.input(|i| i.pointer.press_origin()).or(Some(mouse));
         return;
     }
-    app.hover = if hot.is_some() {
+    app.hover = if hot.is_some() || app.hovered_dot.is_some() {
         Selection::None
     } else if app.mode == Mode::Rigging {
         rig_pick(app, rect, mouse)
@@ -1432,40 +1446,6 @@ fn paint_diamond(painter: &egui::Painter, center: Pos2, radius: f32, color: Colo
     painter.add(Shape::closed_line(points, Stroke::new(1.8, color)));
 }
 
-/// Where each bone with a motion path goes over the animation: a line through every frame,
-/// a dot on each keyed one, and a ring on the frame showing. The stretch already played
-/// is dimmer, as in Blender.
-fn paint_motion_paths(app: &KayeApp, painter: &egui::Painter, rect: Rect) {
-    let paths = &app.motion_path_points;
-    let now = app.frame - paths.start as f32;
-    let color = theme::accent();
-    let to_screen = app.camera.projector(rect);
-    for (bone, points) in &paths.points {
-        if !app.motion_paths.contains(bone) || !app.scene.bone_is_visible(*bone) {
-            continue;
-        }
-        let on_screen: Vec<Option<Pos2>> = points.iter().map(|p| to_screen(*p)).collect();
-        for (index, ends) in on_screen.windows(2).enumerate() {
-            if let [Some(a), Some(b)] = ends {
-                let played = (index as f32) < now;
-                painter.line_segment([*a, *b], Stroke::new(1.5, if played { color.gamma_multiply(0.45) } else { color }));
-            }
-        }
-        for at in on_screen.iter().flatten() {
-            painter.circle_filled(*at, 1.3, color);
-        }
-        let control = modifiers::control_of(&app.scene, *bone);
-        for frame in app.animation.key_frames(&[control]) {
-            if let Some(Some(at)) = usize::try_from(frame - paths.start).ok().and_then(|i| on_screen.get(i)) {
-                painter.circle_filled(*at, 3.5, theme::overlay());
-            }
-        }
-        if let Some(Some(at)) = usize::try_from(now.round() as i32).ok().and_then(|i| on_screen.get(i)) {
-            painter.circle_stroke(*at, 5.0, Stroke::new(1.5, theme::overlay()));
-        }
-    }
-}
-
 /// IK targets as diamonds and poles as circles, each with a dashed line back to the
 /// joint it's pulling on.
 fn paint_ik_controls(app: &KayeApp, painter: &egui::Painter, rect: Rect) {
@@ -1584,13 +1564,13 @@ fn paint_gizmo(app: &KayeApp, painter: &egui::Painter, rect: Rect, hot: Option<H
         }
         return;
     }
-    if let Some(view) = gizmo_view(app, rect) {
+    if let Some(view) = gizmo_view(app, rect).filter(|_| app.breakdown.is_none()) {
         view.paint(painter, hot);
     }
 }
 
 /// Text over the 3D view, with a shadow so it reads on any background or rig.
-fn overlay_text(painter: &egui::Painter, at: Pos2, text: String, font: FontId, color: Color32) {
+pub(super) fn overlay_text(painter: &egui::Painter, at: Pos2, text: String, font: FontId, color: Color32) {
     let galley = painter.layout_no_wrap(text, font, color);
     painter.galley_with_override_text_color(at + vec2(1.0, 1.0), galley.clone(), Color32::from_black_alpha(170));
     painter.galley(at, galley, color);
@@ -1608,6 +1588,7 @@ fn paint_labels(app: &KayeApp, painter: &egui::Painter, rect: Rect) {
     if let Some(session) = &app.session {
         overlay_text(painter, rect.left_top() + vec2(10.0, 8.0), session.readout(), FontId::proportional(12.0), theme::overlay());
     }
+    breakdown::paint(app, painter, rect);
 }
 
 /// One end of an axis on the corner gizmo.
@@ -1741,7 +1722,7 @@ fn import_button(app: &mut KayeApp, ui: &mut Ui, rect: Rect) {
 
 /// Right click in the viewport acts on whatever is under the mouse.
 fn viewport_menu(app: &mut KayeApp, response: &egui::Response, rect: Rect, mouse: Option<Pos2>) {
-    if app.session.is_some() {
+    if app.session.is_some() || app.breakdown.is_some() {
         return;
     }
     if app.suppress_menu {
@@ -1782,6 +1763,9 @@ fn viewport_menu(app: &mut KayeApp, response: &egui::Response, rect: Rect, mouse
                 app.frame_selection();
                 ui.close();
             }
+        }
+        if sets::menu(app, ui) {
+            ui.separator();
         }
         if ui.button("Frame All").clicked() {
             app.frame_all();
@@ -1863,6 +1847,7 @@ pub fn bone_menu(app: &mut KayeApp, ui: &mut Ui) {
         if !app.onion_rigs().is_empty() {
             onion_items(app, ui);
         }
+        sets::menu(app, ui);
         ui.separator();
     }
     if let Some(bone) = selected.filter(|b| app.scene.bones[*b].kind.is_joint()) {

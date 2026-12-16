@@ -134,7 +134,8 @@ fn run(exe: &Path, parent: Option<u32>, progress: &Progress, set: &dyn Fn(Stage)
         return Err(early(Failure::Cancelled));
     }
     set(Stage::Installing(release.version.clone()));
-    update::apply(&plan, folder).map_err(|e| early(e.into()))?;
+    // A swap that couldn't all be undone has changed files, and keeps the old copies.
+    update::apply(&plan, folder).map_err(|e| (Failure::Failed(e.message), e.half_done))?;
     update::launch(exe, true).map_err(|e| (Failure::Failed(format!("Kaye was updated to {}, but didn't start: {e}", release.version)), true))
 }
 

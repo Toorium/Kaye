@@ -369,6 +369,35 @@ fn rebuild(scene: &mut Scene, rig: RigId) {
     }
 }
 
+/// Gives an AnimationConstraint whose joint moved to another part an attachment of its own on
+/// that part, leaving the old one for anything else that uses it. A constraint joining the
+/// same two attachments, such as the BallSocketConstraint beside each of Roblox's
+/// AnimationConstraints, moves along with it. Returns the new attachment.
+fn move_constraint_end(dom: &mut WeakDom, constraint: Ref, slot: &str, old: Ref, other: Option<Ref>, part: Ref) -> Ref {
+    use rbx_dom_weak::InstanceBuilder;
+    use rbx_dom_weak::types::Variant;
+    use ustr::ustr;
+
+    let name = dom.get_by_ref(old).map_or_else(|| slot.to_string(), |i| i.name.clone());
+    let made = dom.insert(part, InstanceBuilder::new("Attachment").with_name(name));
+    let other_slot = if slot == "Attachment0" { "Attachment1" } else { "Attachment0" };
+    let points_at = |inst: &rbx_dom_weak::Instance, name: &str, wanted: Option<Ref>| match inst.properties.get(&ustr(name)) {
+        Some(Variant::Ref(r)) => Some(*r) == wanted,
+        _ => wanted.is_none(),
+    };
+    let companions: Vec<Ref> = dom
+        .descendants()
+        .filter(|i| i.referent() != constraint && i.class.ends_with("Constraint") && points_at(i, slot, Some(old)) && points_at(i, other_slot, other))
+        .map(|i| i.referent())
+        .collect();
+    for r in companions.into_iter().chain([constraint]) {
+        if let Some(inst) = dom.get_by_ref_mut(r) {
+            inst.properties.insert(ustr(slot), Variant::Ref(made));
+        }
+    }
+    made
+}
+
 /// Writes a rig's rigging into its model, read again from `Rig::model`: every part where it
 /// stands at rest, each joint's parts and offsets, joints and attachments added or deleted in
 /// Kaye, and parts deleted. A file's other joint that held a part now held another way, such
@@ -391,7 +420,9 @@ pub fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId) -> Result<(), St
     let mut doomed: Vec<Ref> = Vec::new();
 
     for (index, &part) in ours.iter().enumerate() {
-        if scene.parts[part].removed {
+        // Gone with what held it counts too, as Kaye hides those, so nothing is left
+        // welded to a part that isn't there.
+        if scene.part_is_removed(part) {
             doomed.push(parts[index]);
         } else if let Some(inst) = dom.get_by_ref_mut(parts[index]) {
             inst.properties.insert(ustr("CFrame"), Variant::CFrame(cframe(rest.parts[part])));
@@ -423,8 +454,16 @@ pub fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId) -> Result<(), St
                 match attachments {
                     // An AnimationConstraint keeps its offsets in its two attachments.
                     Some((a0, a1)) => {
-                        for (attachment, part, offset) in [(a0, r0, c0), (a1, r1, c1)] {
-                            if let Some(inst) = attachment.and_then(|a| dom.get_by_ref_mut(a)).filter(|i| i.parent() == part) {
+                        for (slot, other, attachment, part, offset) in [("Attachment0", a1, a0, r0, c0), ("Attachment1", a0, a1, r1, c1)] {
+                            let Some(attachment) = attachment else {
+                                continue;
+                            };
+                            let target = if dom.get_by_ref(attachment).is_some_and(|i| i.parent() == part) {
+                                attachment
+                            } else {
+                                move_constraint_end(dom, r, slot, attachment, other, part)
+                            };
+                            if let Some(inst) = dom.get_by_ref_mut(target) {
                                 inst.properties.insert(ustr("CFrame"), Variant::CFrame(cframe(offset)));
                             }
                         }
@@ -455,9 +494,12 @@ pub fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId) -> Result<(), St
     }
 
     // The file's own joint to a part's old holder, when the part is held another way now.
+    // A joint made in Kaye counts even between the same two parts, as when a weld becomes
+    // a Motor6D, or the weld would hold the part still in Roblox.
     for &part in ours {
         let (now, then) = (holder(scene, part), scene.parts[part].file_parent);
-        let (Some(old), true) = (then, now != then) else {
+        let made_here = matches!(scene.parts[part].drive, Drive::Bone(b) if scene.bones[b].source.is_none() && !scene.bones[b].removed);
+        let (Some(old), true) = (then, now != then || made_here) else {
             continue;
         };
         let (Some(a), Some(b)) = (part_ref(part), part_ref(old)) else {
@@ -492,6 +534,19 @@ pub fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId) -> Result<(), St
             None => {
                 let made = InstanceBuilder::new("Attachment").with_name(attachment.name.clone()).with_property("CFrame", Variant::CFrame(cframe(attachment.local)));
                 dom.insert(on, made);
+            }
+        }
+    }
+
+    // A joint to a part that's going goes with it, rather than pointing at nothing.
+    let gone: HashSet<Ref> = ours.iter().enumerate().filter(|(_, p)| scene.part_is_removed(**p)).map(|(i, _)| parts[i]).collect();
+    if !gone.is_empty() {
+        for r in &order {
+            let Some(inst) = dom.get_by_ref(*r) else {
+                continue;
+            };
+            if crate::import::is_joint_class(&inst.class) && joint_parts(dom, inst).is_some_and(|(x, y)| gone.contains(&x) || gone.contains(&y)) {
+                doomed.push(*r);
             }
         }
     }

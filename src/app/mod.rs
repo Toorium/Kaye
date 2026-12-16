@@ -1,5 +1,7 @@
 //! Application state, actions and keyboard shortcuts.
 
+mod breakdown;
+mod by_id;
 mod chrome;
 pub mod connect;
 mod dragout;
@@ -8,10 +10,13 @@ mod home;
 mod icons;
 mod kept;
 mod loading;
+mod paths;
 pub mod preferences;
 mod references;
 mod rig_mode;
+mod sets;
 mod side;
+mod sounds;
 pub mod theme;
 pub mod timeline;
 mod update_popup;
@@ -30,8 +35,8 @@ use std::time::{Duration, Instant};
 use eframe::egui_wgpu;
 use egui::Rect;
 
-use crate::animation::{Animation, EaseStyle, Easing, HandleType, KeyId, CHANNELS};
-use crate::assets::AssetStore;
+use crate::animation::{ALL_CHANNELS, Animation, EaseStyle, Easing, HandleType, KeyId, KeyKind, CHANNELS};
+use crate::assets::{self, AssetStore, NoAsset};
 use crate::camera::{OrbitCamera, ThroughView, ViewPreset};
 use crate::dynamics::{self, MotionPaths, Replay};
 use crate::export;
@@ -40,15 +45,17 @@ use crate::history::{History, PoseChange};
 use crate::import::{self, Imported};
 use crate::library;
 use crate::math::Xf;
-use crate::modifiers::{self, ModifierKind};
+use crate::modifiers::{self, ModifierKind, Spring};
 use crate::onion::{self, OnionSkin};
 use crate::plugins::{Plugins, Workspace};
 use crate::posing::{self, KeyCopy, PoseCopy};
 use crate::project::{self, Project};
 use crate::render::ViewportRenderer;
+use crate::retarget;
 use crate::scene::{BoneId, BoneKind, FolderId, PartId, PartShape, RestPose, RigId, RigKind, RigState, Scene};
 use crate::sequences;
 use crate::settings::{Action, GraphicsApi, ImageFit, Settings, Shading, StartupMarker};
+use crate::spring::spring_bones;
 
 /// How big the window opens, where the screen has the room.
 pub const WINDOW_SIZE: [f32; 2] = [1600.0, 900.0];
@@ -174,9 +181,17 @@ impl Default for CameraView {
     }
 }
 
-/// A folder being renamed in the Workspace.
+/// What a name being typed is for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Named {
+    Folder(FolderId),
+    /// A rig's selection set, by its place in the rig's list.
+    Set(RigId, usize),
+}
+
+/// A name being typed in its row.
 pub struct Rename {
-    pub folder: FolderId,
+    pub of: Named,
     pub text: String,
     /// The field still has to take the keyboard, on the frame it first shows.
     pub focus: bool,
@@ -186,8 +201,20 @@ pub struct Rename {
 struct LiveEdit {
     label: String,
     before: (RigState, Animation),
+    /// The keys picked when it started, for undo to pick again.
+    keys: HashSet<KeyId>,
+    /// The Graph tab's picked points then and the active one, for Esc to pick again.
+    points: (HashSet<graph::Point>, Option<graph::Point>),
     /// The bone whose extra number is changing, which Auto Key may need to key.
     keyed_value: Option<BoneId>,
+}
+
+/// The field with the keyboard, and what Esc puts back that isn't part of undo.
+struct Typing {
+    field: egui::Id,
+    settings: Settings,
+    /// Where the playhead was, unless it was playing.
+    frame: Option<f32>,
 }
 
 /// What the Handle Type menu can ask for.
@@ -204,6 +231,9 @@ pub struct ViewSettings {
     pub bones_on_top: bool,
     pub space: Space,
     pub show_grid_floor_y: f32,
+    /// Stepped Preview: each pose shows until the next key, with nothing in between. Only
+    /// for looking, so it isn't saved and what's exported still moves.
+    pub stepped: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -218,7 +248,14 @@ pub struct Toast {
     pub until: Instant,
 }
 
-type ImportResult = (PathBuf, Result<Imported, String>);
+enum Import {
+    File(PathBuf, Result<Imported, String>),
+    /// An animation from Roblox.
+    Animation(Result<Imported, String>),
+    /// Everything from one dialog, drop or ID is in, whatever came of it.
+    Finished,
+}
+
 type BackgroundResult = (String, Result<egui::ColorImage, String>);
 /// Where a project went and what it held, or `None` when the dialog was cancelled.
 type SaveResult = Option<(PathBuf, Result<u64, String>)>;
@@ -304,8 +341,14 @@ pub struct KayeApp {
     pub view: ViewSettings,
     pub tool: Tool,
     pub session: Option<Session>,
+    /// The Breakdown slider, while it's up.
+    pub breakdown: Option<breakdown::Slider>,
+    /// The key on a motion path that `session` is moving, when that's what it was picked up by.
+    pub held_key: Option<paths::HeldKey>,
+    pub hovered_dot: Option<paths::Dot>,
     /// A modal confirm happens on press, so its release must not also select.
     swallow_click: bool,
+    typing: Option<Typing>,
     /// Built on another thread, since shaders can take a while. Nothing but the
     /// loading screen draws until it arrives.
     renderer: Option<ViewportRenderer>,
@@ -319,8 +362,8 @@ pub struct KayeApp {
     live_edit: Option<LiveEdit>,
     /// Frames left before this launch counts as having started safely.
     startup_frames: u8,
-    import_tx: Sender<ImportResult>,
-    import_rx: Receiver<ImportResult>,
+    import_tx: Sender<Import>,
+    import_rx: Receiver<Import>,
     importing: usize,
     /// The file this project was last saved to or opened from.
     project_path: Option<PathBuf>,
@@ -335,6 +378,9 @@ pub struct KayeApp {
     pub leaving: Option<Leave>,
     /// A save is under way, and this comes after it.
     after_save: Option<Leave>,
+    /// A save asked for while another was running, true for Save As. It starts once that
+    /// one is done, so two never write at once and the later one always lands last.
+    queued_save: Option<bool>,
     /// Has already been dealt with, so the window can really go.
     closing: bool,
     saving: usize,
@@ -347,6 +393,7 @@ pub struct KayeApp {
     pub connect: connect::Connect,
     pub update: update_popup::UpdatePopup,
     pub about_open: bool,
+    by_id: by_id::ById,
     /// The window has been checked against the screen it opened on.
     fitted_to_screen: bool,
     pub prefs_open: bool,
@@ -365,11 +412,14 @@ pub struct KayeApp {
     /// The time being shown. Fractional only during playback.
     pub frame: f32,
     pub playing: bool,
+    /// Seconds of the animation that playback gets through each second.
+    play_speed: f32,
+    /// When playback last moved on, in egui's time.
+    ticked: Option<f64>,
     pub timeline: timeline::TimelineState,
     pub props_tab: PropsTab,
     pub bottom_tab: BottomTab,
     pub outliner_filter: String,
-    /// A folder whose name is being typed in its row.
     pub renaming: Option<Rename>,
     /// A rig being dragged out of the window, see `dragout.rs`.
     drag_out: dragout::DragOut,
@@ -383,6 +433,9 @@ pub struct KayeApp {
     pasting_keys: bool,
     /// The timeline's selection last frame, for telling when it changes.
     keys_seen: HashSet<(BoneId, i32)>,
+    /// The timeline's selection as this frame began, which is what an edit made this
+    /// frame had picked before it.
+    keys_at_frame_start: HashSet<KeyId>,
     /// Keys were picked more recently than anything else, so Delete and Ctrl+C mean them.
     keys_picked_last: bool,
     pub assets: AssetStore,
@@ -398,6 +451,8 @@ pub struct KayeApp {
     pub motion_paths: Vec<BoneId>,
     /// Reference windows and what they show. The references themselves are in the scene.
     pub references: references::References,
+    /// What the sounds on the timeline play. Where they lie is in the scene too.
+    pub sounds: sounds::Sounds,
     /// Animation or Rigging, the tabs in the menu bar.
     pub mode: rig_mode::Mode,
     pub rigging: rig_mode::Rigging,
@@ -427,6 +482,9 @@ impl KayeApp {
         theme::apply(&cc.egui_ctx);
         theme::apply_settings(&cc.egui_ctx, &settings.theme, settings.interface.tooltips);
         cc.egui_ctx.set_zoom_factor(settings.interface.ui_scale);
+        // egui's own way is to wait for a click, so after a drag a field still had the keyboard,
+        // and Space typed a space where it should play.
+        cc.egui_ctx.options_mut(|o| o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Presses);
         let render_state: &egui_wgpu::RenderState = cc
             .wgpu_render_state
             .as_ref()
@@ -464,12 +522,17 @@ impl KayeApp {
                 bones_on_top: true,
                 space: Space::Global,
                 show_grid_floor_y: 0.0,
+                stepped: false,
             },
             // Rotating is most of what posing a Roblox rig is, so clicking a
             // bone should immediately show something to grab.
             tool: Tool::Rotate,
             session: None,
+            breakdown: None,
+            held_key: None,
+            hovered_dot: None,
             swallow_click: false,
+            typing: None,
             renderer: None,
             renderer_rx,
             loader: loading::Loader::new(),
@@ -488,6 +551,7 @@ impl KayeApp {
             thumbnail_due: None,
             leaving: None,
             after_save: None,
+            queued_save: None,
             closing: false,
             saving: 0,
             save_tx,
@@ -499,6 +563,7 @@ impl KayeApp {
             connect: connect::Connect::new(&settings.system.roblox_api_key),
             update: update_popup::UpdatePopup::start(&cc.egui_ctx),
             about_open: false,
+            by_id: by_id::ById::default(),
             fitted_to_screen: false,
             prefs_open: false,
             prefs: preferences::PrefsState::default(),
@@ -513,6 +578,8 @@ impl KayeApp {
             settings,
             frame: 0.0,
             playing: false,
+            play_speed: 1.0,
+            ticked: None,
             timeline: timeline::TimelineState::default(),
             props_tab: PropsTab::Item,
             bottom_tab: BottomTab::Timeline,
@@ -525,6 +592,7 @@ impl KayeApp {
             key_clipboard: KeyCopy::new(),
             pasting_keys: false,
             keys_seen: HashSet::new(),
+            keys_at_frame_start: HashSet::new(),
             keys_picked_last: false,
             assets,
             rest_pose: RefCell::new(None),
@@ -534,6 +602,7 @@ impl KayeApp {
             viewport_rect: Rect::NOTHING,
             motion_paths: Vec::new(),
             references: references::References::default(),
+            sounds: sounds::Sounds::default(),
             mode: rig_mode::Mode::default(),
             rigging: rig_mode::Rigging::default(),
             motion_path_points: MotionPaths::default(),
@@ -626,7 +695,7 @@ impl KayeApp {
             for (bone, pose) in old_poses.into_iter().enumerate() {
                 self.scene.bones[bone].pose = pose;
             }
-            self.animation.apply(&mut self.scene, self.frame);
+            self.show_frame();
             return;
         }
         self.frame = workspace.frame as f32;
@@ -708,12 +777,12 @@ impl KayeApp {
 
     pub fn select(&mut self, selection: Selection) {
         if selection != self.selection {
-            self.commit_panel_edit();
-            self.commit_live_edit();
+            self.commit_open_edits();
         }
         self.selection = selection;
         self.clear_extras();
         self.keys_picked_last = false;
+        self.drop_unfocused_keys();
         self.outliner_anchor = (selection != Selection::None).then_some(selection);
         if let Selection::Bone(b) = selection {
             if self.scene.bones[b].kind == BoneKind::Camera {
@@ -948,6 +1017,7 @@ impl KayeApp {
     /// Starts a drag on the active bone, carrying the rest of the selection along.
     pub fn start_session(&mut self, bone: BoneId, op: OpKind, lock: Option<crate::gizmo::AxisLock>, modal: bool, mouse: egui::Pos2) {
         self.pause();
+        self.commit_open_edits();
         let bone = modifiers::control_of(&self.scene, bone);
         let selected = self.controlled_bones();
         let weights = self.drag_weights(modal);
@@ -957,6 +1027,7 @@ impl KayeApp {
     /// Starts a drag of a whole rig, which is left out of the animation.
     pub fn start_rig_session(&mut self, rig: RigId, op: OpKind, lock: Option<crate::gizmo::AxisLock>, modal: bool, mouse: egui::Pos2) {
         self.pause();
+        self.commit_open_edits();
         let weights = self.drag_weights(modal);
         self.session = Some(Session::for_rig(&self.scene, rig, op, lock, modal, mouse).with_weights(weights));
     }
@@ -1001,11 +1072,10 @@ impl KayeApp {
 
     /// Makes a change to modifiers or added objects as one undo step.
     pub fn edit_rig(&mut self, label: &str, edit: impl FnOnce(&mut Scene, &mut Animation)) {
-        self.commit_live_edit();
-        self.commit_panel_edit();
+        self.commit_open_edits();
         let before = (self.scene.rig_state(), self.animation.clone());
         edit(&mut self.scene, &mut self.animation);
-        self.animation.apply(&mut self.scene, self.frame);
+        self.show_frame();
         let after = (self.scene.rig_state(), self.animation.clone());
         if after != before {
             self.history.push_rig(label, before, after);
@@ -1018,8 +1088,7 @@ impl KayeApp {
     /// the frames before stay as they were.
     fn edit_switch(&mut self, label: &str, edit: impl FnOnce(&mut Scene, &mut Animation)) {
         self.pause();
-        self.commit_live_edit();
-        self.commit_panel_edit();
+        self.commit_open_edits();
         let before = (self.scene.rig_state(), self.animation.clone());
         let old: Vec<(Xf, f32)> = self.scene.bones.iter().map(|b| (b.pose, b.value)).collect();
         edit(&mut self.scene, &mut self.animation);
@@ -1037,7 +1106,7 @@ impl KayeApp {
             }
         }
         if self.settings.animation.auto_key {
-            self.animation.apply(&mut self.scene, self.frame);
+            self.show_frame();
         }
         let after = (self.scene.rig_state(), self.animation.clone());
         self.history.push_all(label, changes, before, after);
@@ -1256,11 +1325,30 @@ impl KayeApp {
     fn start_live_edit(&mut self, label: &str) {
         if self.live_edit.is_none() {
             self.pause();
+        }
+        self.begin_live_edit(label);
+    }
+
+    /// Starts an edit that lasts while a field is dragged or typed in, without pausing.
+    fn begin_live_edit(&mut self, label: &str) {
+        if self.live_edit.is_none() {
             self.live_edit = Some(LiveEdit {
                 label: label.to_string(),
                 before: (self.scene.rig_state(), self.animation.clone()),
+                keys: self.timeline.selected.clone(),
+                points: (self.timeline.graph.selected.clone(), self.timeline.graph.active),
                 keyed_value: None,
             });
+        }
+    }
+
+    /// Changes the range or frame rate from a typed field as it's dragged. Playback
+    /// carries on, as it does in Blender.
+    pub fn touch_range(&mut self, label: &str, edit: impl FnOnce(&mut Animation)) {
+        self.begin_live_edit(label);
+        edit(&mut self.animation);
+        if !self.playing {
+            self.show_frame();
         }
     }
 
@@ -1283,7 +1371,69 @@ impl KayeApp {
     pub fn touch_keys(&mut self, label: &str, edit: impl FnOnce(&mut Animation)) {
         self.start_live_edit(label);
         edit(&mut self.animation);
-        self.animation.apply(&mut self.scene, self.frame);
+        self.show_frame();
+    }
+
+    /// Stores whatever a field is still changing. Anything else that changes the work does this
+    /// first, or that edit would be lost, or undo would take both back at once.
+    fn commit_open_edits(&mut self) {
+        self.commit_panel_edit();
+        self.commit_live_edit();
+    }
+
+    /// Puts back whatever a field is still changing, for Esc.
+    fn drop_open_edits(&mut self) {
+        if let Some((bone, before)) = self.panel_edit.take() {
+            self.scene.set_bone_pose(bone, before);
+        }
+        if let Some(before) = self.rigging.before.take() {
+            self.put_back(before);
+        }
+        if let Some(edit) = self.live_edit.take() {
+            self.put_back(edit.before);
+            self.timeline.selected = edit.keys;
+            (self.timeline.graph.selected, self.timeline.graph.active) = edit.points;
+        }
+    }
+
+    fn put_back(&mut self, (rigs, animation): (RigState, Animation)) {
+        self.scene.restore_rig_state(&rigs);
+        self.scene.evaluate();
+        // Only when keys changed, since showing the frame again loses poses with no key.
+        if self.animation != animation {
+            self.animation = animation;
+            self.show_frame();
+        }
+    }
+
+    /// Notes which field has the keyboard as a frame ends.
+    fn note_typing(&mut self, ctx: &egui::Context) {
+        let field = ctx.memory(|m| m.focused());
+        if field == self.typing.as_ref().map(|t| t.field) {
+            return;
+        }
+        // Tab goes straight from one field to the next, and what's typed in each is its own edit.
+        if field.is_some() && self.typing.is_some() {
+            self.commit_open_edits();
+        }
+        self.typing = field.map(|field| Typing { field, settings: self.settings.clone(), frame: (!self.playing).then_some(self.frame) });
+    }
+
+    /// Esc in a field puts back what was there before it was typed in. Returns whether it did.
+    fn escape_field(&mut self, ctx: &egui::Context) -> bool {
+        // egui lets go of the field before this runs, so it's the last frame's that counts.
+        if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return false;
+        }
+        let Some(typing) = self.typing.take() else {
+            return false;
+        };
+        self.drop_open_edits();
+        self.settings = typing.settings;
+        if let Some(frame) = typing.frame.filter(|f| *f != self.frame) {
+            self.set_frame(frame);
+        }
+        true
     }
 
     fn commit_live_edit(&mut self) {
@@ -1296,11 +1446,13 @@ impl KayeApp {
             if self.settings.animation.auto_key && self.animation.tracks.contains_key(&bone) {
                 let (frame, b) = (self.whole_frame(), &self.scene.bones[bone]);
                 self.animation.key_shown(bone, frame, b.pose, b.value);
+                self.animation.close_loop(b.rig, bone, frame, ALL_CHANNELS);
             }
         }
         let after = (self.scene.rig_state(), self.animation.clone());
         if after != edit.before {
             self.history.push_rig(edit.label, edit.before, after);
+            self.history.tag_keys(&edit.keys, &self.timeline.selected);
         }
     }
 
@@ -1378,6 +1530,35 @@ impl KayeApp {
             self.edit_rig("Add Ragdoll", |scene, _| modifiers::add_ragdoll(scene, bone));
         }
         self.props_tab = PropsTab::Modifiers;
+    }
+
+    /// Adds Spring to a bone, and to every other selected one, since hair and capes are made
+    /// of many. One further down the same chain swings with it already.
+    pub fn add_spring(&mut self, bone: BoneId) {
+        let mut bones = self.selected_bones();
+        if !bones.contains(&bone) {
+            bones = vec![bone];
+        }
+        bones.retain(|b| self.scene.bones[*b].kind.is_joint() && !self.has_modifier(*b, modifiers::SPRING_KIND));
+        let below: Vec<BoneId> = bones.iter().flat_map(|b| spring_bones(&self.scene, *b).into_iter().skip(1)).collect();
+        bones.retain(|b| !below.contains(b));
+        if !bones.is_empty() {
+            self.edit_rig("Add Spring", |scene, _| bones.iter().for_each(|bone| modifiers::add_spring(scene, *bone)));
+        }
+        self.props_tab = PropsTab::Modifiers;
+    }
+
+    /// Changes a bone's Spring as it's dragged, along with the one on every other selected
+    /// bone.
+    pub fn touch_springs(&mut self, bone: BoneId, change: impl Fn(&mut Spring)) {
+        let picked = self.selected_bones();
+        self.touch_rig("Change Spring", |scene| {
+            for modifier in scene.modifiers.iter_mut().filter(|m| m.bone == bone || picked.contains(&m.bone)) {
+                if let ModifierKind::Spring(spring) = &mut modifier.kind {
+                    change(spring);
+                }
+            }
+        });
     }
 
     /// Shows a motion path for every selected bone.
@@ -1482,6 +1663,10 @@ impl KayeApp {
     /// Makes an animation the one its rig plays, as one undo step. Anything that animation
     /// doesn't key goes back to rest, so the last one's pose doesn't show through.
     pub fn switch_animation(&mut self, clip: usize) {
+        // Picking the one already playing changes nothing, so it leaves poses and redo be.
+        if self.animation.active_clip(self.animation.clips[clip].rig) == Some(clip) {
+            return;
+        }
         self.change_animations("Switch animation", |scene, animation| {
             animation.switch_clip(scene, clip);
             let rig = animation.clips[clip].rig;
@@ -1505,6 +1690,22 @@ impl KayeApp {
         });
     }
 
+    /// Puts the animation showing on another rig too, and goes on to that rig.
+    pub fn copy_animation_to(&mut self, to: RigId) {
+        let Some((from, clip)) = self.focused_rig().and_then(|rig| Some((rig, self.animation.active_clip(rig)?))) else { return };
+        let mut copied = None;
+        self.change_animations("Copy animation", |scene, animation| copied = retarget::copy_to(scene, animation, clip, to));
+        let (from, to_name) = (self.scene.rigs[from].name.clone(), self.scene.rigs[to].name.clone());
+        let Some(left_out) = copied else {
+            self.toast(ToastKind::Error, format!("{from} and {to_name} have no joints in common."));
+            return;
+        };
+        if left_out > 0 {
+            self.toast(ToastKind::Warning, format!("{to_name} has nothing like {left_out} of the joints this moves."));
+        }
+        self.select(Selection::Rig(to));
+    }
+
     pub fn delete_animation(&mut self, clip: usize) {
         self.change_animations("Delete animation", |scene, animation| {
             let rig = animation.clips[clip].rig;
@@ -1526,16 +1727,18 @@ impl KayeApp {
     /// A change to which animations there are, as one undo step with any poses it moves.
     fn change_animations(&mut self, label: &str, change: impl FnOnce(&mut Scene, &mut Animation)) {
         self.pause();
-        self.commit_live_edit();
-        self.commit_panel_edit();
+        self.commit_open_edits();
         self.animation.store_range();
         let before = (self.scene.rig_state(), self.animation.clone());
         let old: Vec<Xf> = self.scene.bones.iter().map(|b| b.pose).collect();
         change(&mut self.scene, &mut self.animation);
         self.sync_animations();
-        self.animation.apply(&mut self.scene, self.frame);
-        let changes = old.into_iter().enumerate().filter(|(bone, pose)| !self.scene.bones[*bone].pose.approx_eq(*pose)).map(|(bone, before)| PoseChange { bone, before, after: self.scene.bones[bone].pose }).collect();
+        self.show_frame();
+        let changes: Vec<PoseChange> = old.into_iter().enumerate().filter(|(bone, pose)| !self.scene.bones[*bone].pose.approx_eq(*pose)).map(|(bone, before)| PoseChange { bone, before, after: self.scene.bones[bone].pose }).collect();
         let after = (self.scene.rig_state(), self.animation.clone());
+        if changes.is_empty() && after == before {
+            return;
+        }
         self.history.push_all(label, changes, before, after);
         self.timeline.selected.clear();
         self.prune_selected_keys();
@@ -1609,15 +1812,26 @@ impl KayeApp {
             self.collapsed.remove(&RowKey::Folder(parent));
         }
         self.select(Selection::Folder(folder));
-        self.start_rename(folder);
-        self.scroll_to_selection = true;
+        self.start_rename(Named::Folder(folder));
     }
 
-    /// Turns a folder's row into a field for typing its name.
-    pub fn start_rename(&mut self, folder: FolderId) {
-        let text = self.scene.folders[folder].name.clone();
-        self.renaming = Some(Rename { folder, text, focus: true });
-        self.scroll_to_selection = true;
+    /// Turns a row into a field for typing its name.
+    pub fn start_rename(&mut self, of: Named) {
+        let text = match of {
+            Named::Folder(folder) => self.scene.folders[folder].name.clone(),
+            Named::Set(rig, set) => self.scene.rigs[rig].sets[set].name.clone(),
+        };
+        self.renaming = Some(Rename { of, text, focus: true });
+        if matches!(of, Named::Folder(_)) {
+            self.scroll_to_selection = true;
+        }
+    }
+
+    pub fn finish_rename(&mut self, rename: Rename) {
+        match rename.of {
+            Named::Folder(folder) => self.rename_folder(folder, rename.text),
+            Named::Set(rig, set) => self.rename_set(rig, set, rename.text),
+        }
     }
 
     pub fn rename_folder(&mut self, folder: FolderId, name: String) {
@@ -1841,30 +2055,33 @@ impl KayeApp {
         self.importing += 1;
         std::thread::spawn(move || {
             let picked = rfd::FileDialog::new()
-                .set_title("Import a Roblox rig")
+                .set_title("Import a Roblox rig or animation")
                 .add_filter("Roblox model", &["rbxm", "rbxmx", "rblxm"])
                 .add_filter("All files", &["*"])
                 .pick_files()
                 .unwrap_or_default();
-            let cancelled = picked.is_empty();
-            let _load = (!cancelled).then(|| LoadGuard::new(&loads));
+            let _load = (!picked.is_empty()).then(|| LoadGuard::new(&loads));
             repaint.request_repaint();
             for path in picked {
                 let result = import::import_file(&path);
-                let _ = tx.send((path, result));
+                let _ = tx.send(Import::File(path, result));
             }
-            // An empty path tells the app this dialog is finished.
-            let _ = tx.send((PathBuf::new(), Err(if cancelled { String::new() } else { "\0".into() })));
+            let _ = tx.send(Import::Finished);
             repaint.request_repaint();
         });
     }
 
     pub fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
-        // Pictures and videos become references instead of being imported.
-        let (pictures, mut paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| references::is_reference_file(p));
+        // Pictures and videos become references instead of being imported, and sounds go on
+        // the timeline.
+        let (pictures, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| references::is_reference_file(p));
+        let (sounds, mut paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| crate::sound::is_sound(p));
         if !self.home.open {
             for picture in pictures {
                 references::add(self, &picture);
+            }
+            for sound in sounds {
+                sounds::add(self, &sound);
             }
         }
         if paths.is_empty() {
@@ -1887,9 +2104,24 @@ impl KayeApp {
             let _load = load;
             for path in paths {
                 let result = import::import_file(&path);
-                let _ = tx.send((path, result));
+                let _ = tx.send(Import::File(path, result));
             }
-            let _ = tx.send((PathBuf::new(), Err("\0".into())));
+            let _ = tx.send(Import::Finished);
+            repaint.request_repaint();
+        });
+    }
+
+    /// Brings in an animation from Roblox, onto the rig it fits.
+    pub fn import_animation(&mut self, ctx: &egui::Context, id: u64) {
+        let tx = self.import_tx.clone();
+        let repaint = ctx.clone();
+        let load = LoadGuard::new(&self.loads);
+        let key = self.settings.system.roblox_api_key.trim().to_string();
+        self.importing += 1;
+        std::thread::spawn(move || {
+            let _load = load;
+            let _ = tx.send(Import::Animation(animation_from_roblox(id, &key)));
+            let _ = tx.send(Import::Finished);
             repaint.request_repaint();
         });
     }
@@ -1907,20 +2139,19 @@ impl KayeApp {
     }
 
     fn poll_imports(&mut self) {
-        while let Ok((path, result)) = self.import_rx.try_recv() {
-            if path.as_os_str().is_empty() {
-                self.importing = self.importing.saturating_sub(1);
-                continue;
-            }
-            match result {
-                Ok(imported) => {
+        while let Ok(import) = self.import_rx.try_recv() {
+            match import {
+                Import::File(path, Ok(imported)) => {
                     self.finish_import(imported);
                     self.remember_file(&path, false);
                 }
-                Err(message) => {
+                Import::File(path, Err(message)) => {
                     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                     self.toast(ToastKind::Error, format!("{name}: {message}"));
                 }
+                Import::Animation(Ok(imported)) => self.finish_import(imported),
+                Import::Animation(Err(message)) => self.toast(ToastKind::Error, message),
+                Import::Finished => self.importing = self.importing.saturating_sub(1),
             }
         }
     }
@@ -1940,7 +2171,7 @@ impl KayeApp {
 
     /// Takes a file's picture from the 3D view, once nothing's in front of it.
     fn take_thumbnail(&mut self, ctx: &egui::Context) {
-        let blocked = self.home.open || self.loader.is_covering() || self.connect.is_open() || self.update.is_showing() || self.prefs_open || self.about_open || self.leaving.is_some();
+        let blocked = self.home.open || self.loader.is_covering() || self.connect.is_open() || self.by_id.is_open() || self.update.is_showing() || self.prefs_open || self.about_open || self.leaving.is_some();
         let Some((_, frames)) = self.thumbnail_due.as_mut().filter(|_| !blocked) else {
             return;
         };
@@ -2022,7 +2253,7 @@ impl KayeApp {
         // again. Once there's a project file, that file is missing it.
         let nothing_to_lose = self.project_path.is_none() && !self.has_unsaved_work();
         let (first_new_rig, focus) = (self.scene.rigs.len(), self.focused_rig());
-        let has_animations = !imported.sequences.is_empty();
+        let (has_animations, has_rigs) = (!imported.sequences.is_empty(), !imported.scene.rigs.is_empty());
         self.scene.append(imported.scene);
         self.scene.evaluate();
         let mut warnings = imported.warnings;
@@ -2031,12 +2262,12 @@ impl KayeApp {
         if has_animations {
             // Undo steps hold whole animations, and the ones so far don't have these.
             self.history.clear();
-            self.animation.apply(&mut self.scene, self.frame);
+            self.show_frame();
         }
         for warning in warnings {
             self.toast(ToastKind::Warning, warning);
         }
-        if let Some((min, max)) = self.scene.bounds(None) {
+        if let Some((min, max)) = self.scene.bounds(None).filter(|_| has_rigs) {
             self.view.show_grid_floor_y = min.y;
             self.camera.frame_bounds(min, max);
         }
@@ -2070,8 +2301,7 @@ impl KayeApp {
     /// Finishes anything still being changed, so it counts as part of the work.
     fn settle_edits(&mut self) {
         self.cancel_session();
-        self.commit_panel_edit();
-        self.commit_live_edit();
+        self.commit_open_edits();
     }
 
     pub fn has_unsaved_work(&self) -> bool {
@@ -2149,10 +2379,18 @@ impl KayeApp {
     }
 
     pub fn save_project(&mut self, ctx: &egui::Context) {
+        if self.is_saving() {
+            self.queued_save = Some(self.queued_save.unwrap_or(false));
+            return;
+        }
         self.start_save(ctx, self.project_path.clone());
     }
 
     pub fn save_project_as(&mut self, ctx: &egui::Context) {
+        if self.is_saving() {
+            self.queued_save = Some(true);
+            return;
+        }
         self.start_save(ctx, None);
     }
 
@@ -2235,8 +2473,10 @@ impl KayeApp {
                     self.remember_file(&path, true);
                     self.project_path = Some(path);
                     self.show_project_name(ctx);
-                    if let Some(leave) = self.after_save.take().filter(|_| !self.is_saving()) {
-                        self.request_leave(ctx, leave);
+                    if self.queued_save.is_none() && !self.is_saving() {
+                        if let Some(leave) = self.after_save.take() {
+                            self.request_leave(ctx, leave);
+                        }
                     }
                 }
                 Some((path, Err(message))) => {
@@ -2245,6 +2485,14 @@ impl KayeApp {
                     self.toast(ToastKind::Error, format!("{name} couldn't be saved: {message}"));
                 }
                 None => self.after_save = None,
+            }
+            // The save that waited goes now, with everything up to this moment.
+            if let Some(as_new) = self.queued_save.take() {
+                if as_new {
+                    self.save_project_as(ctx);
+                } else {
+                    self.save_project(ctx);
+                }
             }
         }
     }
@@ -2306,7 +2554,10 @@ impl KayeApp {
     fn finish_open(&mut self, ctx: &egui::Context, path: PathBuf, project: Project) {
         self.new_scene();
         *self.rest_pose.borrow_mut() = None;
-        let Project { scene, animation, view } = project;
+        let Project { mut scene, animation, view } = project;
+        if let Some(folder) = path.parent() {
+            project::find_moved_files(&mut scene, folder);
+        }
         self.scene = scene;
         // Smoothing changes how the keys play, so it comes from the project and
         // Preferences follows. What new keys start with stays a preference.
@@ -2327,7 +2578,7 @@ impl KayeApp {
         self.motion_paths = view.motion_paths;
         self.references.restore(&view.references);
         self.sync_animations();
-        self.animation.apply(&mut self.scene, self.frame);
+        self.show_frame();
         self.saved_work = project::fingerprint(&self.scene, &self.animation);
         self.backed_up = self.saved_work;
         // A backup opens as unsaved work. Saving onto it would put the work somewhere
@@ -2352,6 +2603,9 @@ impl KayeApp {
         self.backed_up = 0;
         self.thumbnail_due = None;
         self.session = None;
+        self.held_key = None;
+        self.hovered_dot = None;
+        self.breakdown = None;
         self.panel_edit = None;
         self.live_edit = None;
         self.camera_view = CameraView::default();
@@ -2371,6 +2625,7 @@ impl KayeApp {
         self.view.show_grid_floor_y = 0.0;
         self.motion_paths.clear();
         self.references.clear();
+        self.sounds.clear();
         self.motion_path_points = MotionPaths::default();
         self.replay_signature = None;
         self.sync_settings();
@@ -2424,6 +2679,9 @@ impl KayeApp {
     }
 
     pub fn commit_session(&mut self) {
+        if self.let_go_of_key(true) {
+            return;
+        }
         if let Some(session) = self.session.take() {
             let bone = match session.moving {
                 Moving::Bone(bone) => bone,
@@ -2466,6 +2724,9 @@ impl KayeApp {
     }
 
     pub fn cancel_session(&mut self) {
+        if self.let_go_of_key(false) {
+            return;
+        }
         if let Some(session) = self.session.take() {
             session.cancel(&mut self.scene);
         }
@@ -2528,16 +2789,16 @@ impl KayeApp {
 
     pub fn undo(&mut self) {
         self.cancel_session();
-        self.commit_panel_edit();
-        self.commit_live_edit();
+        self.commit_open_edits();
+        self.tag_new_steps();
         self.history.undo(&mut self.scene, &mut self.animation);
         self.after_history();
     }
 
     pub fn redo(&mut self) {
         self.cancel_session();
-        self.commit_panel_edit();
-        self.commit_live_edit();
+        self.commit_open_edits();
+        self.tag_new_steps();
         self.history.redo(&mut self.scene, &mut self.animation);
         self.after_history();
     }
@@ -2545,9 +2806,39 @@ impl KayeApp {
     fn after_history(&mut self) {
         // Undo can turn Individual Animation Properties back on or off.
         self.settings.animation.individual_properties = self.animation.separate;
-        self.animation.apply(&mut self.scene, self.frame);
+        self.show_frame();
+        // The keys picked when the step was made, since the ones on the same frames now
+        // can be different keys.
+        if let Some(keys) = self.history.take_restored_keys() {
+            self.timeline.selected = keys;
+            graph::follow_keys(self);
+        }
         self.prune_selected_keys();
         self.drop_removed_selection();
+        self.keys_at_frame_start = self.timeline.selected.clone();
+    }
+
+    /// Gives a step made this frame the keys picked before and after it, unless the
+    /// edit that made it said which already.
+    fn tag_new_steps(&mut self) {
+        if self.history.needs_keys() {
+            self.history.tag_keys(&self.keys_at_frame_start, &self.timeline.selected);
+        }
+        if self.keys_at_frame_start != self.timeline.selected {
+            self.keys_at_frame_start = self.timeline.selected.clone();
+        }
+    }
+
+    /// Keys stay picked only while their rig is the one in focus, since the timeline
+    /// shows no other, and Delete or Ctrl+C there shouldn't reach keys out of sight.
+    fn drop_unfocused_keys(&mut self) {
+        let rig = self.focused_rig();
+        let bones = &self.scene.bones;
+        let outside = |(b, _): &KeyId| bones.get(*b).is_none_or(|bone| Some(bone.rig) != rig);
+        if self.timeline.selected.iter().any(outside) {
+            self.timeline.selected.retain(|k| !outside(k));
+            graph::prune(self);
+        }
     }
 
     fn prune_selected_keys(&mut self) {
@@ -2562,6 +2853,7 @@ impl KayeApp {
         if changes.is_empty() {
             return;
         }
+        self.commit_live_edit();
         let keys = &self.settings.animation;
         if !keys.auto_key {
             self.history.push(label, changes);
@@ -2575,7 +2867,8 @@ impl KayeApp {
             let value = self.scene.bones[c.bone].value;
             let unneeded = only_needed && self.animation.sample(c.bone, frame as f32).is_some_and(|p| p.approx_eq(c.after));
             if !unneeded {
-                self.animation.record_edit(c.bone, frame, c.before, c.after, value, key_start_pose);
+                let keyed = self.animation.record_edit(c.bone, frame, c.before, c.after, value, key_start_pose);
+                self.animation.close_loop(self.scene.bones[c.bone].rig, c.bone, frame, keyed);
             }
         }
         self.history.push_edit(label, changes, before, self.animation.clone());
@@ -2583,11 +2876,12 @@ impl KayeApp {
 
     /// Runs a change to the keys as one undo step, then updates the rig to match.
     pub fn edit_animation(&mut self, label: &str, edit: impl FnOnce(&mut Animation)) {
+        self.commit_open_edits();
         let before = self.animation.clone();
         edit(&mut self.animation);
         if self.animation != before {
             self.history.push_edit(label, Vec::new(), before, self.animation.clone());
-            self.animation.apply(&mut self.scene, self.frame);
+            self.show_frame();
         }
         self.prune_selected_keys();
     }
@@ -2597,10 +2891,23 @@ impl KayeApp {
     }
 
     pub fn set_frame(&mut self, frame: f32) {
-        self.commit_panel_edit();
-        self.commit_live_edit();
+        self.commit_open_edits();
         self.frame = frame;
-        self.animation.apply(&mut self.scene, frame);
+        self.show_frame();
+    }
+
+    /// Poses everything for the frame showing.
+    pub fn show_frame(&mut self) {
+        if self.view.stepped {
+            self.animation.apply_held(&mut self.scene, self.frame);
+        } else {
+            self.animation.apply(&mut self.scene, self.frame);
+        }
+    }
+
+    pub fn toggle_stepped(&mut self) {
+        self.view.stepped = !self.view.stepped;
+        self.show_frame();
     }
 
     /// Stops playback and settles on a whole frame, ready for editing.
@@ -2617,8 +2924,9 @@ impl KayeApp {
         } else {
             self.commit_panel_edit();
             self.cancel_session();
-            if self.frame >= self.animation.end as f32 {
-                self.set_frame(self.animation.start as f32);
+            let (start, end) = self.animation.played_range();
+            if self.frame >= end as f32 {
+                self.set_frame(start as f32);
             }
             self.playing = true;
         }
@@ -2626,13 +2934,22 @@ impl KayeApp {
 
     fn tick_playback(&mut self, ctx: &egui::Context) {
         if !self.playing {
+            self.ticked = None;
             return;
         }
+        // Timed here, since egui's own time step is a guess whenever the frame rate is limited.
+        let now = ctx.input(|i| i.time);
+        let passed = self.ticked.replace(now).map(|last| (now - last) as f32);
         let keys = &self.settings.animation;
         let seconds = if keys.play_every_frame {
-            1.0 / self.animation.fps
+            let frame = 1.0 / self.animation.fps;
+            // Evened out, since sound plays at this speed and every frame takes its own time.
+            self.play_speed = passed.map_or(1.0, |passed| self.play_speed + (frame / passed.max(0.001) - self.play_speed) * 0.1);
+            frame
         } else {
-            ctx.input(|i| i.stable_dt).min(0.1) * keys.playback_speed
+            self.play_speed = keys.playback_speed;
+            // A stall doesn't jump ahead, unless there's a sound that has gone on without it.
+            passed.unwrap_or(0.0).min(if self.sounds.is_heard() { 1.0 } else { 0.1 }) * keys.playback_speed
         };
         let (frame, playing) = self.animation.advance(self.frame, seconds);
         self.playing = playing;
@@ -2641,6 +2958,13 @@ impl KayeApp {
             0 => ctx.request_repaint(),
             limit => ctx.request_repaint_after(Duration::from_secs_f32(1.0 / limit as f32)),
         }
+    }
+
+    /// Goes to the first or last frame that plays.
+    pub fn jump_to_end(&mut self, last: bool) {
+        self.pause();
+        let (start, end) = self.animation.played_range();
+        self.set_frame(if last { end } else { start } as f32);
     }
 
     pub fn step_frame(&mut self, delta: i32) {
@@ -2677,14 +3001,16 @@ impl KayeApp {
     pub fn insert_key(&mut self) {
         self.pause();
         let frame = self.whole_frame();
-        let poses: Vec<(BoneId, Xf, f32)> = self
+        let poses: Vec<(BoneId, RigId, Xf, f32)> = self
             .key_targets()
             .into_iter()
-            .map(|b| (b, self.scene.bones[b].pose, self.scene.bones[b].value))
+            .map(|id| (id, &self.scene.bones[id]))
+            .map(|(id, b)| (id, b.rig, b.pose, b.value))
             .collect();
         self.edit_animation("Insert keyframe", |a| {
-            for (bone, pose, value) in poses {
+            for (bone, rig, pose, value) in poses {
                 a.key_shown(bone, frame, pose, value);
+                a.close_loop(rig, bone, frame, ALL_CHANNELS);
             }
         });
     }
@@ -2693,12 +3019,14 @@ impl KayeApp {
     pub fn toggle_key(&mut self, bone: BoneId) {
         self.pause();
         let frame = self.whole_frame();
-        let (pose, value) = (self.scene.bones[bone].pose, self.scene.bones[bone].value);
+        let b = &self.scene.bones[bone];
+        let (rig, pose, value) = (b.rig, b.pose, b.value);
         self.edit_animation("Toggle keyframe", |a| {
             if a.key_at(bone, frame).is_some() {
                 a.remove_key(bone, frame);
             } else {
                 a.key_shown(bone, frame, pose, value);
+                a.close_loop(rig, bone, frame, ALL_CHANNELS);
             }
         });
     }
@@ -2792,6 +3120,20 @@ impl KayeApp {
         });
     }
 
+    /// Changes what the selected keys are for, which is only how they look.
+    pub fn set_key_kind(&mut self, kind: KeyKind) {
+        let keys = self.timeline.selected.clone();
+        self.edit_animation("Key type", |a| {
+            for (bone, frame) in &keys {
+                if let Some(track) = a.tracks.get_mut(bone) {
+                    if let Some(index) = track.index(*frame).filter(|i| track.keys[*i].kind != kind) {
+                        track.keys[index].kind = kind;
+                    }
+                }
+            }
+        });
+    }
+
     /// What a Handle Type change applies to: the channels picked on the Graph tab,
     /// otherwise every channel of the selected keys.
     fn handle_targets(&self) -> Vec<(KeyId, usize)> {
@@ -2807,23 +3149,23 @@ impl KayeApp {
     pub fn set_handle_kind(&mut self, kind: HandleKind) {
         let targets = self.handle_targets();
         let smoothing = self.animation.smoothing;
-        let wraps: Vec<_> = targets.iter().map(|((bone, _), _)| self.animation.wrap_of(self.scene.bones[*bone].rig)).collect();
+        let rigs: Vec<RigId> = targets.iter().map(|((bone, _), _)| self.scene.bones[*bone].rig).collect();
         self.edit_animation("Change handles", |a| {
-            for (((bone, frame), channel), wrap) in targets.into_iter().zip(wraps) {
+            for (((bone, frame), channel), rig) in targets.into_iter().zip(rigs) {
+                let (wrap, twin) = (a.wrap_of(rig), a.loop_twin(rig, bone, frame));
                 let Some(track) = a.tracks.get_mut(&bone) else {
                     continue;
                 };
-                let Some(index) = track.index(frame) else {
-                    continue;
-                };
-                track.keys[index].easing.style = EaseStyle::Bezier;
-                match kind {
-                    HandleKind::Auto(handle) => {
-                        track.keys[index].easing.handle_type = handle;
-                        track.keys[index].handles[channel] = None;
+                for index in [track.index(frame), twin.and_then(|f| track.index(f))].into_iter().flatten() {
+                    track.keys[index].easing.style = EaseStyle::Bezier;
+                    match kind {
+                        HandleKind::Auto(handle) => {
+                            track.keys[index].easing.handle_type = handle;
+                            track.keys[index].handles[channel] = None;
+                        }
+                        HandleKind::Aligned => track.pin_handles(index, channel, true, smoothing, wrap),
+                        HandleKind::Free => track.pin_handles(index, channel, false, smoothing, wrap),
                     }
-                    HandleKind::Aligned => track.pin_handles(index, channel, true, smoothing, wrap),
-                    HandleKind::Free => track.pin_handles(index, channel, false, smoothing, wrap),
                 }
             }
         });
@@ -2980,7 +3322,7 @@ impl KayeApp {
         }
         self.sync_settings();
         if smoothing_changed {
-            self.animation.apply(&mut self.scene, self.frame);
+            self.show_frame();
         }
         if !dragging {
             self.settings.save();
@@ -3025,9 +3367,12 @@ impl KayeApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.escape_field(ctx) {
+            return;
+        }
         // An open menu owns the keyboard, so Esc closes it instead of deselecting.
-        let blocked = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.prefs.capturing.is_some() || self.leaving.is_some() || self.connect.is_open() || self.update.is_showing();
-        if blocked {
+        let blocked = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.prefs.capturing.is_some() || self.leaving.is_some() || self.connect.is_open() || self.by_id.is_open() || self.update.is_showing() || self.timeline.is_typing();
+        if blocked || timeline::scaling_keys(self, ctx) || breakdown::keys(self, ctx) {
             return;
         }
 
@@ -3172,25 +3517,54 @@ impl KayeApp {
         if animating && self.pressed(ctx, Action::InsertKey) {
             self.insert_key();
         }
-        if animating && self.pressed(ctx, Action::DeleteSelectedKeys) {
+        if animating && self.pressed(ctx, Action::DeleteSelectedKeys) && !self.delete_selected_marker() {
             self.delete_selected_keys();
+        }
+        if animating && self.pressed(ctx, Action::AddMarker) {
+            self.add_marker();
+        }
+        if animating && self.pressed(ctx, Action::InsertFrames) {
+            self.change_frames(true);
+        }
+        if animating && self.pressed(ctx, Action::RemoveFrames) {
+            self.change_frames(false);
+        }
+        if animating && self.pressed(ctx, Action::PreviewSelected) {
+            self.preview_selected_keys();
+        }
+        if animating && self.pressed(ctx, Action::ClearPreview) {
+            self.clear_preview();
+        }
+        if animating && self.pressed(ctx, Action::MarkPreview) {
+            self.mark_preview();
+        }
+        // Last, since from here on the keyboard is for the amount.
+        if animating && self.pressed(ctx, Action::ScaleKeys) && self.keys_in_focus() {
+            self.scale_selected_keys();
+        }
+        if animating && self.pressed(ctx, Action::Breakdown) {
+            self.start_breakdown();
+        }
+        // Before Rotate, which is the same key over the 3D view.
+        if animating && self.timeline.hovered && self.keys_in_focus() && self.pressed(ctx, Action::KeyType) {
+            self.timeline.pick_key_type(ctx);
         }
         if self.pressed(ctx, Action::Delete) {
             if !animating {
                 self.rig_delete();
             } else if self.keys_in_focus() {
                 self.delete_selected_keys();
+            } else if self.timeline.hovered && self.delete_selected_marker() {
+                // The marker was what Delete was aimed at.
             } else if !self.timeline.hovered {
                 self.delete_selection();
             }
         }
         if animating && self.pressed(ctx, Action::JumpStart) {
-            self.pause();
-            self.set_frame(self.animation.start as f32);
+            self.jump_to_end(false);
         }
         if animating && self.pressed(ctx, Action::JumpEnd) {
-            self.pause();
-            self.set_frame(self.animation.end as f32);
+            self.jump_to_end(true);
         }
         if animating && self.pressed(ctx, Action::FrameBack) {
             self.step_frame(-1);
@@ -3266,6 +3640,34 @@ fn backend_label(backend: eframe::wgpu::Backend) -> String {
 pub fn window_icon() -> egui::IconData {
     let (rgba, width, height) = icons::logo_full();
     egui::IconData { rgba, width, height }
+}
+
+/// An animation from Roblox by its ID, or what to tell the person who asked for it. Which
+/// rig it goes on is worked out once it's here, as for one in a file.
+fn animation_from_roblox(id: u64, key: &str) -> Result<Imported, String> {
+    let bytes = assets::download_animation(id, key).map_err(|error| {
+        match error {
+            NoAsset::Private if key.is_empty() => "That animation isn't public, so Kaye needs your Roblox API key to get it.",
+            NoAsset::Private => "That animation isn't yours or free to use, so Roblox won't share it.",
+            NoAsset::Key => "Roblox turned down your API key, so Kaye can't get that animation.",
+            NoAsset::Missing => "Roblox has no animation with that ID.",
+            NoAsset::Offline => "Kaye can't reach Roblox.",
+        }
+        .to_string()
+    })?;
+    let mut imported = import::import_bytes(&bytes, &format!("{id}.rbxm")).map_err(|_| "That ID isn't for an animation.".to_string())?;
+    if imported.sequences.is_empty() {
+        return Err("That ID isn't for an animation.".into());
+    }
+    // Only the animations are wanted, and nobody renames one before publishing it.
+    imported.scene = Scene::default();
+    for found in &mut imported.sequences {
+        found.rig = None;
+        if matches!(found.sequence.name.as_str(), "" | "KeyframeSequence" | "CurveAnimation" | "Animation") {
+            found.sequence.name = format!("Animation {id}");
+        }
+    }
+    Ok(imported)
 }
 
 fn backup_interval() -> Duration {
@@ -3371,8 +3773,11 @@ impl eframe::App for KayeApp {
             self.handle_shortcuts(&ctx);
         }
         self.tick_playback(&ctx);
-        if !self.home.open {
+        if self.home.open {
+            sounds::silence(self);
+        } else {
             references::update(self, &ctx);
+            sounds::update(self, &ctx);
         }
         self.toasts.retain(|t| t.until > Instant::now());
         if !self.toasts.is_empty() || self.is_importing() || self.is_saving() {
@@ -3402,6 +3807,7 @@ impl eframe::App for KayeApp {
             references::windows(self, &ctx);
         }
         chrome::windows(self, &ctx);
+        by_id::window(self, &ctx);
         if !self.loader.is_covering() {
             connect::window(self, &ctx);
         }
@@ -3409,6 +3815,9 @@ impl eframe::App for KayeApp {
         self.take_thumbnail(&ctx);
         self.apply_settings_changes(&ctx);
         self.settle_live_edit(&ctx);
+        self.note_typing(&ctx);
+        self.drop_unfocused_keys();
+        self.tag_new_steps();
         if self.startup_frames > 0 {
             self.startup_frames -= 1;
             if self.startup_frames == 0 {

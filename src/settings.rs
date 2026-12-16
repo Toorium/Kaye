@@ -267,6 +267,8 @@ pub struct AnimationSettings {
     /// Reference videos play at their real speed whatever the frame rate. Off, each of
     /// their frames takes one timeline frame, so they play slower or faster.
     pub match_reference_fps: bool,
+    /// Moving the playhead plays a moment of the sounds where it lands.
+    pub scrub_sound: bool,
 }
 
 impl Default for AnimationSettings {
@@ -292,6 +294,7 @@ impl Default for AnimationSettings {
             free_rotate_weight: 0.0,
             individual_properties: false,
             match_reference_fps: true,
+            scrub_sound: true,
         }
     }
 }
@@ -674,6 +677,15 @@ actions! {
     DeleteKey: "Animation", "Delete Keyframe", "Alt+I", false;
     DeleteSelectedKeys: "Animation", "Delete Selected Keys", "X", false;
     DuplicateKeys: "Animation", "Duplicate Selected Keys", "Shift+D", false;
+    ScaleKeys: "Animation", "Scale Selected Keys", "S", false;
+    KeyType: "Animation", "Key Type", "R", false;
+    Breakdown: "Animation", "Breakdown", "Shift+E", false;
+    InsertFrames: "Animation", "Insert Frames", "F5", false;
+    RemoveFrames: "Animation", "Remove Frames", "Shift+F5", false;
+    MarkPreview: "Animation", "Set Preview Range", "P", false;
+    PreviewSelected: "Animation", "Preview Selected Keys", "Ctrl+Alt+P", false;
+    ClearPreview: "Animation", "Clear Preview Range", "Alt+P", false;
+    AddMarker: "Animation", "Add Marker", "M", false;
     AddOnionSkin: "Animation", "Add Onion Skin", "Shift+O", false;
     DeleteOnionSkin: "Animation", "Delete Onion Skin", "Alt+O", false;
     FrameSelected: "View", "Frame Selected", "F", false;
@@ -714,13 +726,15 @@ impl KeyMap {
 
     /// Whether another action in a group active at the same time uses this combo.
     /// Posing keys only run during a drag, and everything else only outside one,
-    /// so `X` can mean both Lock X and Delete Keys without clashing.
+    /// so `X` can mean both Lock X and Delete Keys without clashing. In the same way
+    /// `R` is Key Type over the timeline and Rotate over the 3D view.
     pub fn conflicts(&self, action: Action) -> bool {
         let combo = self.get(action);
         let modal = |a: Action| matches!(a, Action::AxisX | Action::AxisY | Action::AxisZ | Action::Confirm);
+        let apart = |a: Action, b: Action| a == Action::KeyType && matches!(b, Action::Grab | Action::Rotate);
         Action::ALL
             .iter()
-            .any(|other| *other != action && self.get(*other) == combo && modal(*other) == modal(action))
+            .any(|other| *other != action && self.get(*other) == combo && modal(*other) == modal(action) && !apart(action, *other) && !apart(*other, action))
     }
 }
 

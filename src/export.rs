@@ -22,7 +22,7 @@ use rbx_dom_weak::{InstanceBuilder, WeakDom};
 use rbx_types::{Attributes, CFrame, Color3, ContentId, Enum, Matrix3, Ref, Variant, Vector3};
 use ustr::ustr;
 
-use crate::animation::Animation;
+use crate::animation::{Animation, FrameNumber, Marker, Priority};
 use crate::dynamics;
 use crate::materials::Material;
 use crate::math::Xf;
@@ -43,8 +43,9 @@ pub enum Pack {
 
 /// Where Roblox's Animation Editor keeps a rig's animations.
 const ANIM_SAVES: &str = "AnimSaves";
-/// `Enum.AnimationPriority.Action`, Roblox's own default for a new animation.
-const PRIORITY_ACTION: u32 = 2;
+/// What Studio writes as `AuthoredHipHeight` for a rig with no hip height of its own, as it
+/// does for a new animation.
+const DEFAULT_HIP_HEIGHT: f32 = 2.0;
 /// `Enum.PoseEasingStyle.Linear`.
 const EASE_LINEAR: u32 = 0;
 const EASE_IN: u32 = 0;
@@ -156,7 +157,8 @@ pub fn keyframe_sequence(scene: &Scene, animation: &Animation, rig: RigId) -> Re
     playing.dynamics.set_baked(dynamics::bake(scene, animation));
     let (start, end) = (animation.start, animation.end.max(animation.start));
     let keyed: BTreeSet<BoneId> = animation.tracks.keys().copied().collect();
-    let mut frames: Vec<Vec<Xf>> = Vec::with_capacity((end - start + 1) as usize);
+    let length = (i64::from(end) - i64::from(start) + 1).clamp(1, i64::from(crate::animation::LAST_FRAME));
+    let mut frames: Vec<Vec<Xf>> = Vec::with_capacity(length as usize);
     let mut wanted: BTreeSet<BoneId> = joints.iter().copied().filter(|b| keyed.contains(b)).collect();
     for frame in start..=end {
         animation.apply(&mut playing, frame as f32);
@@ -175,20 +177,51 @@ pub fn keyframe_sequence(scene: &Scene, animation: &Animation, rig: RigId) -> Re
 
     let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
     let root = dom.root_ref();
+    let clip = animation.active_clip(rig).map(|c| &animation.clips[c]);
+    let markers = clip.map_or(&[][..], |c| c.markers.as_slice());
     let sequence = InstanceBuilder::new("KeyframeSequence")
-        .with_name(animation.active_clip(rig).map_or_else(|| scene.rigs[rig].name.clone(), |clip| animation.clips[clip].name.clone()))
+        .with_name(clip.map_or_else(|| scene.rigs[rig].name.clone(), |c| c.name.clone()))
         .with_property("Loop", Variant::Bool(animation.looping))
-        .with_property("Priority", Variant::Enum(Enum::from_u32(PRIORITY_ACTION)))
-        .with_property("AuthoredHipHeight", Variant::Float32(2.0));
+        .with_property("Priority", Variant::Enum(Enum::from_u32(clip.map_or_else(Priority::default, |c| c.priority).value())))
+        .with_property("AuthoredHipHeight", Variant::Float32(authored_hip_height(scene, rig)));
     let sequence = dom.insert(root, sequence);
     for (i, poses) in frames.iter().enumerate() {
         let time = i as f32 / animation.fps;
-        let keyframe = dom.insert(sequence, InstanceBuilder::new("Keyframe").with_name("Keyframe").with_property("Time", Variant::Float32(time)));
+        let keyframe = add_keyframe(&mut dom, sequence, time, markers, start + i as FrameNumber);
         for node in &tree {
             insert_pose(&mut dom, keyframe, node, poses);
         }
     }
     Ok(dom)
+}
+
+/// A Keyframe with the markers on its frame. It takes the first one's name, so a script
+/// listening with the older `KeyframeReached` hears it too.
+fn add_keyframe(dom: &mut WeakDom, sequence: Ref, time: f32, markers: &[Marker], frame: FrameNumber) -> Ref {
+    let here: Vec<&Marker> = markers.iter().filter(|m| m.frame == frame).collect();
+    let name = here.first().map(|m| m.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("Keyframe");
+    let keyframe = dom.insert(sequence, InstanceBuilder::new("Keyframe").with_name(name).with_property("Time", Variant::Float32(time)));
+    for marker in here {
+        dom.insert(keyframe, InstanceBuilder::new("KeyframeMarker").with_name(marker.name.clone()).with_property("Value", Variant::String(marker.value.clone())));
+    }
+    keyframe
+}
+
+/// The R15 rig's `Humanoid.HipHeight`. Roblox compares it with the hip height of whatever
+/// plays the animation, to scale how far the root moves. R6 rigs have 0 there, and the
+/// animations Studio saved on them say 2.
+pub fn authored_hip_height(scene: &Scene, rig: RigId) -> f32 {
+    if !matches!(scene.rigs[rig].kind, RigKind::R15 | RigKind::Rthro) {
+        return DEFAULT_HIP_HEIGHT;
+    }
+    let Some(dom) = scene.rigs[rig].model.as_ref().and_then(|bytes| rbx_binary::from_reader(bytes.as_slice()).ok()) else {
+        return DEFAULT_HIP_HEIGHT;
+    };
+    dom.descendants()
+        .find(|i| i.class == "Humanoid")
+        .and_then(|h| crate::import::float_prop(h, "HipHeight"))
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .unwrap_or(DEFAULT_HIP_HEIGHT)
 }
 
 /// Moves the rig's parts to where it was placed in Kaye. Everything else in a model is
@@ -350,6 +383,7 @@ struct SingleClip {
     clip: usize,
     name: String,
     looping: bool,
+    priority: Priority,
     /// Relative to the root, one per frame.
     frames: Vec<Xf>,
 }
@@ -366,14 +400,17 @@ fn single_moves(scene: &Scene, animation: &Animation, rig: RigId) -> Result<Sing
         let playing = animation.playing_clip(&mut world, clip);
         world.dynamics.set_baked(dynamics::bake(&world, &playing));
         let mut frames = Vec::new();
+        let mut first_value = None;
         for frame in playing.start..=playing.end.max(playing.start) {
             playing.apply(&mut world, frame as f32);
             frames.push(root * world.bones[object].frame);
-            value.get_or_insert(world.bones[object].value);
+            first_value.get_or_insert(world.bones[object].value);
         }
         let moves = frames.iter().any(|f| f.pos.distance(frames[0].pos) > STILL || f.rot.angle_between(frames[0].rot) > STILL);
         if moves {
-            clips.push(SingleClip { clip, name: animation.clips[clip].name.clone(), looping: playing.looping, frames });
+            // Only an animation that goes out gives the part its field of view.
+            value = value.or(first_value);
+            clips.push(SingleClip { clip, name: animation.clips[clip].name.clone(), looping: playing.looping, priority: animation.clips[clip].priority, frames });
         }
     }
     let rest = clips.first().map_or_else(|| root * scene.bones[object].frame, |c| c.frames[0]);
@@ -492,8 +529,8 @@ fn single_sequence(moves: &SingleMoves, clip: &SingleClip, fps: f32) -> WeakDom 
     let sequence = InstanceBuilder::new("KeyframeSequence")
         .with_name(clip.name.clone())
         .with_property("Loop", Variant::Bool(clip.looping))
-        .with_property("Priority", Variant::Enum(Enum::from_u32(PRIORITY_ACTION)))
-        .with_property("AuthoredHipHeight", Variant::Float32(2.0));
+        .with_property("Priority", Variant::Enum(Enum::from_u32(clip.priority.value())))
+        .with_property("AuthoredHipHeight", Variant::Float32(DEFAULT_HIP_HEIGHT));
     let sequence = dom.insert(root, sequence);
     let rest = moves.rest.inverse();
     let tree = PoseNode { name: ROOT_PART.to_string(), bone: None, children: vec![PoseNode { name: moves.part.clone(), bone: Some(0), children: Vec::new() }] };
@@ -539,6 +576,19 @@ fn model_with(scene: &Scene, rig: RigId, sequences: Vec<WeakDom>) -> Result<Weak
     };
 
     let existing = dom.get_by_ref(model).and_then(|m| m.children().iter().copied().find(|c| dom.get_by_ref(*c).is_some_and(|i| i.class == "ObjectValue" && i.name == ANIM_SAVES)));
+    // Importing the rig took in every animation saved here that moves it, and those live
+    // in Kaye's list now, renamed or deleted as they may be. Ones Kaye couldn't read stay.
+    if let Some(saves) = existing {
+        let taken_in: Vec<Ref> = dom
+            .get_by_ref(saves)
+            .map_or_else(Vec::new, |s| s.children().to_vec())
+            .into_iter()
+            .filter(|c| dom.get_by_ref(*c).and_then(|i| crate::sequences::read_any(&dom, i)).is_some_and(|s| crate::sequences::moves_rig(scene, rig, &s)))
+            .collect();
+        for r in taken_in {
+            dom.destroy(r);
+        }
+    }
     let saves = existing.unwrap_or_else(|| dom.insert(model, InstanceBuilder::new("ObjectValue").with_name(ANIM_SAVES)));
     for mut saved in sequences {
         let sequence = saved.root().children()[0];

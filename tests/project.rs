@@ -280,3 +280,66 @@ fn names_get_the_right_extension() {
     assert!(project::is_project(Path::new("WALK.KAYE")));
     assert!(!project::is_project(Path::new("walk.rbxm")));
 }
+
+/// A damaged file is turned away with a reason, not a panic on the loading thread.
+#[test]
+fn an_attachment_on_a_part_that_isnt_there_is_damage() {
+    let temp = Temp::new("bad-attachment");
+    let path = temp.file("bad.kaye");
+    project::save(&path, &rig("R15Rig.rbxm"), &Animation::default(), &view()).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    json["scene"]["attachments"][0]["part"] = 99_999.into();
+    std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    let error = project::load(&path).unwrap_err();
+    assert!(error.contains("no part 99999"), "{error}");
+}
+
+#[test]
+fn a_range_too_long_to_play_is_damage() {
+    let temp = Temp::new("long-range");
+    let path = temp.file("long.kaye");
+    project::save(&path, &rig("R15Rig.rbxm"), &Animation::default(), &view()).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    json["animation"]["end"] = 2_000_000_000.into();
+    std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(project::load(&path).unwrap_err().contains("too far"));
+}
+
+/// Each save writes a file of its own first, so two at once can't mix into one.
+#[test]
+fn saves_running_at_once_each_leave_a_whole_file() {
+    let temp = Temp::new("two-saves");
+    let path = temp.file("twice.kaye");
+    let scene = rig("R15Rig.rbxm");
+    let saves: Vec<_> = (0..3)
+        .map(|i| {
+            let (scene, path) = (scene.clone(), path.clone());
+            std::thread::spawn(move || project::save(&path, &scene, &Animation { end: 100 + i, ..Animation::default() }, &view()))
+        })
+        .collect();
+    let landed = saves.into_iter().map(|s| s.join().unwrap()).filter(Result::is_ok).count();
+    assert!(landed >= 1);
+    let opened = project::load(&path).expect("whichever landed last is whole");
+    assert!((100..103).contains(&opened.animation.end));
+    let left: Vec<_> = std::fs::read_dir(&temp.0).unwrap().filter_map(Result::ok).map(|e| e.file_name()).filter(|n| n.to_string_lossy().ends_with(".tmp")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn priority_and_markers_are_saved_with_the_project() {
+    use kaye::animation::Priority;
+    let temp = Temp::new("markers");
+    let path = temp.file("markers.kaye");
+    let scene = rig("R15Rig.rbxm");
+    let mut animation = Animation::default();
+    animation.ensure_clips(&scene);
+    animation.show_clip(animation.active_clip(0).unwrap());
+    animation.set_priority(Priority::Idle);
+    animation.add_marker(12, "Footstep");
+    animation.markers_mut().unwrap()[0].value = "Left".into();
+    project::save(&path, &scene, &animation, &view()).unwrap();
+    let opened = project::load(&path).unwrap().animation;
+    assert_eq!(opened.clips, animation.clips);
+    assert_eq!(opened.priority(), Priority::Idle);
+    assert_eq!(opened.markers()[0].name, "Footstep");
+}

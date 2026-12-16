@@ -84,15 +84,22 @@ fn main() -> eframe::Result {
     }
     marker.set();
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Kaye")
+        .with_icon(kaye::app::window_icon())
+        .with_inner_size(kaye::app::WINDOW_SIZE)
+        .with_min_inner_size([900.0, 560.0])
+        .with_drag_and_drop(true);
+    // Scripted test runs are only looked at in pictures, so they stay out of sight and don't
+    // take focus from whatever is in front.
+    if cfg!(feature = "devtools") {
+        viewport = viewport.with_active(false);
+        if std::env::var_os("KAYE_DEV_SCRIPT").is_some() && std::env::var_os("KAYE_DEV_SHOW").is_none() {
+            viewport = viewport.with_position([-10000.0, 0.0]).with_taskbar(false);
+        }
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Kaye")
-            .with_icon(kaye::app::window_icon())
-            .with_inner_size(kaye::app::WINDOW_SIZE)
-            .with_min_inner_size([900.0, 560.0])
-            .with_drag_and_drop(true)
-            // Scripted test runs should not take focus from whatever is in front.
-            .with_active(!cfg!(feature = "devtools")),
+        viewport,
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: wgpu_options(&settings, usable),
         ..Default::default()

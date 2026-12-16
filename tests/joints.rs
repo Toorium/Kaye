@@ -207,9 +207,10 @@ fn an_old_project_gets_its_loose_accessory_attached() {
     let on_arm = attachment(&mut dom, arm, "A", at(1.0, 0.0, 0.0));
     join_attachments(&mut dom, "RigidConstraint", thing, on_thing, on_arm);
     let mut s = scene_of(&dom);
-    // What the importer made before: a root, placed first.
+    // What the importer made before: a root, placed first, on a rig from before rigging.
     let thing = part_id(&s, "Thing");
     s.parts[thing].drive = Drive::Root;
+    s.rigs[0].prepared = false;
     s.part_order.retain(|p| *p != thing);
     s.part_order.insert(0, thing);
 
@@ -239,4 +240,52 @@ fn an_old_project_gets_its_loose_accessory_attached() {
     let order = |p: usize| opened.part_order.iter().position(|o| *o == p).unwrap();
     assert!(order(arm) < order(thing), "the hat is placed after the arm it hangs from");
     follows_the_arm(&mut opened, "Thing", Vec3::new(2.0, 2.0, 0.0));
+}
+
+/// Roblox's newer rigs join each limb with an AnimationConstraint between two attachments,
+/// with a BallSocketConstraint on the same two beside it.
+#[test]
+fn an_animation_constraint_moved_to_another_part_takes_its_attachment_along() {
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let root = dom.root_ref();
+    let model = dom.insert(root, InstanceBuilder::new("Model").with_name("Rig"));
+    let base = dom.insert(model, part("Base", at(0.0, 0.0, 0.0)));
+    let arm = dom.insert(model, part("Arm", at(0.0, 2.0, 0.0)));
+    let hand = dom.insert(model, part("Hand", at(0.0, 4.0, 0.0)));
+    for (name, lower, upper) in [("Shoulder", base, arm), ("Wrist", arm, hand)] {
+        let a0 = attachment(&mut dom, lower, &format!("{name}RigAttachment"), at(0.0, 1.0, 0.0));
+        let a1 = attachment(&mut dom, upper, &format!("{name}RigAttachment"), at(0.0, -1.0, 0.0));
+        let joint = join_attachments(&mut dom, "AnimationConstraint", upper, a0, a1);
+        dom.get_by_ref_mut(joint).unwrap().name = name.into();
+        join_attachments(&mut dom, "BallSocketConstraint", upper, a0, a1);
+    }
+    let mut s = scene_of(&dom);
+    s.at_rest.0 = true;
+    s.evaluate();
+    let (base_id, hand_id) = (part_id(&s, "Base"), part_id(&s, "Hand"));
+    let held = s.parts[hand_id].world;
+    kaye::rigging::join(&mut s, base_id, &[hand_id]).unwrap();
+
+    let bytes = kaye::export::model_file(&s, &kaye::animation::Animation::default(), 0).unwrap();
+    let out: WeakDom = rbx_binary::from_reader(&bytes[..]).unwrap();
+    let holder_of = |inst: &rbx_dom_weak::Instance, slot: &str| match inst.properties.get(&ustr(slot)) {
+        Some(Variant::Ref(a)) => out.get_by_ref(*a).and_then(|a| out.get_by_ref(a.parent())).map(|p| p.name.clone()),
+        _ => None,
+    };
+    let wrist = out.descendants().find(|i| i.class == "AnimationConstraint" && i.name == "Wrist").expect("still an AnimationConstraint");
+    assert_eq!(holder_of(wrist, "Attachment0").as_deref(), Some("Base"));
+    assert_eq!(holder_of(wrist, "Attachment1").as_deref(), Some("Hand"));
+    let sockets: Vec<_> = out.descendants().filter(|i| i.class == "BallSocketConstraint").collect();
+    assert_eq!(sockets.len(), 2, "the wrist's ball socket went along instead of going");
+    assert!(sockets.iter().any(|b| holder_of(b, "Attachment0").as_deref() == Some("Base") && holder_of(b, "Attachment1").as_deref() == Some("Hand")));
+    let shoulder = out.descendants().find(|i| i.class == "AnimationConstraint" && i.name == "Shoulder").unwrap();
+    assert_eq!(holder_of(shoulder, "Attachment0").as_deref(), Some("Base"), "the shoulder kept its own");
+
+    let mut back = scene_of(&out);
+    back.at_rest.0 = true;
+    back.evaluate();
+    let hand_back = part_id(&back, "Hand");
+    assert_eq!(back.parts[hand_back].drive, Drive::Bone(bone(&back, "Wrist")));
+    assert!(kaye::rigging::holder(&back, hand_back) == Some(part_id(&back, "Base")));
+    assert!(back.parts[hand_back].world.pos.distance(held.pos) < 1e-3, "the hand stays where it was");
 }

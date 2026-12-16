@@ -5,8 +5,10 @@ pub mod app;
 pub mod assets;
 #[cfg(windows)]
 pub mod association;
+pub mod breakdown;
 pub mod camera;
 pub mod clothing;
+pub mod curve_animations;
 pub mod dragdrop;
 pub mod dynamics;
 #[cfg(feature = "devtools")]
@@ -28,8 +30,13 @@ pub mod reference;
 pub mod rigging;
 pub mod rbxmesh;
 pub mod render;
+pub mod retarget;
+pub mod retime;
 pub mod scene;
 pub mod secrets;
 pub mod sequences;
 pub mod settings;
+pub mod sound;
+pub mod spring;
+pub mod strip;
 pub mod update;

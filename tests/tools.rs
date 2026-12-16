@@ -960,3 +960,58 @@ fn undo_puts_back_poses_rewritten_by_a_switch() {
     assert!(!modifiers::is_on(&s, index));
     assert_same_parts(&posed, &s, "redone");
 }
+
+#[test]
+fn baking_covers_each_rigs_own_animation() {
+    let mut s = rig("R15Rig.rbxm");
+    s.append(rig("R15Rig.rbxm"));
+    s.evaluate();
+    let named = |s: &Scene, rig: usize, name: &str| s.live_bones(rig).into_iter().find(|b| s.bones[*b].name == name).unwrap();
+    let (elbow, shoulder) = (named(&s, 1, "LeftElbow"), named(&s, 1, "LeftShoulder"));
+    modifiers::add_unparent(&mut s, elbow);
+    let index = s.modifiers.len() - 1;
+    // The first rig's animation is the one showing, and it's half as long.
+    let mut a = Animation { end: 24, ..Animation::default() };
+    a.ensure_clips(&s);
+    a.show_clip(a.active_clip(0).unwrap());
+    let second = a.active_clip(1).unwrap();
+    a.clips[second].end = 48;
+    a.set_key(shoulder, 0, Xf::IDENTITY);
+    a.set_key(shoulder, 48, turned(1.0));
+    posing::bake(&mut s, &mut a, &[index]);
+    assert!(a.key_at(elbow, 36).is_some() && a.key_at(elbow, 48).is_some(), "keys run to the second rig's own end");
+    assert!(a.key_at(elbow, 49).is_none());
+}
+
+#[test]
+fn a_key_mirrored_onto_a_joint_that_points_another_way_still_lands_in_the_mirror() {
+    let mut s = rig("R15Rig.rbxm");
+    let (left, right) = (bone(&s, "LeftShoulder"), bone(&s, "RightShoulder"));
+    // A quarter turn on both sides of the right shoulder: it rests the same, but turns
+    // about other axes than the left one does.
+    let quarter = Xf::new(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::ZERO);
+    if let kaye::scene::BoneLink::Joint { c0, c1, .. } = &mut s.bones[right].link {
+        *c0 = *c0 * quarter;
+        *c1 = *c1 * quarter;
+    }
+    s.evaluate();
+    let root_x = s.parts.iter().find(|p| p.name == "HumanoidRootPart").unwrap().world.pos.x;
+    let mut a = Animation::default();
+    // Only turning about X on the left.
+    let mut track = kaye::animation::Track::default();
+    track.set_key_channels(0, turned(0.8), 1.0, kaye::animation::Easing::default(), 1 << 3);
+    a.tracks.insert(left, track);
+    a.apply(&mut s, 0.0);
+    let hand = |s: &Scene, name: &str| s.parts.iter().find(|p| p.name == name).unwrap().world.pos;
+    let wanted = reflected(hand(&s, "LeftHand"), root_x);
+    let mirrored = posing::mirror_keys(&s, &a, &[(left, 0)]);
+    assert_eq!(mirrored.len(), 1);
+    let (target, key) = mirrored[0];
+    assert_eq!(target, right);
+    let mut track = kaye::animation::Track::default();
+    track.set_key_channels(0, key.pose, key.value, key.easing, key.channels);
+    a.tracks.insert(right, track);
+    a.apply(&mut s, 0.0);
+    let landed = hand(&s, "RightHand");
+    assert!(landed.distance(wanted) < 0.05, "the hand landed {} from its mirror image", landed.distance(wanted));
+}

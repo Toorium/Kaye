@@ -6,11 +6,11 @@ use glam::{EulerRot, Quat, Vec3};
 
 use super::chrome::{self, icon_button};
 use super::icons::{self, Icon};
-use super::{KayeApp, PropsTab, RowKey, Selection, theme};
+use super::{KayeApp, Named, PropsTab, RowKey, Selection, sets, theme};
 use crate::animation::{CHANNEL_NAMES, angles_near};
 use crate::export::Item;
 use crate::math::Xf;
-use crate::modifiers::{self, CopyBone, Ik, IkEnd, Limit, LookAt, Modifier, ModifierKind, Ragdoll, Unparent};
+use crate::modifiers::{self, CopyBone, Ik, IkEnd, Limit, LookAt, Modifier, ModifierKind, Ragdoll, Spring, Unparent};
 use crate::onion::{self, OnionMode};
 use crate::scene::{BoneId, BoneKind, BoneLink, Drive, FolderId, PartId, PartShape, RigId, RigKind};
 use crate::settings::Action;
@@ -495,7 +495,7 @@ fn outliner_row(app: &mut KayeApp, ui: &mut Ui, rows: &[Row], index: usize) {
     icons::paint(painter, icon_rect, icon, tint);
     let text_at = icon_rect.right_center() + vec2(5.0, 0.0);
     let color = if is_selected { theme::ink() } else { theme::text() };
-    let renaming = matches!((row.kind, &app.renaming), (RowKind::Folder(f), Some(rename)) if rename.folder == f);
+    let renaming = matches!((row.kind, &app.renaming), (RowKind::Folder(f), Some(rename)) if rename.of == Named::Folder(f));
     if !renaming {
         let galley = painter.layout_no_wrap(name, FontId::proportional(12.0), color);
         let text_width = galley.size().x;
@@ -542,7 +542,7 @@ fn outliner_row(app: &mut KayeApp, ui: &mut Ui, rows: &[Row], index: usize) {
         row_menu(app, ui, &row.kind);
     });
     if let (RowKind::Folder(f), true) = (row.kind, response.double_clicked()) {
-        app.start_rename(f);
+        app.start_rename(Named::Folder(f));
     } else if response.clicked() {
         let at = response.interact_pointer_pos().unwrap_or(rect.center());
         if let Some(visible) = visible.filter(|_| eye_rect.expand(3.0).contains(at)) {
@@ -576,8 +576,8 @@ fn row_run(app: &KayeApp, rows: &[Row], index: usize) -> Vec<Selection> {
     rows[from..=to].iter().map(row_selection).filter(|s| !matches!(s, Selection::None | Selection::Part(_) | Selection::Onion(_))).collect()
 }
 
-/// Typing a folder's new name in its row. Enter or clicking away keeps it, and Esc doesn't.
-fn rename_field(app: &mut KayeApp, ui: &mut Ui, rect: Rect) {
+/// Typing a new name in its row. Enter or clicking away keeps it, and Esc doesn't.
+pub(super) fn rename_field(app: &mut KayeApp, ui: &mut Ui, rect: Rect) {
     let Some(rename) = app.renaming.as_mut() else {
         return;
     };
@@ -586,17 +586,11 @@ fn rename_field(app: &mut KayeApp, ui: &mut Ui, rect: Rect) {
     let edit = field.add_sized(rect.size(), TextEdit::singleline(&mut rename.text).font(FontId::proportional(12.0)).margin(Margin::symmetric(2, 1)));
     if rename.focus {
         rename.focus = false;
-        edit.request_focus();
-        // The whole name is picked, so typing replaces it.
-        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit.id) {
-            let end = egui::text::CCursor::new(rename.text.chars().count());
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
-            state.store(ui.ctx(), edit.id);
-        }
+        chrome::type_over(ui.ctx(), &edit, &rename.text);
     } else if edit.lost_focus() {
         let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if let Some(rename) = app.renaming.take().filter(|_| !cancelled) {
-            app.rename_folder(rename.folder, rename.text);
+            app.finish_rename(rename);
         }
     }
 }
@@ -607,7 +601,7 @@ fn row_menu(app: &mut KayeApp, ui: &mut Ui, kind: &RowKind) {
             new_items(app, ui, Some(*f));
             ui.separator();
             if ui.button("Rename").clicked() {
-                app.start_rename(*f);
+                app.start_rename(Named::Folder(*f));
                 ui.close();
             }
             if ui.button("Frame").clicked() {
@@ -843,6 +837,7 @@ fn scene_properties(app: &mut KayeApp, ui: &mut Ui) {
         info(ui, "Frame Rate", &format!("{} fps", a.fps));
         info(ui, "Keys", &a.tracks.values().map(|t| t.keys.len()).sum::<usize>().to_string());
     });
+    sets::section(app, ui);
 }
 
 /// What the panel is showing: an icon, the name, what kind of thing it is, and any
@@ -862,8 +857,16 @@ pub(super) fn title_row(ui: &mut Ui, icon: Icon, tint: Color32, title: &str, kin
 /// A collapsible frame, as in Maya's Attribute Editor. Sections with the same title
 /// share whether they're open, so moving between bones doesn't reset them.
 pub(super) fn section(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
+    section_held_open(ui, title, false, content);
+}
+
+/// `section`, opened if it wasn't while something in it has to be seen.
+pub(super) fn section_held_open(ui: &mut Ui, title: &str, held: bool, content: impl FnOnce(&mut Ui)) {
     let id = ui.make_persistent_id(("section", title));
     let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
+    if held {
+        state.set_open(true);
+    }
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::click());
     ui.painter().rect_filled(rect, 0.0, if response.hovered() { theme::field_hover() } else { theme::section() });
     chrome::paint_triangle(ui.painter(), rect.left_center() + vec2(11.0, 0.0), state.is_open(), theme::ink());
@@ -1017,6 +1020,7 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
             });
         }
     }
+    sets::section(app, ui);
 }
 
 /// A row in the Modifiers tab and camera settings: a label, then its control.
@@ -1031,7 +1035,7 @@ pub(super) fn prop_row(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) 
 }
 
 /// A button filling the rest of its row.
-fn wide_button(ui: &mut Ui, text: impl Into<String>) -> egui::Response {
+pub(super) fn wide_button(ui: &mut Ui, text: impl Into<String>) -> egui::Response {
     let width = ui.available_width();
     ui.add(egui::Button::new(text.into()).truncate().min_size(vec2(width, 20.0)))
 }
@@ -1204,7 +1208,7 @@ fn folder_properties(app: &mut KayeApp, ui: &mut Ui, id: FolderId) {
         info(ui, "Folders", &folders.to_string());
     });
     if rename {
-        app.start_rename(id);
+        app.start_rename(Named::Folder(id));
     }
 }
 
@@ -1234,6 +1238,7 @@ fn rig_properties(app: &mut KayeApp, ui: &mut Ui, id: RigId) {
         app.apply_poses("Clear rig pose", poses);
     }
     placement_section(app, ui, id);
+    sets::section(app, ui);
 }
 
 /// Where the whole rig stands. It's an undo step, and it stays out of the animation.
@@ -1294,7 +1299,7 @@ fn modifiers_tab(app: &mut KayeApp, ui: &mut Ui) {
 
 /// The entries of the Add Modifier menu, shared with the bone's right-click menu.
 pub fn add_modifier_items(app: &mut KayeApp, ui: &mut Ui, bone: BoneId) {
-    let add: [(&str, u8, fn(&mut KayeApp, BoneId)); 7] = [
+    let add: [(&str, u8, fn(&mut KayeApp, BoneId)); 8] = [
         ("Inverse Kinematics", 0, KayeApp::add_ik),
         ("Unparent", 1, KayeApp::add_unparent),
         ("Look At", 2, KayeApp::add_look_at),
@@ -1302,6 +1307,7 @@ pub fn add_modifier_items(app: &mut KayeApp, ui: &mut Ui, bone: BoneId) {
         ("Limit Rotation", 4, KayeApp::add_limit),
         ("Inherit Rotation", 5, KayeApp::add_inherit),
         ("Ragdoll", modifiers::RAGDOLL_KIND, KayeApp::add_ragdoll),
+        ("Spring", modifiers::SPRING_KIND, KayeApp::add_spring),
     ];
     for (label, kind, add) in add {
         if ui.add_enabled(!app.has_modifier(bone, kind), egui::Button::new(label)).clicked() {
@@ -1337,6 +1343,7 @@ fn modifier_card(app: &mut KayeApp, ui: &mut Ui, index: usize) -> bool {
                 ModifierKind::Limit(_) => Icon::Limit,
                 ModifierKind::Inherit(_) => Icon::Rotate,
                 ModifierKind::Ragdoll(_) => Icon::Ragdoll,
+                ModifierKind::Spring(_) => Icon::Spring,
             };
             icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(14.0)), icon, theme::modifier_icon());
             ui.add(Label::new(RichText::new(modifier.label()).font(theme::strong_font(11.5)).color(theme::ink())).truncate());
@@ -1361,6 +1368,7 @@ fn modifier_card(app: &mut KayeApp, ui: &mut Ui, index: usize) -> bool {
                 ModifierKind::Limit(limit) => limit_properties(app, ui, index, limit),
                 ModifierKind::Inherit(_) => value_row(app, ui, modifier.bone, "Influence", 0.0..=1.0, ""),
                 ModifierKind::Ragdoll(ragdoll) => ragdoll_properties(app, ui, index, modifier.bone, ragdoll),
+                ModifierKind::Spring(spring) => spring_properties(app, ui, modifier.bone, spring),
             });
             let bakes = !matches!(modifier.kind, ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_));
             if bakes && ui.is_enabled() {
@@ -1627,6 +1635,24 @@ fn ragdoll_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId
         }
     });
     object_rows(app, ui, index, bone, ragdoll.objects);
+}
+
+fn spring_properties(app: &mut KayeApp, ui: &mut Ui, bone: BoneId, spring: Spring) {
+    let rows: [(&str, f32, f32, fn(&mut Spring, f32)); 3] = [
+        ("Stiffness", spring.stiffness, 1.0, |s, v| s.stiffness = v),
+        ("Damping", spring.damping, 1.0, |s, v| s.damping = v),
+        ("Gravity", spring.gravity, 500.0, |s, v| s.gravity = v),
+    ];
+    for (label, mut value, most, set) in rows {
+        prop_row(ui, label, |ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(30.0);
+            theme::sunken(ui);
+            if ui.add(egui::Slider::new(&mut value, 0.0..=most).clamping(SliderClamping::Edits).max_decimals(2)).changed() {
+                app.touch_springs(bone, |spring| set(spring, value));
+            }
+        });
+    }
+    value_row(app, ui, bone, "Influence", 0.0..=1.0, "");
 }
 
 /// A bone can follow anything in its rig except itself and what hangs from it.

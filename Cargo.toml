@@ -4,7 +4,7 @@
 members = ["installer"]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.7"
 
 [package]
 name = "kaye"
@@ -33,6 +33,7 @@ ring = "0.17"
 semver = "1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+symphonia = { version = "0.6.1", default-features = false, features = ["flac", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 ureq = "3"
 ustr = "1.1.0"
 
@@ -48,6 +49,10 @@ required-features = ["devtools"]
 # Keep debug builds usable: unoptimized wgpu and egui are very slow.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Plays sounds, see src/sound/output.rs. Left out on Android, where it hasn't been tried.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+cpal = "0.18.2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }

@@ -8,8 +8,11 @@
 //!   hold <shift|alt|ctrl|none>              scroll <dy>
 //!   drop <file>          shot <file.png>
 //!   copy                 paste              what real Ctrl+C and Ctrl+V arrive as
+//!   type <text>          the letters a key press types, which `key` leaves out
 //!   close               asks to close, as the window's X button does
 //!   quit                 closes without asking about unsaved work
+//!
+//! A scripted run's window opens off the screen, unless `KAYE_DEV_SHOW` is set to watch it.
 //!
 //! `KAYE_DEV_SAVE_AS` answers the Save As dialog, which a script can't reach, and
 //! `KAYE_DEV_EXPORT_AS` the Export Animation one.
@@ -156,6 +159,7 @@ impl DevScript {
                 raw.events.push(Event::ModifiersChanged(self.mods));
                 self.wait = 2;
             }
+            "type" => raw.events.push(Event::Text(line["type".len()..].trim_start().to_string())),
             "copy" => raw.events.push(Event::Copy),
             "paste" => raw.events.push(Event::Paste("script".to_string())),
             "drop" => raw.dropped_files.push(Arc::new(ScriptedFile(parts[1].into()))),

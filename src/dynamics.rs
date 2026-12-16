@@ -1,5 +1,6 @@
-//! Ragdoll: the modifier that depends on what already happened, so it can't be worked out
-//! from one frame alone. Like the rig logic, this has no interface code.
+//! Ragdoll, and what it shares with Spring: the modifiers that depend on what already
+//! happened, so they can't be worked out from one frame alone. Like the rig logic, this has
+//! no interface code. How a Spring swings is in `spring.rs`.
 //!
 //! `bake` plays the whole animation once on a copy of the scene, stepping the physics
 //! frame by frame, and keeps each result. `Scene::evaluate` then only has to look up the
@@ -19,8 +20,9 @@ use glam::{Quat, Vec3};
 
 use crate::animation::{Animation, FrameNumber};
 use crate::math::Xf;
-use crate::modifiers::{self, Modifier, ModifierKind};
-use crate::scene::{BoneId, BoneLink, BuiltShape, MeshFit, PartShape, RigId, Scene};
+use crate::modifiers::{self, Modifier, ModifierKind, RAGDOLL_KIND, SPRING_KIND};
+use crate::scene::{BoneId, BoneLink, BuiltShape, Drive, MeshFit, PartShape, RigId, Scene};
+use crate::spring::{self, Swing};
 
 /// Physics steps per frame. Small steps are what keep joints from stretching.
 const SUBSTEPS: usize = 8;
@@ -50,6 +52,7 @@ pub struct Baked {
     start: FrameNumber,
     effects: Vec<Effect>,
     frames: Vec<Vec<Xf>>,
+    swings: Vec<Swing>,
 }
 
 /// What `Scene::evaluate` needs to show physics. Never saved, since it can be worked out.
@@ -60,7 +63,8 @@ pub struct Dynamics {
     /// The frame showing.
     pub(crate) frame: f32,
     baked: Option<Arc<Baked>>,
-    /// The results so far, while `bake` is still working them out.
+    /// What Ragdoll comes to, while `bake` is still working things out. Springs wait until
+    /// it's done.
     live: Option<Vec<(Effect, Xf)>>,
 }
 
@@ -74,11 +78,11 @@ impl Dynamics {
     }
 }
 
-fn lerp(a: Xf, b: Xf, t: f32) -> Xf {
+pub(crate) fn lerp(a: Xf, b: Xf, t: f32) -> Xf {
     Xf::new(a.rot.slerp(b.rot, t).normalize(), a.pos.lerp(b.pos, t))
 }
 
-/// The results for this point in time.
+/// Where Ragdoll has each bone at this point in time.
 fn results(scene: &Scene) -> Vec<(Effect, Xf)> {
     if let Some(live) = &scene.dynamics.live {
         return live.clone();
@@ -95,25 +99,31 @@ fn results(scene: &Scene) -> Vec<(Effect, Xf)> {
     baked.effects.iter().enumerate().map(|(i, effect)| (*effect, lerp(a[i], b[i], t))).collect()
 }
 
+/// How strongly a bone's Ragdoll or Spring acts right now.
+pub(crate) fn strength(scene: &Scene, owner: BoneId, kind: u8) -> f32 {
+    scene.modifiers.iter().find(|m| m.bone == owner && m.kind.index() == kind).map_or(0.0, |m| modifiers::influence(scene, m))
+}
+
 /// Puts the physics results on top of what the keys and other modifiers said.
 pub(crate) fn apply(scene: &mut Scene) {
-    let entries = results(scene);
-    if entries.is_empty() {
-        return;
-    }
     let mut changed = false;
-    for (effect, result) in entries {
-        let found = scene.modifiers.iter().find(|m| m.bone == effect.owner && is_dynamic(m));
-        let amount = found.map_or(0.0, |m| modifiers::influence(scene, m));
-        if amount <= 0.0 {
-            continue;
-        }
+    for (effect, result) in results(scene) {
+        let amount = strength(scene, effect.owner, RAGDOLL_KIND);
         // A replay of a project that's since been closed can still be arriving.
-        let Some(bone) = scene.bones.get_mut(effect.bone) else {
-            continue;
-        };
-        bone.solved = lerp(bone.solved, result, amount);
-        changed = true;
+        if let Some(bone) = scene.bones.get_mut(effect.bone).filter(|_| amount > 0.0) {
+            bone.solved = lerp(bone.solved, result, amount);
+            changed = true;
+        }
+    }
+    let baked = scene.dynamics.baked.clone().filter(|_| scene.dynamics.live.is_none());
+    for swing in baked.iter().flat_map(|b| &b.swings) {
+        let amount = strength(scene, swing.owner, SPRING_KIND);
+        let turn = swing.at(scene.dynamics.frame);
+        if let Some(bone) = scene.bones.get_mut(swing.bone).filter(|_| amount > 0.0) {
+            bone.swing = Quat::IDENTITY.slerp(turn, amount);
+            bone.solved.rot = (bone.solved.rot * bone.swing).normalize();
+            changed = true;
+        }
     }
     if changed {
         scene.place_all();
@@ -121,7 +131,7 @@ pub(crate) fn apply(scene: &mut Scene) {
 }
 
 fn is_dynamic(modifier: &Modifier) -> bool {
-    matches!(modifier.kind, ModifierKind::Ragdoll(_))
+    matches!(modifier.kind, ModifierKind::Ragdoll(_) | ModifierKind::Spring(_))
 }
 
 pub fn has_dynamics(scene: &Scene) -> bool {
@@ -191,7 +201,7 @@ pub fn ragdoll_bones(scene: &Scene, bone: BoneId, affects_body: bool) -> Vec<Bon
     bones
 }
 
-fn depth(scene: &Scene, mut bone: BoneId) -> usize {
+pub(crate) fn depth(scene: &Scene, mut bone: BoneId) -> usize {
     let mut count = 0;
     while let Some(parent) = scene.bones[bone].parent {
         bone = parent;
@@ -674,9 +684,15 @@ fn new_ragdolls(scene: &Scene) -> Vec<Ragdoll> {
     ragdolls
 }
 
-/// Plays the animation once and keeps what Ragdoll does on every frame. Returns `None` when
-/// nothing in the scene needs it.
+/// Plays the animation once and keeps what Ragdoll and Spring do on every frame. Returns
+/// `None` when nothing in the scene needs it.
 pub fn bake(scene: &Scene, animation: &Animation) -> Option<Arc<Baked>> {
+    bake_over(scene, animation, animation.start, animation.end)
+}
+
+/// `bake` over frames of its own choosing, for when rigs' animations end at different
+/// frames and all of them are wanted.
+pub fn bake_over(scene: &Scene, animation: &Animation, start: FrameNumber, end: FrameNumber) -> Option<Arc<Baked>> {
     if !has_dynamics(scene) {
         return None;
     }
@@ -688,20 +704,29 @@ pub fn bake(scene: &Scene, animation: &Animation) -> Option<Arc<Baked>> {
         effects.extend(ragdoll.bodies.iter().map(|b| Effect { bone: b.bone, owner: ragdoll.owner }));
     }
 
-    let (start, end) = (animation.start, animation.end.max(animation.start));
+    let end = end.max(start);
     let dt = 1.0 / animation.fps;
-    let mut frames = Vec::with_capacity((end - start + 1) as usize);
-    for frame in start..=end {
-        // First what the keys and the other modifiers say, with no physics at all.
-        world.dynamics.live = Some(Vec::new());
-        animation.apply(&mut world, frame as f32);
-        let mut poses: Vec<Xf> = Vec::with_capacity(effects.len());
-        for ragdoll in &mut ragdolls {
-            poses.extend(ragdoll.step(&world, dt));
+    let mut frames: Vec<Vec<Xf>> = Vec::new();
+    // First what the keys and the other modifiers say, with no physics at all.
+    world.dynamics.live = Some(Vec::new());
+    if !ragdolls.is_empty() {
+        for frame in start..=end {
+            animation.apply(&mut world, frame as f32);
+            let mut poses: Vec<Xf> = Vec::with_capacity(effects.len());
+            for ragdoll in &mut ragdolls {
+                poses.extend(ragdoll.step(&world, dt));
+            }
+            frames.push(poses);
         }
-        frames.push(poses);
     }
-    Some(Arc::new(Baked { start, effects, frames }))
+    // Then springs, since the hair on something falling swings as it goes.
+    let swings = spring::bake(&mut world, animation, end, |world, frame| {
+        if let Some(poses) = frames.get((frame.clamp(start, end) - start) as usize) {
+            world.dynamics.live = Some(effects.iter().copied().zip(poses.iter().copied()).collect());
+        }
+        animation.apply(world, frame as f32);
+    });
+    Some(Arc::new(Baked { start, effects, frames, swings }))
 }
 
 /// What `bake` found, along with where each motion path runs.
@@ -757,11 +782,14 @@ impl std::io::Write for HashWriter {
 /// out different. It compares the work itself, so no edit can forget to ask for one.
 pub fn signature(scene: &Scene, animation: &Animation, path_bones: &[BoneId]) -> u64 {
     let unkeyed: Vec<(BoneId, Xf, f32)> = scene.bones.iter().enumerate().filter(|(id, _)| !animation.tracks.contains_key(id)).map(|(id, b)| (id, b.pose, b.value)).collect();
-    let links: Vec<(BoneLink, bool)> = scene.bones.iter().map(|b| (b.link, b.removed)).collect();
-    let parts: Vec<(Vec3, f32, bool)> = scene.parts.iter().map(|p| (p.size, p.transparency, p.removed)).collect();
+    let links: Vec<(BoneLink, Vec3, bool)> = scene.bones.iter().map(|b| (b.link, b.tail_local, b.removed)).collect();
+    let parts: Vec<(Vec3, Drive, f32, bool)> = scene.parts.iter().map(|p| (p.size, p.drive, p.transparency, p.removed)).collect();
     let rigs: Vec<(Xf, bool)> = scene.rigs.iter().map(|r| (r.placement, r.removed)).collect();
     let mut writer = HashWriter(DefaultHasher::new());
-    let work = (&scene.modifiers, &animation.tracks, (animation.start, animation.end, animation.fps), (animation.smoothing, scene.dynamics.floor, path_bones), (unkeyed, links, parts, rigs));
+    // Smooth Loop bends curves by where the loop ends, and a Spring goes round with it.
+    let loops: Vec<_> = animation.clips.iter().filter(|c| c.active).map(|c| (c.start, c.end, c.looping, c.smooth_loop)).collect();
+    let range = (animation.start, animation.end, animation.fps, animation.looping, animation.smooth_loop, loops);
+    let work = (&scene.modifiers, &animation.tracks, range, (animation.smoothing, scene.dynamics.floor, path_bones), (unkeyed, links, parts, rigs));
     serde_json::to_writer(&mut writer, &work).expect("this can always be written");
     writer.0.finish()
 }

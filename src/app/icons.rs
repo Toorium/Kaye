@@ -66,6 +66,7 @@ icons! {
     Plus => "plus",
     Animations => "film-strip",
     Ragdoll => "arrow-line-down",
+    Spring => "spring",
     Home => "house",
     File => "file",
     // Kaye's own, drawn to match: a figure with two fading copies behind it.
@@ -96,6 +97,12 @@ icons! {
     PopOut => "arrow-square-out",
     PopIn => "arrow-square-in",
     Attachment => "push-pin-simple",
+    // Kaye's own, drawn to match.
+    Sound => "waveform",
+    Speaker => "speaker",
+    SpeakerOff => "speaker-x",
+    Stepped => "stairs",
+    Breakdown => "breakdown",
 }
 
 thread_local! {

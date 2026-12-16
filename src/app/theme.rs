@@ -104,6 +104,8 @@ ui_colors! {
     AnimatedField, "animated_field", "Animated Values", "Keys", "A value with keys, on a frame between them.";
     KeyedField, "keyed_field", "Keyed Values", "Keys", "A value on a frame where it has a key.";
     Record, "record", "Auto Key On", "Keys", "The Auto Key button while it's recording.";
+    ExtremeKey, "extreme_key", "Extremes", "Keys", "Keys on the timeline marked as extremes.";
+    BreakdownKey, "breakdown_key", "Breakdowns", "Keys", "Keys on the timeline marked as breakdowns.";
     Warning, "warning", "Warnings", "Messages", "Messages about something that may need a look.";
     Error, "error", "Errors", "Messages", "Messages about something that went wrong.";
     RigIcon, "rig_icon", "Rigs", "Icons", "The icon of a rig in the Workspace.";
@@ -112,6 +114,7 @@ ui_colors! {
     CameraIcon, "camera_icon", "Cameras", "Icons", "The icon of a camera.";
     ModifierIcon, "modifier_icon", "Modifiers", "Icons", "The icon of a modifier.";
     OnionIcon, "onion_icon", "Onion Skins", "Icons", "The icon of an onion skin.";
+    SoundIcon, "sound_icon", "Sounds", "Icons", "The icon of a sound, and its strip on the timeline.";
     Overlay, "overlay", "Text Over the View", "3D View", "Labels and icons drawn over the 3D view.";
     ActivePanel, "active_panel", "Active Panel Outline", "3D View", "The thin line around the 3D view.";
     AxisX, "axis_x", "X Axis", "3D View", "The X handle, the X curve on the Graph tab, and X on the axis gizmo.";
@@ -288,6 +291,15 @@ pub fn modifier_icon() -> Color32 {
 pub fn onion_icon() -> Color32 {
     colors().get(UiColor::OnionIcon)
 }
+pub fn sound_icon() -> Color32 {
+    colors().get(UiColor::SoundIcon)
+}
+pub fn extreme_key() -> Color32 {
+    colors().get(UiColor::ExtremeKey)
+}
+pub fn breakdown_key() -> Color32 {
+    colors().get(UiColor::BreakdownKey)
+}
 /// The Auto Key button while it's recording.
 pub fn record() -> Color32 {
     colors().get(UiColor::Record)
@@ -397,6 +409,9 @@ fn build(theme: &ThemeSettings, tooltips: bool) -> Colors {
             CameraIcon => rgb(0xE6, 0xC8, 0x6A),
             ModifierIcon => rgb(0x7F, 0xB3, 0xEA),
             OnionIcon => rgb(0xC3, 0xA2, 0xF0),
+            SoundIcon => rgb(0xE5, 0x9A, 0xC4),
+            ExtremeKey => rgb(0xF2, 0xC1, 0x4E),
+            BreakdownKey => rgb(0x6F, 0xB4, 0xEA),
             Overlay => rgb(0xEC, 0xEC, 0xEC),
             ActivePanel => rgb(0xC4, 0xC4, 0xC4),
             AxisX => rgb(232, 72, 84),

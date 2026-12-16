@@ -27,7 +27,7 @@ pub fn axis_colors() -> [Color32; 3] {
     COLORS.read().unwrap().0
 }
 
-fn hot_color() -> Color32 {
+pub(crate) fn hot_color() -> Color32 {
     COLORS.read().unwrap().1
 }
 
@@ -361,7 +361,7 @@ impl Session {
         };
         for (bone, _, start) in &self.extras {
             let target = Xf::new((turn * start.rot).normalize(), start.pos + shift);
-            scene.bones[*bone].pose = scene.bones[*bone].base.inverse() * target;
+            scene.bones[*bone].pose = scene.pose_at(*bone, target);
         }
         scene.set_bone_frame(bone, frame);
     }

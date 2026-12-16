@@ -14,6 +14,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::clothing::BodyAtlas;
 use crate::rbxmesh::{self, RobloxMesh};
@@ -452,31 +453,86 @@ fn keep(path: &Path, bytes: &[u8]) {
     }
 }
 
+/// Why an asset didn't come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoAsset {
+    /// The key was turned down.
+    Key,
+    /// The key works, but not for this asset, which is someone else's.
+    Private,
+    Missing,
+    /// Roblox couldn't be reached.
+    Offline,
+}
+
+impl From<ureq::Error> for NoAsset {
+    fn from(error: ureq::Error) -> Self {
+        match error {
+            ureq::Error::StatusCode(401 | 403) => Self::Key,
+            ureq::Error::StatusCode(_) | ureq::Error::BodyExceedsLimit(_) => Self::Missing,
+            _ => Self::Offline,
+        }
+    }
+}
+
+/// Asks Roblox for things, and gives up on a connection that stalls. The loading screen waits
+/// for an animation, so without that it could cover someone's work for good.
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_resolve(Some(Duration::from_secs(10)))
+        .timeout_connect(Some(Duration::from_secs(10)))
+        // Per read, so a big file on a slow line is fine as long as it keeps coming.
+        .timeout_per_read(Some(Duration::from_secs(20)))
+        .build()
+        .into()
+}
+
 /// Roblox's public delivery link, which hands out the assets anyone may use, with no key.
-fn download_public(id: u64) -> Option<Vec<u8>> {
+fn download_public(id: u64) -> Result<Vec<u8>, NoAsset> {
     let url = format!("https://assetdelivery.roblox.com/v1/asset/?id={id}");
-    let mut answer = ureq::get(&url).call().ok()?;
-    answer.body_mut().with_config().limit(MOST_BYTES).read_to_vec().ok()
+    let mut answer = agent().get(&url).call()?;
+    Ok(answer.body_mut().with_config().limit(MOST_BYTES).read_to_vec()?)
+}
+
+/// An asset the key's owner may use, through a link Roblox makes for it.
+fn download_with_key(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
+    let url = format!("https://apis.roblox.com/asset-delivery-api/v1/assetId/{id}");
+    let agent = agent();
+    let text = agent.get(&url).header("x-api-key", key).call()?.body_mut().read_to_string()?;
+    let answer: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    // One asset's refusal can come in a good answer, where its link would be.
+    let refused = matches!(answer["errors"][0]["code"].as_u64(), Some(401 | 403));
+    let location = answer["location"].as_str().ok_or(if refused { NoAsset::Private } else { NoAsset::Missing })?;
+    let mut file = agent.get(location).call()?;
+    Ok(file.body_mut().with_config().limit(MOST_BYTES).read_to_vec()?)
+}
+
+/// An animation as it is on Roblox right now. It isn't kept on disk like a mesh, since
+/// publishing over an animation changes what its ID gives.
+pub fn download_animation(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
+    let with_key = if key.is_empty() { Err(NoAsset::Missing) } else { download_with_key(id, key) };
+    if with_key == Err(NoAsset::Offline) {
+        return with_key;
+    }
+    // Roblox's own animations, and any other that's free to use, don't need the key.
+    with_key.or_else(|refused| match (download_public(id), refused) {
+        (Ok(bytes), _) => Ok(bytes),
+        (Err(_), NoAsset::Key | NoAsset::Private) => Err(refused),
+        // The public link asks for a login in place of saying whose it is.
+        (Err(NoAsset::Key), _) => Err(NoAsset::Private),
+        (Err(error), _) => Err(error),
+    })
 }
 
 fn download(id: u64, key: &str) -> Result<Vec<u8>, Loaded> {
     // Roblox's own material pictures come down for anyone, so they don't need a key.
     if crate::materials::is_public(id) {
-        if let Some(bytes) = download_public(id) {
+        if let Ok(bytes) = download_public(id) {
             return Ok(bytes);
         }
     }
     if key.is_empty() {
         return Err(Loaded::Missing);
     }
-    let url = format!("https://apis.roblox.com/asset-delivery-api/v1/assetId/{id}");
-    let failed = |error: ureq::Error| match error {
-        ureq::Error::StatusCode(401 | 403) => Loaded::KeyRefused,
-        _ => Loaded::Missing,
-    };
-    let mut answer = ureq::get(&url).header("x-api-key", key).call().map_err(failed)?;
-    let text = answer.body_mut().read_to_string().map_err(failed)?;
-    let location = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["location"].as_str().map(str::to_string)).ok_or(Loaded::Missing)?;
-    let mut file = ureq::get(&location).call().map_err(failed)?;
-    file.body_mut().with_config().limit(MOST_BYTES).read_to_vec().map_err(failed)
+    download_with_key(id, key).map_err(|error| if error == NoAsset::Key { Loaded::KeyRefused } else { Loaded::Missing })
 }

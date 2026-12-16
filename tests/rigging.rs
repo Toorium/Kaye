@@ -162,6 +162,24 @@ fn rigging_undoes_through_rig_state() {
 }
 
 #[test]
+fn undoing_a_join_leaves_a_project_that_saves_and_opens() {
+    let mut s = at_rest(import_bytes(&loose_parts(), "figure.rbxm").unwrap().scene);
+    let (body, head, arm) = (part(&s, "Body"), part(&s, "Head"), part(&s, "Arm"));
+    rigging::join(&mut s, head, &[arm]).unwrap();
+    let before = s.rig_state();
+    // Joining the head on takes the arm's joint in under the new one.
+    rigging::join(&mut s, body, &[head]).unwrap();
+    s.restore_rig_state(&before);
+    s.evaluate();
+    let path = std::env::temp_dir().join(format!("kaye-rigging-{}-undone-join.kaye", std::process::id()));
+    let view = kaye::project::View { frame: 0.0, target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, dist: 10.0, ortho: false, floor_y: 0.0, camera: None, preview: false, through: false, motion_paths: Vec::new(), references: Vec::new() };
+    kaye::project::save(&path, &s, &Animation::default(), &view).unwrap();
+    let opened = kaye::project::load(&path);
+    let _ = std::fs::remove_file(&path);
+    opened.expect("the tree still adds up");
+}
+
+#[test]
 fn at_rest_shows_joints_unposed_and_leaves_poses_alone() {
     let mut s = sample("R15Rig.rbxm");
     let elbow = bone(&s, "RightElbow");
@@ -255,6 +273,93 @@ fn moving_a_joint_to_another_part_replaces_the_files_weld() {
     let handle_back = part(&back, "Handle");
     assert!(matches!(back.parts[handle_back].drive, Drive::Bone(b) if back.bones[b].kind == BoneKind::Motor6D), "{:?}", back.parts[handle_back].drive);
     assert!(back.parts[handle_back].world.approx_eq(s.parts[handle_id].world));
+}
+
+/// A Body with a Head on a Motor6D and a Handle welded on, as a file has them.
+fn figure_with_weld() -> WeakDom {
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let root = dom.root_ref();
+    let model = dom.insert(root, InstanceBuilder::new("Model").with_name("Figure"));
+    let body = dom.insert(model, InstanceBuilder::new("Part").with_name("Body").with_property("CFrame", at(0.0, 0.0, 0.0)).with_property("Size", Vector3::new(1.0, 2.0, 1.0)));
+    let head = dom.insert(model, InstanceBuilder::new("Part").with_name("Head").with_property("CFrame", at(0.0, 2.0, 0.0)).with_property("Size", Vector3::new(1.0, 1.0, 1.0)));
+    let handle = dom.insert(model, InstanceBuilder::new("Part").with_name("Handle").with_property("CFrame", at(0.0, 3.0, 0.0)).with_property("Size", Vector3::new(1.0, 1.0, 1.0)));
+    for (a, b, name, class) in [(body, head, "Neck", "Motor6D"), (body, handle, "HandleWeld", "Weld")] {
+        let joint = dom.insert(a, InstanceBuilder::new(class).with_name(name).with_property("C0", at(0.0, 0.0, 0.0)).with_property("C1", dom_offset(name)));
+        let inst = dom.get_by_ref_mut(joint).unwrap();
+        inst.properties.insert(ustr("Part0"), Variant::Ref(a));
+        inst.properties.insert(ustr("Part1"), Variant::Ref(b));
+    }
+    dom
+}
+
+fn exported(s: &Scene) -> WeakDom {
+    rbx_binary::from_reader(&export::model_file(s, &Animation::default(), 0).unwrap()[..]).unwrap()
+}
+
+#[test]
+fn a_weld_made_a_motor6d_between_the_same_parts_leaves_no_weld() {
+    let mut s = at_rest(import_dom(&figure_with_weld(), "figure.rbxm").unwrap().scene);
+    let (body, handle) = (part(&s, "Body"), part(&s, "Handle"));
+    rigging::join(&mut s, body, &[handle]).unwrap();
+    assert!(!exported(&s).descendants().any(|i| i.class == "Weld"), "the weld would hold the handle still");
+    let back = round_trip(&s);
+    let handle_back = part(&back, "Handle");
+    assert!(matches!(back.parts[handle_back].drive, Drive::Bone(b) if back.bones[b].kind == BoneKind::Motor6D));
+}
+
+#[test]
+fn a_welded_part_deleted_while_animating_leaves_the_export_with_its_weld() {
+    let mut s = at_rest(import_dom(&figure_with_weld(), "figure.rbxm").unwrap().scene);
+    let handle = part(&s, "Handle");
+    kaye::modifiers::delete_part(&mut s, handle);
+    assert!(s.part_is_removed(handle));
+    let dom = exported(&s);
+    assert!(!dom.descendants().any(|i| i.name == "Handle" || i.class == "Weld"));
+    assert!(dom.descendants().any(|i| i.name == "Neck"), "the rest stays");
+}
+
+#[test]
+fn a_part_welded_to_a_deleted_part_leaves_the_export_too() {
+    let mut s = at_rest(import_dom(&figure_with_weld(), "figure.rbxm").unwrap().scene);
+    // The handle hangs from the head now, and the head goes.
+    let (head, handle) = (part(&s, "Head"), part(&s, "Handle"));
+    s.parts[handle].drive = Drive::Rigid { parent: head, offset: Xf::new(Quat::IDENTITY, Vec3::new(0.0, 1.0, 0.0)) };
+    kaye::modifiers::delete_part(&mut s, head);
+    assert!(s.part_is_removed(handle), "Kaye hides it");
+    let dom = exported(&s);
+    assert!(!dom.descendants().any(|i| i.name == "Handle" || i.name == "Head"));
+    assert!(!dom.descendants().any(|i| matches!(i.properties.get(&ustr("Part1")), Some(Variant::Ref(r)) if r.is_some() && dom.get_by_ref(*r).is_none())), "no joint points at nothing");
+}
+
+#[test]
+fn deleting_one_of_several_loose_parts_leaves_the_rest() {
+    let mut s = at_rest(import_bytes(&loose_parts(), "figure.rbxm").unwrap().scene);
+    let (body, head, arm) = (part(&s, "Body"), part(&s, "Head"), part(&s, "Arm"));
+    kaye::modifiers::delete_part(&mut s, head);
+    assert!(!s.rigs[0].removed);
+    assert!(s.part_is_removed(head));
+    assert!(!s.part_is_removed(body) && !s.part_is_removed(arm));
+    kaye::modifiers::delete_part(&mut s, arm);
+    kaye::modifiers::delete_part(&mut s, body);
+    assert!(s.rigs[0].removed, "the last one takes its rig");
+}
+
+#[test]
+fn a_weld_let_go_in_the_rigging_tab_stays_let_go_when_the_project_opens() {
+    let mut s = at_rest(import_dom(&figure_with_weld(), "figure.rbxm").unwrap().scene);
+    let handle = part(&s, "Handle");
+    // What Delete Joint does to a welded part.
+    let world = s.parts[handle].world;
+    s.parts[handle].drive = Drive::Root;
+    s.parts[handle].file_cframe = s.rigs[0].placement.inverse() * world;
+    s.rigs[0].rigged = true;
+    s.evaluate();
+    let path = std::env::temp_dir().join(format!("kaye-rigging-{}-let-go.kaye", std::process::id()));
+    let view = kaye::project::View { frame: 0.0, target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, dist: 10.0, ortho: false, floor_y: 0.0, camera: None, preview: false, through: false, motion_paths: Vec::new(), references: Vec::new() };
+    kaye::project::save(&path, &s, &Animation::default(), &view).unwrap();
+    let opened = kaye::project::load(&path);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(opened.unwrap().scene.parts[handle].drive, Drive::Root);
 }
 
 /// Offsets that put each part where its CFrame says.

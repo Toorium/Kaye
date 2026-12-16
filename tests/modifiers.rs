@@ -8,6 +8,7 @@ use kaye::history::History;
 use kaye::import::{import_dom, import_file};
 use kaye::math::Xf;
 use kaye::modifiers::{self, IkEnd, ModifierKind};
+use kaye::posing;
 use kaye::scene::{BoneKind, BoneLink, Scene};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 use rbx_types::{CFrame, Matrix3, Ref, Variant, Vector3};
@@ -1007,4 +1008,22 @@ fn targets_stay_out_of_the_rigs_bounds_and_joint_counts() {
     assert_eq!(s.live_bones(0).len(), joints + 1);
     let now = s.bounds(None).unwrap();
     assert!(now.1.distance(bounds.1) < 10.0, "a far off target shouldn't stretch the view");
+}
+
+#[test]
+fn baking_everything_on_a_bone_held_in_the_world_leaves_it_there() {
+    let mut s = rig("R15Rig.rbxm");
+    let (waist, shoulder) = (bone(&s, "Waist"), bone(&s, "RightShoulder"));
+    // Whichever of them is baked first.
+    modifiers::add_limit(&mut s, shoulder);
+    modifiers::add_unparent(&mut s, shoulder);
+    let mut a = Animation { end: 20, ..Default::default() };
+    a.set_key(waist, 0, Xf::IDENTITY);
+    a.set_key(waist, 20, turned(0.9));
+    a.apply(&mut s, 20.0);
+    let before = s.bones[shoulder].frame;
+    posing::bake(&mut s, &mut a, &[0, 1]);
+    a.apply(&mut s, 20.0);
+    let after = s.bones[shoulder].frame;
+    assert!(after.pos.distance(before.pos) < 1e-2 && after.rot.angle_between(before.rot) < 1e-2, "{before:?} became {after:?}");
 }

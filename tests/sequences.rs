@@ -447,7 +447,7 @@ fn a_project_with_keys_keeps_its_frame_rate() {
 }
 
 #[test]
-fn a_curve_animation_says_why_it_was_left_out() {
+fn a_curve_animation_that_moves_nothing_is_skipped_with_a_warning() {
     let mut dom = sample_dom("R6Rig.rbxm");
     let saves = add_anim_saves(&mut dom);
     dom.insert(saves, InstanceBuilder::new("CurveAnimation").with_name("Smooth"));
@@ -460,4 +460,70 @@ fn a_curve_animation_says_why_it_was_left_out() {
 fn rigs_with_nothing_saved_import_as_they_always_did() {
     let imported = import_file(&sample_path("R15Rig.rbxm")).unwrap();
     assert!(imported.sequences.is_empty());
+}
+
+/// Only a damaged file has a keyframe at an endless or huge time, and it used to make the
+/// range end at the largest frame number, which overflowed on export.
+#[test]
+fn a_keyframe_at_an_endless_time_is_left_out() {
+    let mut dom = sample_dom("R15Rig.rbxm");
+    let saves = add_anim_saves(&mut dom);
+    let sequence = add_sequence(&mut dom, saves, "Broken", &R15_ARM, &[(0.0, 0.0), (0.5, 1.0)], (LINEAR, IN));
+    for time in [f32::INFINITY, 1e30, f32::NAN] {
+        let keyframe = dom.insert(sequence, InstanceBuilder::new("Keyframe").with_property("Time", Variant::Float32(time)));
+        add_pose(&mut dom, keyframe, "HumanoidRootPart", 0.0, 0.0, (LINEAR, IN));
+    }
+    let read = sequences::read(&dom, dom.get_by_ref(sequence).unwrap());
+    assert_eq!(read.keyframes.len(), 3, "the two good ones, and NaN read as 0");
+    assert!(read.keyframes.iter().all(|k| k.time <= sequences::LONGEST));
+    let (scene, animation, _) = load_dom(&dom);
+    let clip = animation.clips_of(0).into_iter().find(|c| animation.clips[*c].name == "Broken").unwrap();
+    let mut playing_scene = scene.clone();
+    let playing = animation.playing_clip(&mut playing_scene, clip);
+    assert!(playing.end <= 60, "ends where the good keys do: {}", playing.end);
+    export::keyframe_sequence(&playing_scene, &playing, 0).expect("exports");
+}
+
+#[test]
+fn priority_and_markers_come_back_from_kayes_own_export() {
+    use kaye::animation::{Marker, Priority};
+    let (scene, mut animation, _) = load_dom(&sample_dom("R15Rig.rbxm"));
+    let arm = moving(&scene, 0, "RightUpperArm");
+    animation.show_clip(animation.active_clip(0).unwrap());
+    animation.set_key(arm, 0, Xf::IDENTITY);
+    animation.set_key(arm, 10, Xf::new(Quat::from_rotation_x(1.0), Vec3::ZERO));
+    animation.end = 20;
+    animation.set_priority(Priority::Action3);
+    let markers = vec![
+        Marker { frame: 0, name: "Start".into(), value: String::new() },
+        Marker { frame: 10, name: "Hit".into(), value: "5".into() },
+        Marker { frame: 10, name: "Sound".into(), value: String::new() },
+    ];
+    *animation.markers_mut().unwrap() = markers.clone();
+    let name = animation.clips[animation.active_clip(0).unwrap()].name.clone();
+    let mut dom = export::keyframe_sequence(&scene, &animation, 0).unwrap();
+    let mut file = sample_dom("R15Rig.rbxm");
+    let saves = add_anim_saves(&mut file);
+    let exported = dom.root().children()[0];
+    dom.transfer(exported, &mut file, saves);
+    let (_, back, _) = load_dom(&file);
+    let clip = back.clips_of(0).into_iter().find(|c| back.clips[*c].name == name).unwrap();
+    assert_eq!(back.clips[clip].priority, Priority::Action3);
+    assert_eq!(back.clips[clip].markers, markers, "one marker each, though the keyframe is named too");
+}
+
+#[test]
+fn a_keyframe_named_in_studio_is_a_marker() {
+    use kaye::animation::{Marker, Priority};
+    let mut dom = sample_dom("R15Rig.rbxm");
+    let saves = add_anim_saves(&mut dom);
+    let sequence = add_sequence(&mut dom, saves, "Swing", &R15_ARM, &[(0.0, 0.0), (0.5, 1.0)], (LINEAR, IN));
+    let second = dom.get_by_ref(sequence).unwrap().children()[1];
+    dom.get_by_ref_mut(second).unwrap().name = "Hit".into();
+    dom.get_by_ref_mut(sequence).unwrap().properties.insert(ustr::ustr("Priority"), Variant::Enum(Enum::from_u32(1000)));
+    let (_, animation, _) = load_dom(&dom);
+    let clip = animation.clips_of(0).into_iter().find(|c| animation.clips[*c].name == "Swing").unwrap();
+    let frame = (0.5 * animation.fps).round() as i32;
+    assert_eq!(animation.clips[clip].markers, [Marker { frame, name: "Hit".into(), value: String::new() }]);
+    assert_eq!(animation.clips[clip].priority, Priority::Core);
 }

@@ -9,7 +9,7 @@ use kaye::import::import_file;
 use kaye::math::Xf;
 use kaye::modifiers::{self, ModifierKind};
 use kaye::posing;
-use kaye::scene::{BoneId, PartShape, Scene};
+use kaye::scene::{BoneId, Drive, PartShape, Scene};
 
 fn sample(name: &str) -> Scene {
     let mut scene = import_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(name)).unwrap().scene;
@@ -357,6 +357,20 @@ fn a_replay_only_runs_again_when_the_work_changes() {
     assert_ne!(with_gravity, signature, "a setting is");
     s.bones[idle].pose = turned_z(0.2);
     assert_ne!(dynamics::signature(&s, &a, &[]), with_gravity, "and so is posing a bone with no keys");
+
+    let mut round = a.clone();
+    round.smooth_loop = !round.smooth_loop;
+    assert_ne!(dynamics::signature(&s, &round, &[]), dynamics::signature(&s, &a, &[]), "Smooth Loop bends the curves by the ends");
+}
+
+#[test]
+fn moving_a_welded_part_works_the_replay_out_again() {
+    let s = sample("R6WithAccessories.rbxm");
+    let a = Animation::default();
+    let mut moved = s.clone();
+    let welded = moved.parts.iter_mut().find_map(|p| if let Drive::Rigid { offset, .. } = &mut p.drive { Some(offset) } else { None });
+    welded.expect("the accessories are welded on").pos.x += 1.0;
+    assert_ne!(dynamics::signature(&moved, &a, &[]), dynamics::signature(&s, &a, &[]));
 }
 
 #[test]

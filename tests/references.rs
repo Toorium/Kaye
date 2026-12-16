@@ -4,21 +4,22 @@
 use std::path::PathBuf;
 
 use kaye::media::{self, Loaded, MediaKind};
-use kaye::reference::{Edge, Reference};
+use kaye::reference::Reference;
+use kaye::strip::Edge;
 
 fn clip(duration: f64, fps: f32) -> Reference {
     let mut r = Reference::new(1, "clip.mp4".into(), "clip".into(), 0.0);
-    r.duration = duration;
+    r.strip.duration = duration;
     r.fps = fps;
-    r.fill_length(120.0, 30.0);
+    r.strip.fill_length(120.0, 30.0);
     r
 }
 
 #[test]
 fn a_new_clip_covers_its_whole_length() {
     let r = clip(4.0, 30.0);
-    assert_eq!((r.trim_in, r.trim_out), (0.0, 4.0));
-    assert_eq!(r.span(30.0), (0.0, 120.0));
+    assert_eq!((r.strip.trim_in, r.strip.trim_out), (0.0, 4.0));
+    assert_eq!(r.strip.span(30.0), (0.0, 120.0));
 }
 
 #[test]
@@ -27,56 +28,56 @@ fn matching_the_frame_rate_plays_at_real_speed() {
     let r = clip(2.0, 24.0);
     let real = r.rate(30.0, true);
     assert_eq!(real, 30.0);
-    assert_eq!(r.span(real).1, 60.0, "two seconds take two seconds of timeline");
-    assert!((r.time_at(15.0, real) - 0.5).abs() < 1e-9);
+    assert_eq!(r.strip.span(real).1, 60.0, "two seconds take two seconds of timeline");
+    assert!((r.strip.time_at(15.0, real) - 0.5).abs() < 1e-9);
     // Off, each of its frames takes one timeline frame, so it plays slower.
     let each = r.rate(30.0, false);
     assert_eq!(each, 24.0);
-    assert_eq!(r.span(each).1, 48.0);
-    assert!((r.time_at(12.0, each) - 0.5).abs() < 1e-9);
+    assert_eq!(r.strip.span(each).1, 48.0);
+    assert!((r.strip.time_at(12.0, each) - 0.5).abs() < 1e-9);
 }
 
 #[test]
 fn outside_its_strip_a_clip_holds_its_ends() {
     let mut r = clip(4.0, 30.0);
-    r.drag_edge(Edge::Start, 30.0, 30.0);
-    r.drag_edge(Edge::End, 90.0, 30.0);
-    assert!((r.time_at(0.0, 30.0) - 1.0).abs() < 1e-9);
-    assert!((r.time_at(200.0, 30.0) - 3.0).abs() < 1e-9);
+    r.strip.drag_edge(Edge::Start, 30.0, 30.0);
+    r.strip.drag_edge(Edge::End, 90.0, 30.0);
+    assert!((r.strip.time_at(0.0, 30.0) - 1.0).abs() < 1e-9);
+    assert!((r.strip.time_at(200.0, 30.0) - 3.0).abs() < 1e-9);
 }
 
 #[test]
 fn trimming_keeps_the_clip_still_under_the_strip() {
     let mut r = clip(4.0, 30.0);
-    r.move_by(10.0);
-    r.drag_edge(Edge::Start, 40.0, 30.0);
-    assert_eq!(r.offset, 10.0, "trimming doesn't slide the clip");
-    assert!((r.trim_in - 1.0).abs() < 1e-9);
-    assert!((r.time_at(40.0, 30.0) - 1.0).abs() < 1e-9, "the frame at the new start is the one that was there");
+    r.strip.move_by(10.0);
+    r.strip.drag_edge(Edge::Start, 40.0, 30.0);
+    assert_eq!(r.strip.offset, 10.0, "trimming doesn't slide the clip");
+    assert!((r.strip.trim_in - 1.0).abs() < 1e-9);
+    assert!((r.strip.time_at(40.0, 30.0) - 1.0).abs() < 1e-9, "the frame at the new start is the one that was there");
 }
 
 #[test]
 fn trimming_stops_at_the_clip_and_at_one_frame() {
     let mut r = clip(4.0, 30.0);
-    r.drag_edge(Edge::Start, -50.0, 30.0);
-    assert_eq!(r.trim_in, 0.0, "nothing before the clip's start");
-    r.drag_edge(Edge::End, 500.0, 30.0);
-    assert_eq!(r.trim_out, 4.0, "nothing past its end");
-    r.drag_edge(Edge::End, -10.0, 30.0);
-    let (start, end) = r.span(30.0);
+    r.strip.drag_edge(Edge::Start, -50.0, 30.0);
+    assert_eq!(r.strip.trim_in, 0.0, "nothing before the clip's start");
+    r.strip.drag_edge(Edge::End, 500.0, 30.0);
+    assert_eq!(r.strip.trim_out, 4.0, "nothing past its end");
+    r.strip.drag_edge(Edge::End, -10.0, 30.0);
+    let (start, end) = r.strip.span(30.0);
     assert!((end - start - 1.0).abs() < 1e-9, "a frame is the shortest");
 }
 
 #[test]
 fn a_picture_lasts_as_long_as_its_strip() {
     let mut r = Reference::new(1, "pose.png".into(), "pose".into(), 0.0);
-    r.fill_length(120.0, 30.0);
+    r.strip.fill_length(120.0, 30.0);
     assert!(r.is_picture());
-    assert_eq!(r.span(30.0), (0.0, 120.0));
-    r.drag_edge(Edge::End, 300.0, 30.0);
-    assert_eq!(r.span(30.0).1, 300.0, "a picture has no end of its own");
-    r.drag_edge(Edge::Start, 50.0, 30.0);
-    let (start, end) = r.span(30.0);
+    assert_eq!(r.strip.span(30.0), (0.0, 120.0));
+    r.strip.drag_edge(Edge::End, 300.0, 30.0);
+    assert_eq!(r.strip.span(30.0).1, 300.0, "a picture has no end of its own");
+    r.strip.drag_edge(Edge::Start, 50.0, 30.0);
+    let (start, end) = r.strip.span(30.0);
     assert!((start - 50.0).abs() < 1e-9 && (end - 300.0).abs() < 1e-9, "its start moves without moving its end: {start} {end}");
 }
 

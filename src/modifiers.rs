@@ -9,12 +9,12 @@
 //! - Unparent and Inherit Rotation run while the rig is placed, by swapping the base a
 //!   bone hangs from.
 //! - IK, Look At and Copy Bone run afterward and write `Bone::solved`, then the rig is
-//!   placed again. Ragdoll goes next, from what `dynamics.rs` worked out, and Limit
-//!   Rotation goes last, since it has the final word on a bone.
+//!   placed again. Ragdoll goes next, then Spring, from what `dynamics.rs` worked out, and
+//!   Limit Rotation goes last, since it has the final word on a bone.
 //!
 //! How strongly most of these act is `Bone::value`, on the target or on the bone itself.
 //! That makes it animated like anything else, which is how IK and FK get blended over
-//! time. Unparent, Inherit Rotation and Ragdoll on one bone share that one number.
+//! time. Unparent, Inherit Rotation, Ragdoll and Spring on one bone share that one number.
 //!
 //! The switches are the one exception to leaving keys alone. `switch_ik` and
 //! `switch_unparent` hand a limb from one way of being driven to the other with nothing
@@ -29,6 +29,7 @@ use crate::animation::angles_near;
 use crate::dynamics;
 use crate::math::Xf;
 use crate::scene::{BoneId, BoneKind, BoneLink, Drive, FolderId, PartId, Placement, RigId, Scene};
+use crate::spring::spring_bones;
 
 const FABRIK_PASSES: usize = 24;
 const FABRIK_TOLERANCE: f32 = 1e-3;
@@ -52,6 +53,7 @@ pub const MAX_OBJECTS: usize = 8;
 /// Roblox's default, in studs per second squared.
 pub const DEFAULT_GRAVITY: f32 = 196.2;
 pub const RAGDOLL_KIND: u8 = 6;
+pub const SPRING_KIND: u8 = 7;
 
 fn default_lean() -> f32 {
     DEFAULT_LEAN
@@ -165,6 +167,24 @@ pub struct Ragdoll {
     pub objects: [Option<RigId>; MAX_OBJECTS],
 }
 
+/// Has a bone and the chain below it swing behind whatever carries them, see `spring.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Spring {
+    /// How hard it's pulled back to its keys, from hanging loose at 0 to hardly moving at 1.
+    pub stiffness: f32,
+    /// How soon it settles, from swinging on and on at 0 to never going past its keys at 1.
+    pub damping: f32,
+    /// In studs per second squared, as Ragdoll's is. A new one has none, since the keys
+    /// already say how something hangs.
+    pub gravity: f32,
+}
+
+impl Default for Spring {
+    fn default() -> Self {
+        Self { stiffness: 0.5, damping: 0.3, gravity: 0.0 }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ModifierKind {
     Ik(Ik),
@@ -174,6 +194,7 @@ pub enum ModifierKind {
     Limit(Limit),
     Inherit(HeldRotation),
     Ragdoll(Ragdoll),
+    Spring(Spring),
 }
 
 impl ModifierKind {
@@ -187,6 +208,7 @@ impl ModifierKind {
             ModifierKind::Limit(_) => 4,
             ModifierKind::Inherit(_) => 5,
             ModifierKind::Ragdoll(_) => RAGDOLL_KIND,
+            ModifierKind::Spring(_) => SPRING_KIND,
         }
     }
 }
@@ -208,6 +230,7 @@ impl Modifier {
             ModifierKind::Limit(_) => "Limit Rotation",
             ModifierKind::Inherit(_) => "Inherit Rotation",
             ModifierKind::Ragdoll(_) => "Ragdoll",
+            ModifierKind::Spring(_) => "Spring",
         }
     }
 
@@ -221,6 +244,7 @@ impl Modifier {
             ModifierKind::Limit(_) => "Limit",
             ModifierKind::Inherit(_) => "Inherit",
             ModifierKind::Ragdoll(_) => "Ragdoll",
+            ModifierKind::Spring(_) => "Spring",
         }
     }
 
@@ -229,7 +253,7 @@ impl Modifier {
         match self.kind {
             ModifierKind::Ik(ik) => Some(ik.target),
             ModifierKind::LookAt(look) => Some(look.target),
-            ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) => Some(self.bone),
+            ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_) => Some(self.bone),
             ModifierKind::Copy(_) | ModifierKind::Limit(_) => None,
         }
     }
@@ -510,6 +534,13 @@ pub fn add_ragdoll(scene: &mut Scene, bone: BoneId) {
     scene.evaluate();
 }
 
+/// Adds a Spring to this bone and the chain below it. Nothing moves until something does.
+pub fn add_spring(scene: &mut Scene, bone: BoneId) {
+    start_influence(scene, bone);
+    scene.modifiers.push(Modifier { bone, enabled: true, kind: ModifierKind::Spring(Spring::default()) });
+    scene.evaluate();
+}
+
 /// What a Ragdoll lands on.
 fn objects_of(modifier: &mut Modifier) -> Option<&mut [Option<RigId>; MAX_OBJECTS]> {
     match &mut modifier.kind {
@@ -600,7 +631,7 @@ fn needed_controls(modifier: &Modifier) -> Vec<BoneId> {
 }
 
 /// Every control a modifier uses, its pole included.
-fn controls_of(modifier: &Modifier) -> Vec<BoneId> {
+pub(crate) fn controls_of(modifier: &Modifier) -> Vec<BoneId> {
     let mut controls = needed_controls(modifier);
     if let ModifierKind::Ik(Ik { pole: Some(pole), .. }) = modifier.kind {
         controls.push(pole);
@@ -771,8 +802,10 @@ pub fn delete_folder(scene: &mut Scene, folder: FolderId) -> Vec<BoneId> {
 }
 
 /// Deletes a part. One a joint moves goes with its joint, one welded on goes by itself,
-/// and with the part a rig stands on gone, there's no rig left.
+/// and with the part a rig stands on gone, there's no rig left. A rig of several loose
+/// parts, or with a limb taken off in the Rigging tab, only loses the one.
 pub fn delete_part(scene: &mut Scene, part: PartId) -> Vec<BoneId> {
+    let rig = scene.parts[part].rig;
     match scene.parts[part].drive {
         // The joint goes the usual way, which leaves the part standing alone, then the part.
         Drive::Bone(bone) => {
@@ -781,10 +814,17 @@ pub fn delete_part(scene: &mut Scene, part: PartId) -> Vec<BoneId> {
             gone
         }
         Drive::Rigid { .. } => {
+            // Noted as a change to the model, so the Rig export leaves the part out too.
+            crate::rigging::prepare(scene, rig);
             scene.parts[part].removed = true;
+            scene.rigs[rig].rigged = true;
+            scene.evaluate();
             Vec::new()
         }
-        Drive::Root => delete_rig(scene, scene.parts[part].rig),
+        Drive::Root => {
+            let others = scene.rigs[rig].parts.iter().any(|p| *p != part && matches!(scene.parts[*p].drive, Drive::Root) && !scene.part_is_removed(*p));
+            if others { crate::rigging::delete_part(scene, part) } else { delete_rig(scene, rig) }
+        }
     }
 }
 
@@ -828,6 +868,9 @@ pub fn driven_bones(scene: &Scene, index: usize) -> Vec<BoneId> {
     if let ModifierKind::Ragdoll(ragdoll) = modifier.kind {
         return dynamics::ragdoll_bones(scene, modifier.bone, ragdoll.affects_body);
     }
+    if let ModifierKind::Spring(_) = modifier.kind {
+        return spring_bones(scene, modifier.bone);
+    }
     let ModifierKind::Ik(ik) = modifier.kind else {
         return vec![modifier.bone];
     };
@@ -842,7 +885,8 @@ pub fn driven_bones(scene: &Scene, index: usize) -> Vec<BoneId> {
 fn freeze(scene: &mut Scene, bones: &[BoneId]) {
     for bone in bones {
         let bone = &mut scene.bones[*bone];
-        bone.pose = bone.solved;
+        // A Spring goes on swinging it, so its turn stays out of the pose.
+        bone.pose = Xf::new((bone.solved.rot * bone.swing.inverse()).normalize(), bone.solved.pos);
     }
 }
 
@@ -937,7 +981,7 @@ pub fn switch_unparent(scene: &mut Scene, index: usize, on: bool) -> Xf {
     scene.bones[bone].value = if on { 1.0 } else { 0.0 };
     scene.evaluate();
     let new_base = scene.bones[bone].base;
-    scene.bones[bone].pose = new_base.inverse() * frame;
+    scene.bones[bone].pose = scene.pose_at(bone, frame);
     scene.evaluate();
     new_base.inverse() * old_base
 }
@@ -1031,7 +1075,7 @@ pub(crate) fn solve(scene: &mut Scene) {
         }
         count
     };
-    let handled_elsewhere = |kind: ModifierKind| matches!(kind, ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_));
+    let handled_elsewhere = |kind: ModifierKind| matches!(kind, ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_));
     let mut order: Vec<usize> = (0..scene.modifiers.len()).filter(|i| !handled_elsewhere(scene.modifiers[*i].kind)).collect();
     order.sort_by_key(|i| (matches!(scene.modifiers[*i].kind, ModifierKind::Limit(_)), depth(scene, scene.modifiers[*i].bone)));
     if order.is_empty() {
@@ -1057,7 +1101,7 @@ pub(crate) fn solve(scene: &mut Scene) {
             ModifierKind::LookAt(look) => solve_look_at(scene, modifier.bone, &look, amount, placement),
             ModifierKind::Copy(copy) => solve_copy(scene, modifier.bone, &copy, amount, placement),
             ModifierKind::Limit(limit) => solve_limit(scene, modifier.bone, &limit, placement),
-            ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) => {}
+            ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_) => {}
         }
     }
     if !physics_done {
@@ -1115,7 +1159,7 @@ fn crosses_rigs(scene: &Scene) -> bool {
             ModifierKind::Unparent(u) => u.anchor.is_some_and(|a| rig(a) != rig(m.bone)),
             ModifierKind::LookAt(look) => rig(look.target) != rig(m.bone),
             ModifierKind::Copy(copy) => copy.source.is_some_and(|s| rig(s) != rig(m.bone)),
-            ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) => false,
+            ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_) => false,
         })
 }
 

@@ -1,7 +1,8 @@
 //! Pictures, GIFs and videos for reference windows. Each is read into frames on another
 //! thread, shrunk and kept compressed, so a whole clip fits in memory and scrubbing is
 //! instant. Videos go through Windows' own Media Foundation, so MP4, MOV, WMV, AVI and MKV
-//! work with nothing extra installed. No interface code.
+//! work with nothing extra installed. It also reads the sound in them, for `sound.rs`. No
+//! interface code.
 
 use std::path::Path;
 
@@ -187,11 +188,23 @@ fn read_video(_path: &Path, _out: &mut dyn FnMut(Loaded) -> bool) -> Result<(), 
 
 #[cfg(windows)]
 fn read_video(path: &Path, out: &mut dyn FnMut(Loaded) -> bool) -> Result<(), String> {
-    windows_video::read(path, out)
+    windows_media::read(path, out)
+}
+
+#[cfg(not(windows))]
+pub fn read_sound(_path: &Path, _out: &mut dyn FnMut(u32, usize, &[i16]) -> bool) -> Result<(), String> {
+    Err("Kaye can't read this sound.".to_string())
+}
+
+/// Reads the sound in a video, or any sound file Windows plays. `out` is given the samples a
+/// second, how many channels take turns, and the samples, and returns false to stop.
+#[cfg(windows)]
+pub fn read_sound(path: &Path, out: &mut dyn FnMut(u32, usize, &[i16]) -> bool) -> Result<(), String> {
+    windows_media::read_sound(path, out)
 }
 
 #[cfg(windows)]
-mod windows_video {
+mod windows_media {
     use std::path::Path;
 
     use std::collections::BTreeMap;
@@ -274,12 +287,20 @@ mod windows_video {
     }
 
     pub fn read(path: &Path, out: &mut dyn FnMut(Loaded) -> bool) -> Result<(), String> {
+        with_media_foundation(|| unsafe { read_frames(path, out) })
+    }
+
+    pub fn read_sound(path: &Path, out: &mut dyn FnMut(u32, usize, &[i16]) -> bool) -> Result<(), String> {
+        with_media_foundation(|| unsafe { read_samples(path, out) })
+    }
+
+    fn with_media_foundation(work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         unsafe {
             // Already set up on this thread is fine too.
             let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
             let result = match MFStartup(MF_VERSION, MFSTARTUP_FULL) {
                 Ok(()) => {
-                    let result = read_frames(path, out);
+                    let result = work();
                     let _ = MFShutdown();
                     result
                 }
@@ -289,6 +310,47 @@ mod windows_video {
                 CoUninitialize();
             }
             result
+        }
+    }
+
+    unsafe fn read_samples(path: &Path, out: &mut dyn FnMut(u32, usize, &[i16]) -> bool) -> Result<(), String> {
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(|_| "Windows can't play this sound.".to_string())?;
+            let sound = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).map_err(|e| e.message())?;
+            reader.SetStreamSelection(sound, true).map_err(|_| "There's no sound in this file.".to_string())?;
+            let wanted = MFCreateMediaType().map_err(|e| e.message())?;
+            wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).map_err(|e| e.message())?;
+            wanted.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM).map_err(|e| e.message())?;
+            wanted.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).map_err(|e| e.message())?;
+            reader.SetCurrentMediaType(sound, None, &wanted).map_err(|_| "Windows can't play this sound.".to_string())?;
+            let layout = || -> windows::core::Result<(u32, usize)> {
+                let kind = reader.GetCurrentMediaType(sound)?;
+                Ok((kind.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?, kind.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)? as usize))
+            };
+            let (mut rate, mut channels) = layout().map_err(|e| e.message())?;
+            let mut samples: Vec<i16> = Vec::new();
+            loop {
+                let (mut flags, mut sample) = (0u32, None);
+                reader.ReadSample(sound, 0, None, Some(&mut flags), None, Some(&mut sample)).map_err(|e| e.message())?;
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                    (rate, channels) = layout().map_err(|e| e.message())?;
+                }
+                if let Some(sample) = sample {
+                    let buffer = sample.ConvertToContiguousBuffer().map_err(|e| e.message())?;
+                    let (mut data, mut length) = (std::ptr::null_mut(), 0u32);
+                    buffer.Lock(&mut data, None, Some(&mut length)).map_err(|e| e.message())?;
+                    samples.clear();
+                    samples.extend(std::slice::from_raw_parts(data, length as usize).chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+                    let _ = buffer.Unlock();
+                    if !out(rate, channels, &samples) {
+                        return Ok(());
+                    }
+                }
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    return Ok(());
+                }
+            }
         }
     }
 

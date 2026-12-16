@@ -349,16 +349,16 @@ pub fn update(app: &mut KayeApp, ctx: &egui::Context) {
         }
         // Only write what really changed, since anything written counts as unsaved work.
         let reference = &mut app.scene.references[index];
-        if started && ((reference.duration - duration).abs() > 1e-4 || (reference.fps - fps).abs() > 1e-3) {
-            reference.duration = duration;
+        if started && ((reference.strip.duration - duration).abs() > 1e-4 || (reference.fps - fps).abs() > 1e-3) {
+            reference.strip.duration = duration;
             reference.fps = fps;
             if !reference.is_picture() {
-                reference.trim_out = reference.trim_out.min(duration);
+                reference.strip.trim_out = reference.strip.trim_out.min(duration);
             }
         }
-        if started && reference.trim_out <= reference.trim_in && (reference.is_picture() || duration > 0.0) {
+        if started && reference.strip.trim_out <= reference.strip.trim_in && (reference.is_picture() || duration > 0.0) {
             let rate = reference.rate(app.animation.fps, app.settings.animation.match_reference_fps);
-            reference.fill_length(length, rate);
+            reference.strip.fill_length(length, rate);
         }
         // A new window takes the picture's shape once its first frame is in.
         if let (Some(place), Some(aspect)) = (app.references.places.get_mut(&id), aspect) {
@@ -369,7 +369,7 @@ pub fn update(app: &mut KayeApp, ctx: &egui::Context) {
         }
         let reference = &app.scene.references[index];
         let rate = rate(app, reference);
-        let time = reference.time_at(frame, rate);
+        let time = reference.strip.time_at(frame, rate);
         let open = app.references.is_open(id);
         let player = app.references.players.get_mut(&id).expect("made above");
         if open || player.texture.is_none() {

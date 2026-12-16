@@ -6,14 +6,19 @@ use egui::{Align, Align2, Button, Color32, DragValue, FontId, Frame, Layout, Pan
 
 use super::chrome::{self, colored_icon_button, icon_button};
 use super::graph;
-use super::references;
 use super::icons::{self, Icon};
 use super::kept::{Kept, Signature};
 use super::{BottomTab, HandleKind, KayeApp, Selection, theme};
-use crate::animation::{Animation, EaseDirection, EaseStyle, FrameNumber, HandleType, Key, KeyId};
-use crate::reference::{Edge, Reference};
+use crate::animation::{Animation, EaseDirection, EaseStyle, FrameNumber, HandleType, Key, KeyId, KeyKind, LAST_FRAME};
 use crate::scene::BoneId;
 use crate::settings::Action;
+use crate::strip::{Edge, Strip};
+
+mod markers;
+mod strips;
+mod timing;
+
+pub use timing::{scaling_keys, type_number};
 
 const TRACK_LIST_WIDTH: f32 = 170.0;
 const ANIMATION_POPUP_WIDTH: f32 = 240.0;
@@ -26,11 +31,6 @@ pub(super) const ROW_HEIGHT: f32 = 20.0;
 pub(super) const KEY_PICK: f32 = 7.0;
 /// The strip at the left of a bone's row that opens its channels.
 const EXPANDER_WIDTH: f32 = 15.0;
-/// The eye at the right of a reference's row.
-const EYE_WIDTH: f32 = 22.0;
-/// How close to a strip's end a drag trims it instead of moving it.
-const STRIP_EDGE: f32 = 6.0;
-
 pub struct TimelineState {
     view_start: f32,
     view_end: f32,
@@ -52,6 +52,47 @@ pub struct TimelineState {
     menu_channel: Option<usize>,
     /// The keys as last drawn, see `kept.rs`.
     kept: Kept,
+    kept_waveforms: Kept,
+    /// The selected marker, by its animation and place in that animation's list.
+    marker: Option<(usize, usize)>,
+    marker_edit: Option<markers::Edit>,
+    scaling: Option<timing::Scaling>,
+    frames: Option<timing::Frames>,
+    /// How many frames Insert Frames last put in, to start from next time.
+    frame_count: FrameNumber,
+    /// The next drag marks the preview range.
+    marking_preview: bool,
+    /// Where R opened the menu of key types.
+    key_types_at: Pos2,
+}
+
+impl TimelineState {
+    /// A box for how many frames to put in, or for a marker's name, is open and has the keyboard.
+    pub fn is_typing(&self) -> bool {
+        self.frames.is_some() || self.marker_edit.is_some()
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Opens the menu of what the picked keys are for, where the mouse is.
+    pub fn pick_key_type(&mut self, ctx: &egui::Context) {
+        if let Some(mouse) = ctx.input(|i| i.pointer.latest_pos()) {
+            self.key_types_at = mouse;
+            egui::Popup::open_id(ctx, key_types_menu());
+        }
+    }
+}
+
+fn key_types_menu() -> egui::Id {
+    egui::Id::unique("kaye key types")
+}
+
+/// Something is following the mouse until a click. The click is for ending that, and not for
+/// whatever it lands on.
+fn follows_mouse(app: &KayeApp) -> bool {
+    app.timeline.scaling.is_some() || app.breakdown.is_some() || app.session.as_ref().is_some_and(|s| s.modal)
 }
 
 impl Default for TimelineState {
@@ -71,6 +112,14 @@ impl Default for TimelineState {
             open_channels: HashSet::new(),
             menu_channel: None,
             kept: Kept::default(),
+            kept_waveforms: Kept::default(),
+            marker: None,
+            marker_edit: None,
+            scaling: None,
+            frames: None,
+            frame_count: timing::FRAME_COUNT,
+            marking_preview: false,
+            key_types_at: Pos2::ZERO,
         }
     }
 }
@@ -87,18 +136,31 @@ enum Drag {
         anchor: Pos2,
         base: HashSet<KeyId>,
     },
-    /// A reference strip, moved whole or by one end. `grab` is the frame the mouse took it at.
+    /// A marker, moved by `delta` frames from where it was in `before`.
+    Marker {
+        index: usize,
+        grab: FrameNumber,
+        before: Animation,
+        delta: FrameNumber,
+    },
+    /// The preview range, marked from `anchor` to the mouse.
+    Preview {
+        anchor: FrameNumber,
+        before: Animation,
+    },
+    /// A reference's or sound's strip, moved whole or by one end. `grab` is the frame the
+    /// mouse took it at.
     Strip {
-        id: u64,
+        owner: strips::Owner,
         edge: Option<Edge>,
         grab: f64,
-        before: Reference,
+        before: Strip,
     },
 }
 
 /// Puts a key drag back as it was. Returns true when there was one to cancel.
 pub fn cancel_drag(app: &mut KayeApp) -> bool {
-    if graph::cancel_drag(app) {
+    if graph::cancel_drag(app) || timing::cancel_scaling(app) || std::mem::take(&mut app.timeline.marking_preview) {
         return true;
     }
     let drag = app.timeline.drag.take();
@@ -106,17 +168,19 @@ pub fn cancel_drag(app: &mut KayeApp) -> bool {
         Some(Drag::MoveKeys { before, keys, .. }) => {
             app.animation = before;
             app.timeline.selected = keys;
-            app.animation.apply(&mut app.scene, app.frame);
+            app.show_frame();
             true
         }
         Some(Drag::BoxSelect { base, .. }) => {
             app.timeline.selected = base;
             true
         }
-        Some(Drag::Strip { before, .. }) => {
-            if let Some(reference) = app.scene.references.iter_mut().find(|r| r.id == before.id) {
-                *reference = before;
-            }
+        Some(Drag::Marker { before, .. } | Drag::Preview { before, .. }) => {
+            app.animation = before;
+            true
+        }
+        Some(Drag::Strip { owner, before, .. }) => {
+            strips::put(app, owner, before);
             true
         }
         Some(Drag::Scrub) => true,
@@ -210,13 +274,15 @@ fn key_controls(app: &mut KayeApp, ui: &mut Ui) {
         app.insert_key();
     }
     if icon_button(ui, Icon::Loop, true, app.animation.looping, "Loop").clicked() {
-        app.animation.looping = !app.animation.looping;
-        app.animation.apply(&mut app.scene, app.frame);
+        app.edit_animation("Loop", |a| a.looping = !a.looping);
     }
     // Only means anything while it loops.
     let looping = app.animation.looping;
     if icon_button(ui, Icon::SmoothLoop, looping, looping && app.animation.smooth_loop, "Smooth Loop").clicked() {
         app.edit_animation("Smooth Loop", |a| a.smooth_loop = !a.smooth_loop);
+    }
+    if icon_button(ui, Icon::Stepped, true, app.view.stepped, "Stepped Preview").clicked() {
+        app.toggle_stepped();
     }
 }
 
@@ -304,8 +370,7 @@ const RANGE_FIELDS_WIDTH: f32 = 300.0;
 fn transport(app: &mut KayeApp, ui: &mut Ui) {
     let has_keys = !app.animation.tracks.is_empty();
     if icon_button(ui, Icon::SkipStart, true, false, &app.tip(Action::JumpStart)).clicked() {
-        app.pause();
-        app.set_frame(app.animation.start as f32);
+        app.jump_to_end(false);
     }
     if icon_button(ui, Icon::PrevKey, has_keys, false, &app.tip(Action::PrevKey)).clicked() {
         app.jump_key(false);
@@ -324,8 +389,7 @@ fn transport(app: &mut KayeApp, ui: &mut Ui) {
         app.jump_key(true);
     }
     if icon_button(ui, Icon::SkipEnd, true, false, &app.tip(Action::JumpEnd)).clicked() {
-        app.pause();
-        app.set_frame(app.animation.end as f32);
+        app.jump_to_end(true);
     }
 }
 
@@ -333,16 +397,16 @@ fn transport(app: &mut KayeApp, ui: &mut Ui) {
 fn range_fields(app: &mut KayeApp, ui: &mut Ui) {
     let mut fps = app.animation.fps as i32;
     if number_field(ui, &mut fps, 62.0, "FPS ") {
-        app.animation.fps = fps.clamp(1, 240) as f32;
+        app.touch_range("Frame rate", |a| a.fps = fps.clamp(1, 240) as f32);
     }
     ui.add_space(10.0);
     let mut end = app.animation.end;
     if number_field(ui, &mut end, 76.0, "End ") {
-        app.animation.end = end.max(app.animation.start + 1);
+        app.touch_range("Set end", |a| a.end = end.min(LAST_FRAME).max(a.start + 1));
     }
     let mut start = app.animation.start;
     if number_field(ui, &mut start, 76.0, "Start ") {
-        app.animation.start = start.min(app.animation.end - 1);
+        app.touch_range("Set start", |a| a.start = start.max(-LAST_FRAME).min(a.end - 1));
     }
     ui.add_space(10.0);
     let mut frame = app.whole_frame();
@@ -385,13 +449,22 @@ enum TrackRow {
     Channel(BoneId, usize),
     /// A reference's strip, by its place in `Scene::references`.
     Reference(usize),
+    /// A sound's strips, by its place in `Scene::sounds`. Each has two of these, one over
+    /// the other, so its waveform has room.
+    Sound { index: usize, lower: bool },
+    /// The animation's markers, under the summary once it has any.
+    Markers,
 }
 
 /// The rows the track list shows, top to bottom: the summary, then each bone with any
 /// channels open under it.
 fn track_rows(app: &KayeApp, bones: &[BoneId]) -> Vec<TrackRow> {
     let mut rows = vec![TrackRow::Summary];
+    if !app.animation.markers().is_empty() {
+        rows.push(TrackRow::Markers);
+    }
     rows.extend((0..app.scene.references.len()).map(TrackRow::Reference));
+    rows.extend((0..app.scene.sounds.len()).flat_map(|index| [false, true].map(|lower| TrackRow::Sound { index, lower })));
     for &bone in bones {
         rows.push(TrackRow::Bone(bone));
         if app.timeline.open_channels.contains(&bone) && app.animation.tracks.contains_key(&bone) {
@@ -440,6 +513,7 @@ fn body(app: &mut KayeApp, ui: &mut Ui, rect: Rect) {
         seconds_at: app.settings.animation.show_seconds.then_some(app.animation.fps),
     };
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
+    let busy = follows_mouse(app);
     navigate(app, ui, &layout, &response);
     if app.bottom_tab == BottomTab::Graph {
         graph::navigate(app, ui, &layout, &response);
@@ -455,26 +529,41 @@ fn body(app: &mut KayeApp, ui: &mut Ui, rect: Rect) {
     paint_range_shade(app, &painter, &layout);
     paint_grid(&painter, &layout);
 
+    // A press outside these closes them, which has to happen before it acts on the keys.
+    markers::editor(app, ui, &layout);
+    timing::frames_editor(app, ui, &layout);
+    timing::scale(app, ui, &layout);
     match app.bottom_tab {
         BottomTab::Timeline => {
             let bones = focused_bones(app);
             reveal_selected_track(app, &layout, &bones);
-            key_input(app, ui, &layout, &response, &bones);
+            if !busy {
+                key_input(app, ui, &layout, &response, &bones);
+            }
             paint_tracks(app, ui, &layout, &bones);
         }
         BottomTab::Graph => {
-            graph::input(app, ui, &layout, &response);
+            if !busy {
+                graph::input(app, ui, &layout, &response);
+            }
             graph::paint(app, ui, &layout);
         }
     }
     paint_ruler(&painter, &layout);
+    timing::paint_preview(app, &painter, &layout);
     paint_playhead(app, &painter, &layout);
+    timing::paint_amount(app, &painter, &layout);
     if app.bottom_tab == BottomTab::Graph {
         graph::side_panels(app, ui, rect, &layout);
     }
     // The corner above the track list, so nothing scrolls under it.
     ui.painter().rect_filled(Rect::from_min_size(layout.side.min, vec2(layout.side.width(), RULER_HEIGHT)), 0.0, theme::panel());
     context_menus(app, &layout, &response);
+    let menu = egui::Popup::new(key_types_menu(), ui.ctx().clone(), app.timeline.key_types_at, ui.layer_id()).kind(egui::PopupKind::Menu);
+    menu.layout(Layout::top_down_justified(Align::Min)).style(egui::containers::menu::menu_style).open_memory(None).show(|ui| {
+        chrome::menu_rows(ui);
+        key_types(app, ui);
+    });
     if let Some(Drag::BoxSelect { anchor, .. }) = &app.timeline.drag {
         if let Some(mouse) = ui.input(|i| i.pointer.latest_pos()) {
             let area = Rect::from_two_pos(*anchor, mouse).intersect(layout.area);
@@ -510,10 +599,19 @@ fn navigate(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: &egui::R
                 }
             }
         }
-        if pressed && layout.ruler.contains(pos) {
+        if app.timeline.marking_preview && (layout.ruler.contains(pos) || layout.area.contains(pos)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            if pressed {
+                app.commit_open_edits();
+                app.timeline.drag = Some(Drag::Preview { anchor: layout.frame_at(pos.x).round() as FrameNumber, before: app.animation.clone() });
+            }
+        } else if pressed && layout.ruler.contains(pos) && !follows_mouse(app) {
             app.pause();
             app.timeline.drag = Some(Drag::Scrub);
         }
+    }
+    if pressed {
+        app.timeline.marking_preview = false;
     }
     if response.dragged_by(PointerButton::Middle) {
         let shift = -delta.x * span / layout.area.width().max(1.0);
@@ -530,6 +628,9 @@ fn navigate(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: &egui::R
         if released {
             app.timeline.drag = None;
         }
+    }
+    if let Some(mouse) = mouse {
+        timing::drag_preview(app, layout, mouse, released);
     }
 }
 
@@ -648,7 +749,7 @@ fn keys_at(app: &KayeApp, layout: &Layout2, bones: &[BoneId], pos: Pos2) -> Vec<
         TrackRow::Summary => (None, None),
         TrackRow::Bone(bone) => (Some(bone), None),
         TrackRow::Channel(bone, channel) => (Some(bone), Some(channel)),
-        TrackRow::Reference(_) => return Vec::new(),
+        TrackRow::Reference(_) | TrackRow::Sound { .. } | TrackRow::Markers => return Vec::new(),
     };
     let Some(bone) = bone else {
         let frames = app.animation.key_frames(bones);
@@ -670,32 +771,33 @@ fn keys_at(app: &KayeApp, layout: &Layout2, bones: &[BoneId], pos: Pos2) -> Vec<
 }
 
 fn key_input(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: &egui::Response, bones: &[BoneId]) {
-    let (pressed, released, mouse, shift) = ui.input(|i| {
+    let (pressed, released, mouse, shift, double) = ui.input(|i| {
         (
             i.pointer.primary_pressed(),
             i.pointer.primary_released(),
             i.pointer.latest_pos(),
             // Ctrl adds to a selection everywhere else in Kaye, so it does here too.
             i.modifiers.shift || i.modifiers.ctrl,
+            i.pointer.button_double_clicked(PointerButton::Primary),
         )
     });
+    let on_markers = |app: &KayeApp, pos: Pos2| {
+        let rows = track_rows(app, bones);
+        hit_row(app, layout, pos.y, rows.len()).map(|r| rows[r]) == Some(TrackRow::Markers)
+    };
 
-    // A strip's ends can be dragged, so the mouse says so over them.
-    if app.timeline.drag.is_none() {
-        if let Some(pos) = response.hover_pos() {
-            if let Some((_, edge)) = strip_at(app, layout, bones, pos) {
-                ui.ctx().set_cursor_icon(if edge.is_some() { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab });
-            }
-        }
+    if let Some(pos) = response.hover_pos().filter(|_| app.timeline.drag.is_none()) {
+        strips::hover(app, ui, layout, bones, pos);
     }
 
     if pressed && app.timeline.drag.is_none() {
         if let Some(pos) = response.hover_pos() {
-            if let Some((index, edge)) = strip_at(app, layout, bones, pos) {
-                app.pause();
-                let before = app.scene.references[index].clone();
-                app.timeline.drag = Some(Drag::Strip { id: before.id, edge, grab: layout.frame_at(pos.x) as f64, before });
+            if strips::press(app, layout, bones, pos) {
+                // A strip has it, or the switch beside one.
+            } else if layout.area.contains(pos) && on_markers(app, pos) {
+                markers::press(app, ui.ctx(), layout, pos);
             } else if layout.area.contains(pos) {
+                app.timeline.marker = None;
                 let hit = keys_at(app, layout, bones, pos);
                 if hit.is_empty() {
                     let base = if shift { app.timeline.selected.clone() } else { HashSet::new() };
@@ -713,8 +815,11 @@ fn key_input(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: &egui::
                         }
                         app.timeline.selected.extend(hit.iter().copied());
                         app.pause();
+                        app.commit_open_edits();
+                        // Measured from where the mouse went down, not from the key, which
+                        // can be most of a frame away, so a click alone moves nothing.
                         app.timeline.drag = Some(Drag::MoveKeys {
-                            grab: hit[0].1,
+                            grab: layout.frame_at(pos.x).round() as FrameNumber,
                             before: app.animation.clone(),
                             keys: app.timeline.selected.clone(),
                             delta: 0,
@@ -738,17 +843,8 @@ fn key_input(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: &egui::
                         app.select(Selection::Bone(bone));
                         app.scroll_to_selection = true;
                     }
-                    // The eye at the right shows and hides the window, and the rest of the
-                    // row brings it up.
-                    Some(TrackRow::Reference(index)) => {
-                        let id = app.scene.references[index].id;
-                        if pos.x > layout.side.right() - EYE_WIDTH && app.references.is_open(id) {
-                            app.references.hide(id);
-                        } else {
-                            app.references.show(id);
-                        }
-                    }
-                    None => {}
+                    Some(row @ (TrackRow::Reference(_) | TrackRow::Sound { .. })) => strips::click_name(app, layout, row, pos),
+                    Some(TrackRow::Markers) | None => {}
                 }
             }
         }
@@ -760,8 +856,9 @@ fn key_input(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: &egui::
     match &mut app.timeline.drag {
         Some(Drag::MoveKeys { grab, before, keys, delta }) => {
             let earliest = keys.iter().map(|k| k.1).min().unwrap_or(0);
-            // Keys stop at frame zero instead of running into negative time.
-            let lowest = if app.settings.animation.allow_negative_frames { FrameNumber::MIN } else { -earliest };
+            // Keys stop at frame zero instead of running into negative time. Keys already
+            // before zero can still move, as long as they don't go further back.
+            let lowest = if app.settings.animation.allow_negative_frames { FrameNumber::MIN } else { (-earliest).min(0) };
             let wanted = (layout.frame_at(mouse.x).round() as FrameNumber - *grab).max(lowest);
             if wanted != *delta {
                 *delta = wanted;
@@ -769,12 +866,13 @@ fn key_input(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: &egui::
                 let selected = keys.iter().map(|(b, f)| (*b, f + wanted)).collect();
                 app.animation = moved;
                 app.timeline.selected = selected;
-                app.animation.apply(&mut app.scene, app.frame);
+                app.show_frame();
             }
             if released {
-                if let Some(Drag::MoveKeys { before, delta, .. }) = app.timeline.drag.take() {
+                if let Some(Drag::MoveKeys { before, delta, keys, .. }) = app.timeline.drag.take() {
                     if delta != 0 {
                         app.history.push_edit("Move keys", Vec::new(), before, app.animation.clone());
+                        app.history.tag_keys(&keys, &app.timeline.selected);
                     }
                 }
             }
@@ -808,49 +906,9 @@ fn key_input(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: &egui::
                 app.timeline.drag = None;
             }
         }
-        Some(Drag::Strip { id, edge, grab, before }) => {
-            let (id, edge, grab) = (*id, *edge, *grab);
-            let mut moved = before.clone();
-            let rate = references::rate(app, &moved);
-            // Whole frames, so a strip lines up with keys.
-            let at = layout.frame_at(mouse.x) as f64;
-            match edge {
-                None => moved.move_by((at - grab).round()),
-                Some(edge) => moved.drag_edge(edge, at.round(), rate),
-            }
-            if let Some(reference) = app.scene.references.iter_mut().find(|r| r.id == id) {
-                *reference = moved;
-            }
-            if released {
-                app.timeline.drag = None;
-            }
-        }
+        Some(Drag::Marker { .. }) => markers::drag(app, layout, mouse, released, double),
+        Some(Drag::Strip { .. }) => strips::drag(app, layout, mouse, released),
         _ => {}
-    }
-}
-
-/// The reference strip under the mouse, and which end of it if it's near one.
-fn strip_at(app: &KayeApp, layout: &Layout2, bones: &[BoneId], pos: Pos2) -> Option<(usize, Option<Edge>)> {
-    if !layout.area.contains(pos) {
-        return None;
-    }
-    let rows = track_rows(app, bones);
-    let Some(TrackRow::Reference(index)) = hit_row(app, layout, pos.y, rows.len()).map(|r| rows[r]) else {
-        return None;
-    };
-    let reference = &app.scene.references[index];
-    let (start, end) = reference.span(references::rate(app, reference));
-    let (left, right) = (layout.x(start as f32), layout.x(end as f32));
-    // A short strip still keeps some middle to grab.
-    let reach = STRIP_EDGE.min((right - left) * 0.3);
-    if (pos.x - left).abs() <= reach {
-        Some((index, Some(Edge::Start)))
-    } else if (pos.x - right).abs() <= reach {
-        Some((index, Some(Edge::End)))
-    } else if pos.x > left && pos.x < right {
-        Some((index, None))
-    } else {
-        None
     }
 }
 
@@ -905,7 +963,24 @@ fn paint_tracks(app: &mut KayeApp, ui: &Ui, layout: &Layout2, bones: &[BoneId]) 
             TrackRow::Reference(index) => {
                 if on_screen {
                     row_painter.rect_filled(row_rect(y), 0.0, Color32::from_black_alpha(28));
-                    paint_reference_row(app, &list_painter, &key_painter, layout, list, y, index);
+                    strips::paint_reference(app, &list_painter, &key_painter, layout, list, y, index);
+                }
+                continue;
+            }
+            TrackRow::Sound { index, lower: false } => {
+                // Both rows at once, from the one on top.
+                let middle = y + ROW_HEIGHT * 0.5;
+                if middle + ROW_HEIGHT >= full.top() && middle - ROW_HEIGHT <= full.bottom() {
+                    row_painter.rect_filled(row_rect(middle).expand2(vec2(0.0, ROW_HEIGHT * 0.5)), 0.0, Color32::from_black_alpha(28));
+                    strips::paint_sound(app, &list_painter, &key_painter, layout, list, middle, index);
+                }
+                continue;
+            }
+            TrackRow::Sound { lower: true, .. } => continue,
+            TrackRow::Markers => {
+                if on_screen {
+                    row_painter.rect_filled(row_rect(y), 0.0, Color32::from_black_alpha(28));
+                    markers::paint_row(app, &list_painter, &key_painter, layout, list, y);
                 }
                 continue;
             }
@@ -935,6 +1010,10 @@ fn paint_tracks(app: &mut KayeApp, ui: &Ui, layout: &Layout2, bones: &[BoneId]) 
         );
     }
 
+    let mut kept = std::mem::take(&mut app.timeline.kept_waveforms);
+    key_painter.add(strips::waveforms(app, ui.ctx(), &mut kept, layout, &rows));
+    app.timeline.kept_waveforms = kept;
+
     // Keys and the bars between them only change when keys, the selection or the view do,
     // so playing back reuses them.
     let signature = keys_signature(app, layout, bones, &rows);
@@ -952,7 +1031,7 @@ fn keys_signature(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[Tra
     s.add_f32(layout.end);
     s.add_f32(app.timeline.scroll);
     s.add_f32(app.settings.animation.key_size);
-    for color in [theme::accent(), theme::ink(), theme::text(), theme::text_dim(), theme::window()] {
+    for color in [theme::accent(), theme::ink(), theme::text(), theme::text_dim(), theme::window(), theme::extreme_key(), theme::breakdown_key()] {
         s.add_color(color);
     }
     for row in rows {
@@ -961,6 +1040,8 @@ fn keys_signature(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[Tra
             TrackRow::Bone(bone) => s.add((1u8, bone)),
             TrackRow::Channel(bone, channel) => s.add((2u8, bone, channel)),
             TrackRow::Reference(index) => s.add((3u8, index)),
+            TrackRow::Markers => s.add(4u8),
+            TrackRow::Sound { index, lower } => s.add((5u8, index, lower)),
         }
     }
     for bone in bones {
@@ -1018,25 +1099,42 @@ fn add_bars(shapes: &mut Vec<Shape>, bars: impl Iterator<Item = (f32, f32, Strok
     }
 }
 
+/// A key's color, with `plain` for one that isn't marked as anything. Breakdowns are a little
+/// smaller, so they still stand apart while they're picked.
+fn key_look(kind: KeyKind, selected: bool, plain: Color32, size: f32) -> (Color32, f32) {
+    let color = match kind {
+        _ if selected => theme::accent(),
+        KeyKind::Key => plain,
+        KeyKind::Extreme => theme::extreme_key(),
+        KeyKind::Breakdown => theme::breakdown_key(),
+    };
+    (color, if kind == KeyKind::Breakdown { size - 1.0 } else { size })
+}
+
 fn key_shapes(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[TrackRow], shapes: &mut Vec<Shape>) {
     let size = app.settings.animation.key_size;
     let pad = size * 2.0;
     let area = layout.area;
-    // Every keyed frame on screen, and whether all its keys are picked.
+    // Every keyed frame on screen, whether all its keys are picked, and what they're for when
+    // that's the same for all of them.
     let center = row_y(app, layout, 0);
-    let mut frames: std::collections::BTreeMap<FrameNumber, bool> = std::collections::BTreeMap::new();
+    let mut frames: std::collections::BTreeMap<FrameNumber, (bool, KeyKind)> = std::collections::BTreeMap::new();
     for bone in bones {
         let Some(track) = app.animation.tracks.get(bone) else {
             continue;
         };
         for key in keys_in_view(&track.keys, layout, pad) {
-            *frames.entry(key.frame).or_insert(true) &= app.timeline.selected.contains(&(*bone, key.frame));
+            let (selected, kind) = frames.entry(key.frame).or_insert((true, key.kind));
+            *selected &= app.timeline.selected.contains(&(*bone, key.frame));
+            if *kind != key.kind {
+                *kind = KeyKind::Key;
+            }
         }
     }
     let mut markers = Markers::new();
-    for (frame, selected) in frames {
-        let fill = if selected { theme::accent() } else { theme::text_dim() };
-        markers.add(shapes, pos2(layout.x(frame as f32), center), size - 1.0, false, fill);
+    for (frame, (selected, kind)) in frames {
+        let (fill, size) = key_look(kind, selected, theme::text_dim(), size - 1.0);
+        markers.add(shapes, pos2(layout.x(frame as f32), center), size, false, fill);
     }
 
     for (row, kind) in rows.iter().copied().enumerate().skip(1) {
@@ -1047,7 +1145,7 @@ fn key_shapes(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[TrackRo
         let (bone, channel) = match kind {
             TrackRow::Bone(bone) => (bone, None),
             TrackRow::Channel(bone, channel) => (bone, Some(channel)),
-            TrackRow::Summary | TrackRow::Reference(_) => continue,
+            TrackRow::Summary | TrackRow::Reference(_) | TrackRow::Sound { .. } | TrackRow::Markers => continue,
         };
         let Some(track) = app.animation.tracks.get(&bone) else {
             continue;
@@ -1064,7 +1162,7 @@ fn key_shapes(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[TrackRo
                 });
                 add_bars(shapes, bars, y);
                 for key in keys {
-                    let fill = if app.timeline.selected.contains(&(bone, key.frame)) { theme::accent() } else { theme::ink() };
+                    let (fill, size) = key_look(key.kind, app.timeline.selected.contains(&(bone, key.frame)), theme::ink(), size);
                     markers.add(shapes, pos2(layout.x(key.frame as f32), y), size, key.easing.style == EaseStyle::Constant, fill);
                 }
             }
@@ -1080,45 +1178,11 @@ fn key_shapes(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[TrackRo
                 let bars = set.windows(2).map(|pair| (layout.x(pair[0].frame as f32), layout.x(pair[1].frame as f32), Stroke::new(1.0, Color32::from_white_alpha(20))));
                 add_bars(shapes, bars, y);
                 for key in set {
-                    let fill = if app.timeline.selected.contains(&(bone, key.frame)) { theme::accent() } else { theme::text() };
-                    markers.add(shapes, pos2(layout.x(key.frame as f32), y), size - 1.0, key.easing.style == EaseStyle::Constant, fill);
+                    let (fill, size) = key_look(key.kind, app.timeline.selected.contains(&(bone, key.frame)), theme::text(), size - 1.0);
+                    markers.add(shapes, pos2(layout.x(key.frame as f32), y), size, key.easing.style == EaseStyle::Constant, fill);
                 }
             }
         }
-    }
-}
-
-/// A reference's row: its name and eye on the left, and its strip on the timeline.
-fn paint_reference_row(app: &KayeApp, list_painter: &egui::Painter, key_painter: &egui::Painter, layout: &Layout2, list: Rect, y: f32, index: usize) {
-    let reference = &app.scene.references[index];
-    let open = app.references.is_open(reference.id);
-    let picture = reference.is_picture() && crate::media::MediaKind::of(std::path::Path::new(&reference.path)) == Some(crate::media::MediaKind::Picture);
-    let icon = if picture { Icon::Image } else { Icon::Animations };
-    icons::paint(list_painter, Rect::from_center_size(pos2(list.left() + 22.0, y), Vec2::splat(13.0)), icon, theme::camera_icon());
-    list_painter.text(pos2(list.left() + 33.0, y), Align2::LEFT_CENTER, &reference.name, FontId::proportional(12.0), theme::text_dim());
-    let eye = Rect::from_center_size(pos2(list.right() - EYE_WIDTH * 0.5, y), Vec2::splat(13.0));
-    icons::paint(list_painter, eye, if open { Icon::Eye } else { Icon::EyeOff }, theme::text_dim());
-
-    let (start, end) = reference.span(references::rate(app, reference));
-    let strip = Rect::from_min_max(pos2(layout.x(start as f32), y - ROW_HEIGHT * 0.5 + 2.0), pos2(layout.x(end as f32), y + ROW_HEIGHT * 0.5 - 2.0));
-    let color = theme::camera_icon();
-    let dragged = matches!(&app.timeline.drag, Some(Drag::Strip { id, .. }) if *id == reference.id);
-    key_painter.rect_filled(strip, 3.0, color.gamma_multiply(if dragged { 0.55 } else { 0.35 }));
-    key_painter.rect_stroke(strip, 3.0, Stroke::new(1.0, color), StrokeKind::Inside);
-    // Grips at both ends say they can be dragged.
-    for x in [strip.left() + 3.5, strip.right() - 3.5] {
-        if strip.width() > 14.0 {
-            key_painter.vline(x, strip.shrink2(vec2(0.0, 3.0)).y_range(), Stroke::new(1.0, color));
-        }
-    }
-    if let Some(progress) = app.references.loading(reference.id) {
-        let bar = Rect::from_min_size(strip.left_bottom() - vec2(0.0, 2.0), vec2(strip.width() * progress, 2.0));
-        key_painter.rect_filled(bar, 0.0, theme::ink());
-    }
-    // Only clipped at the sides, since Tahoma sits a little low in its line.
-    let text_area = Rect::from_x_y_ranges(strip.shrink2(vec2(8.0, 0.0)).x_range(), (y - ROW_HEIGHT * 0.5)..=(y + ROW_HEIGHT * 0.5)).intersect(layout.area);
-    if text_area.width() > 8.0 {
-        key_painter.with_clip_rect(text_area).text(pos2(text_area.left(), y - 1.0), Align2::LEFT_CENTER, &reference.name, FontId::proportional(11.0), theme::ink());
     }
 }
 
@@ -1200,6 +1264,7 @@ pub(super) fn easing_editor(app: &mut KayeApp, ui: &mut Ui, area: Rect) {
         painter.circle(center, 4.0, fill, Stroke::new(1.0, theme::window()));
     }
     if started && app.timeline.easing_before.is_none() {
+        app.commit_open_edits();
         app.timeline.easing_before = Some(app.animation.clone());
     }
     if changed {
@@ -1211,7 +1276,7 @@ pub(super) fn easing_editor(app: &mut KayeApp, ui: &mut Ui, area: Rect) {
                 }
             }
         }
-        app.animation.apply(&mut app.scene, app.frame);
+        app.show_frame();
     }
     if stopped {
         if let Some(before) = app.timeline.easing_before.take() {
@@ -1229,44 +1294,31 @@ pub enum MenuTarget {
     Empty(FrameNumber),
     Ruler(FrameNumber),
     Reference(u64),
-}
-
-fn reference_menu(app: &mut KayeApp, ui: &mut Ui, id: u64) {
-    let open = app.references.is_open(id);
-    if chrome::item(ui, if open { "Hide Window" } else { "Show Window" }, "", true) {
-        if open {
-            app.references.hide(id);
-        } else {
-            app.references.show(id);
-        }
-    }
-    if chrome::item(ui, "Start Here", "", true) {
-        // Lines the strip's start up with the frame showing.
-        if let Some(reference) = app.scene.references.iter_mut().find(|r| r.id == id) {
-            let rate = reference.rate(app.animation.fps, app.settings.animation.match_reference_fps);
-            let (start, _) = reference.span(rate);
-            reference.move_by(app.frame.round() as f64 - start);
-        }
-    }
-    ui.separator();
-    if chrome::item(ui, "Delete Reference", "", true) {
-        references::delete(app, id);
-    }
+    /// A sound, and the strip of it that was clicked.
+    Sound(u64, Option<usize>),
+    Marker(usize),
 }
 
 fn context_menus(app: &mut KayeApp, layout: &Layout2, response: &egui::Response) {
+    if app.suppress_menu || follows_mouse(app) {
+        return;
+    }
     if response.secondary_clicked() {
         if let Some(pos) = response.interact_pointer_pos() {
             let frame = layout.frame_at(pos.x).round() as FrameNumber;
-            let rows = track_rows(app, &focused_bones(app));
-            let on_reference = match hit_row(app, layout, pos.y, rows.len()).map(|r| rows[r]) {
-                Some(TrackRow::Reference(index)) if app.bottom_tab == BottomTab::Timeline && !layout.ruler.contains(pos) => Some(app.scene.references[index].id),
-                _ => None,
-            };
+            let bones = focused_bones(app);
+            let rows = track_rows(app, &bones);
+            let row = hit_row(app, layout, pos.y, rows.len()).map(|r| rows[r]).filter(|_| app.bottom_tab == BottomTab::Timeline && !layout.ruler.contains(pos));
+            let on_strip = row.and_then(|row| strips::menu_at(app, layout, &bones, row, pos));
+            let on_marker = (row == Some(TrackRow::Markers)).then(|| markers::hit(app, &response.ctx, layout, pos)).flatten();
             app.timeline.menu = if layout.ruler.contains(pos) {
                 MenuTarget::Ruler(frame)
-            } else if let Some(id) = on_reference {
-                MenuTarget::Reference(id)
+            } else if let Some(target) = on_strip {
+                target
+            } else if let Some(index) = on_marker {
+                app.timeline.marker = app.animation.shown.map(|clip| (clip, index));
+                app.timeline.selected.clear();
+                MenuTarget::Marker(index)
             } else {
                 let hit = match app.bottom_tab {
                     BottomTab::Timeline => keys_at(app, layout, &focused_bones(app), pos),
@@ -1295,17 +1347,22 @@ fn context_menus(app: &mut KayeApp, layout: &Layout2, response: &egui::Response)
             MenuTarget::Keys => key_menu(app, ui),
             MenuTarget::Empty(frame) => empty_menu(app, ui, frame),
             MenuTarget::Ruler(frame) => ruler_menu(app, ui, frame),
-            MenuTarget::Reference(id) => reference_menu(app, ui, id),
+            MenuTarget::Reference(id) => strips::reference_menu(app, ui, id),
+            MenuTarget::Sound(id, place) => strips::sound_menu(app, ui, id, place),
+            MenuTarget::Marker(index) => markers::menu(app, ui, index),
         }
     });
 }
 
-fn pick(ui: &mut Ui, label: &str, selected: bool) -> bool {
-    let clicked = ui.add(Button::new(label).selected(selected)).clicked();
-    if clicked {
-        ui.close();
+/// What the picked keys are for. Nothing is marked when they're not all the same.
+pub fn key_types(app: &mut KayeApp, ui: &mut Ui) {
+    let mut kinds = app.timeline.selected.iter().filter_map(|(b, f)| app.animation.key_at(*b, *f)).map(|k| k.kind);
+    let current = kinds.next().filter(|first| kinds.all(|kind| kind == *first));
+    for kind in KeyKind::ALL {
+        if chrome::pick(ui, kind.label(), current == Some(kind)) {
+            app.set_key_kind(kind);
+        }
     }
-    clicked
 }
 
 fn key_menu(app: &mut KayeApp, ui: &mut Ui) {
@@ -1314,7 +1371,7 @@ fn key_menu(app: &mut KayeApp, ui: &mut Ui) {
 
     chrome::menu(ui, "Interpolation", |ui| {
         for style in [EaseStyle::Bezier, EaseStyle::Linear, EaseStyle::Constant, EaseStyle::Custom] {
-            if pick(ui, style.label(), current.style == style) {
+            if chrome::pick(ui, style.label(), current.style == style) {
                 app.modify_easing(&targets, |e| e.style = style);
             }
         }
@@ -1323,7 +1380,7 @@ fn key_menu(app: &mut KayeApp, ui: &mut Ui) {
         for style in EaseStyle::ALL.into_iter().filter(|s| s.has_direction()) {
             chrome::menu(ui, style.label(), |ui| {
                 for direction in EaseDirection::ALL {
-                    if pick(ui, direction.label(), current.style == style && current.direction == direction) {
+                    if chrome::pick(ui, direction.label(), current.style == style && current.direction == direction) {
                         app.modify_easing(&targets, |e| {
                             e.style = style;
                             e.direction = direction;
@@ -1335,18 +1392,19 @@ fn key_menu(app: &mut KayeApp, ui: &mut Ui) {
     });
     chrome::menu(ui, "Handle Type", |ui| {
         for handle in HandleType::ALL {
-            if pick(ui, handle.label(), current.handle_type == handle) {
+            if chrome::pick(ui, handle.label(), current.handle_type == handle) {
                 app.set_handle_kind(HandleKind::Auto(handle));
             }
         }
         ui.separator();
-        if pick(ui, "Aligned", false) {
+        if chrome::pick(ui, "Aligned", false) {
             app.set_handle_kind(HandleKind::Aligned);
         }
-        if pick(ui, "Free", false) {
+        if chrome::pick(ui, "Free", false) {
             app.set_handle_kind(HandleKind::Free);
         }
     });
+    chrome::menu(ui, "Key Type", |ui| key_types(app, ui));
     ui.separator();
     if ui.add(Button::new("Jump to Key")).clicked() {
         if let Some((_, frame)) = targets.first() {
@@ -1373,6 +1431,10 @@ fn key_menu(app: &mut KayeApp, ui: &mut Ui) {
     }
     if ui.add(Button::new("Mirror").shortcut_text(app.key_text(Action::MirrorPose))).clicked() {
         app.mirror_selected_keys();
+        ui.close();
+    }
+    if ui.add(Button::new("Scale").shortcut_text(app.key_text(Action::ScaleKeys))).clicked() {
+        app.scale_selected_keys();
         ui.close();
     }
     if ui.add(Button::new("Delete").shortcut_text(app.key_text(Action::DeleteSelectedKeys))).clicked() {
@@ -1409,6 +1471,7 @@ fn empty_menu(app: &mut KayeApp, ui: &mut Ui, frame: FrameNumber) {
         app.paste_keys_mirrored();
         ui.close();
     }
+    add_marker_here(app, ui, frame);
     if ui.button("Select All Keys").clicked() {
         let bones = focused_bones(app);
         app.timeline.selected = bones
@@ -1425,6 +1488,15 @@ fn empty_menu(app: &mut KayeApp, ui: &mut Ui, frame: FrameNumber) {
     }
 }
 
+fn add_marker_here(app: &mut KayeApp, ui: &mut Ui, frame: FrameNumber) {
+    if ui.add_enabled(app.animation.shown.is_some(), Button::new("Add Marker Here").shortcut_text(app.key_text(Action::AddMarker))).clicked() {
+        app.pause();
+        app.set_frame(frame as f32);
+        app.add_marker();
+        ui.close();
+    }
+}
+
 fn ruler_menu(app: &mut KayeApp, ui: &mut Ui, frame: FrameNumber) {
     if ui.button("Jump Here").clicked() {
         app.pause();
@@ -1433,13 +1505,25 @@ fn ruler_menu(app: &mut KayeApp, ui: &mut Ui, frame: FrameNumber) {
     }
     ui.separator();
     if ui.add_enabled(frame < app.animation.end, Button::new("Set Start Here")).clicked() {
-        app.animation.start = frame;
+        app.edit_animation("Set start", |a| a.start = frame);
         ui.close();
     }
     if ui.add_enabled(frame > app.animation.start, Button::new("Set End Here")).clicked() {
-        app.animation.end = frame;
+        app.edit_animation("Set end", |a| a.end = frame);
         ui.close();
     }
+    ui.separator();
+    for (name, action, insert) in [("Insert Frames Here", Action::InsertFrames, true), ("Remove Frames Here", Action::RemoveFrames, false)] {
+        if chrome::item(ui, name, &app.key_text(action), app.focused_rig().is_some()) {
+            app.pause();
+            app.set_frame(frame as f32);
+            app.change_frames(insert);
+        }
+    }
+    ui.separator();
+    chrome::preview_items(app, ui);
+    ui.separator();
+    add_marker_here(app, ui, frame);
     ui.separator();
     if ui.button("Fit View").clicked() {
         fit_view(app);

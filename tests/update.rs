@@ -272,11 +272,38 @@ fn a_failed_swap_puts_everything_back() {
     let plan: Plan = update::plan(&dir, &release).unwrap();
     update::download(&plan, &dir, &Progress::default()).unwrap();
     let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("locked.dll")).unwrap();
-    assert!(update::apply(&plan, &dir).is_err());
+    assert!(!update::apply(&plan, &dir).unwrap_err().half_done);
     drop(held);
     assert_eq!(read(dir.join("kaye.exe")), b"old kaye", "the file swapped before the failure went back");
     assert_eq!(read(dir.join("locked.dll")), b"old dll");
     let installed: serde_json::Value = serde_json::from_slice(&read(dir.join("kaye-files.json"))).unwrap();
     assert_eq!(installed["version"], "0.1.0");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Kaye's folder taking no new files stands in for anything that stops a file going back,
+/// such as a virus scanner holding the new one.
+#[cfg(windows)]
+#[test]
+fn a_swap_that_cant_be_undone_keeps_the_old_files_and_says_where() {
+    let dir = folder("stuck");
+    std::fs::write(dir.join("kaye.exe"), b"old kaye").unwrap();
+    std::fs::write(dir.join("kaye-files.json"), r#"{"version":"0.1.0","files":["kaye.exe"]}"#).unwrap();
+    let base = serve(HashMap::from([("/kaye.exe".to_string(), Reply::Body(b"new kaye".to_vec()))]));
+    let release = Release { version: "9.0.0".into(), notes: String::new(), files: vec![file("kaye.exe", b"new kaye", format!("{base}/kaye.exe"))] };
+    let plan: Plan = update::plan(&dir, &release).unwrap();
+    update::download(&plan, &dir, &Progress::default()).unwrap();
+    let icacls = |args: &[&str]| assert!(std::process::Command::new("icacls").arg(&dir).args(args).output().unwrap().status.success());
+    // Files can leave the folder but none can come in, so kaye.exe goes out and stays out.
+    icacls(&["/deny", "*S-1-1-0:(WD)"]);
+    let result = update::apply(&plan, &dir);
+    icacls(&["/remove:d", "*S-1-1-0"]);
+    let error = result.unwrap_err();
+    assert!(error.half_done);
+    let kept = dir.join(format!("kaye-old-files-{}", std::process::id()));
+    assert!(error.message.contains(&kept.display().to_string()), "{}", error.message);
+    assert_eq!(read(kept.join("kaye.exe")), b"old kaye");
+    update::clear_work_folder(&dir);
+    assert!(kept.join("kaye.exe").exists(), "the next try mustn't clear them away");
     let _ = std::fs::remove_dir_all(&dir);
 }

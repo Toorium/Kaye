@@ -247,7 +247,7 @@ fn an_animation_with_nothing_moving_says_so() {
 #[test]
 fn a_rig_with_no_joints_says_so() {
     let mut scene = sample("R15Rig.rbxm");
-    scene.rigs.push(kaye::scene::Rig { name: "Empty".to_string(), kind: kaye::scene::RigKind::Static, source_file: String::new(), parts: Vec::new(), bones: Vec::new(), visible: true, shirt: None, pants: None, placement: Xf::IDENTITY, removed: false, model: None, folder: None, onion: None, prepared: false, rigged: false });
+    scene.rigs.push(kaye::scene::Rig { name: "Empty".to_string(), kind: kaye::scene::RigKind::Static, source_file: String::new(), parts: Vec::new(), bones: Vec::new(), visible: true, shirt: None, pants: None, placement: Xf::IDENTITY, removed: false, model: None, folder: None, onion: None, sets: Vec::new(), prepared: false, rigged: false });
     let rig = scene.rigs.len() - 1;
     assert!(export::keyframe_sequence(&scene, &Animation::default(), rig).is_err());
 }
@@ -362,9 +362,34 @@ fn saving_into_a_model_that_has_anim_saves_uses_it_and_replaces_the_same_name() 
     assert_eq!(sequences.len(), 1, "the same name replaces it");
     assert_eq!(keyframes(&dom, sequences[0]).len(), 6);
 
+    // Importing the rig took Wave in, so a list without it now, after renaming it to Other
+    // say, leaves no old copy behind.
     let dom = write_and_read_model(&scene, &shorter, "Other");
     let saves = children(&dom, only_model(&dom)).find(|c| c.name == "AnimSaves").unwrap();
-    assert_eq!(children(&dom, saves).count(), 2, "another name goes beside it");
+    let names: Vec<&str> = children(&dom, saves).map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Other"]);
+}
+
+#[test]
+fn an_animation_kaye_could_not_read_stays_in_the_rig_export() {
+    let scene = sample("R15Rig.rbxm");
+    let animation = waving(&scene, bone_named(&scene, "RightShoulder"));
+    let mut dom = write_and_read_model(&scene, &animation, "Wave");
+    // One saved for some other rig, naming none of these joints, which importing skips.
+    let model = only_model(&dom).referent();
+    let saves = children(&dom, only_model(&dom)).find(|c| c.name == "AnimSaves").unwrap().referent();
+    let other = dom.insert(saves, rbx_dom_weak::InstanceBuilder::new("KeyframeSequence").with_name("Tail Wag"));
+    let keyframe = dom.insert(other, rbx_dom_weak::InstanceBuilder::new("Keyframe").with_property("Time", Variant::Float32(0.0)));
+    dom.insert(keyframe, rbx_dom_weak::InstanceBuilder::new("Pose").with_name("Tail"));
+    let mut bytes = Vec::new();
+    rbx_binary::to_writer(&mut bytes, &dom, &[model]).unwrap();
+    let mut scene = kaye::import::import_bytes(&bytes, "again.rbxm").unwrap().scene;
+    scene.evaluate();
+    let dom = write_and_read_model(&scene, &waving(&scene, bone_named(&scene, "RightShoulder")), "Wave 2");
+    let saves = children(&dom, only_model(&dom)).find(|c| c.name == "AnimSaves").unwrap();
+    let mut names: Vec<&str> = children(&dom, saves).map(|c| c.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Tail Wag", "Wave 2"]);
 }
 
 #[test]
@@ -517,6 +542,41 @@ fn a_still_camera_drags_out_as_just_its_model() {
 }
 
 #[test]
+fn a_camera_plays_the_range_showing_after_it_changes() {
+    let (scene, mut animation, camera) = moving_camera();
+    // The camera's animation was made when the range ended at 20.
+    animation.end = 300;
+    animation.set_key_full(camera, 250, Xf::new(Quat::IDENTITY, Vec3::new(5.0, 5.0, 5.0)), 70.0);
+    let dom = single_model_of(&scene, &animation, scene.bones[camera].rig);
+    let model = only_model(&dom);
+    let saves = children(&dom, model).find(|c| c.name == "AnimSaves").unwrap();
+    assert_eq!(keyframes(&dom, children(&dom, saves).next().unwrap()).len(), 301, "every frame to the new end");
+}
+
+#[test]
+fn a_camera_takes_its_field_of_view_from_an_animation_that_goes_out() {
+    let mut scene = Scene::default();
+    let camera = scene.add_camera(Xf::IDENTITY, 70.0);
+    scene.evaluate();
+    let rig = scene.bones[camera].rig;
+    let mut animation = Animation { end: 10, ..Animation::default() };
+    // The first animation holds still at a narrow lens, so it isn't written.
+    animation.set_key_full(camera, 0, Xf::IDENTITY, 30.0);
+    animation.ensure_clips(&scene);
+    let moving = animation.add_clip(rig);
+    animation.set_active_clip(&scene, moving);
+    animation.set_key_full(camera, 0, Xf::IDENTITY, 50.0);
+    animation.set_key_full(camera, 10, Xf::new(Quat::IDENTITY, Vec3::new(0.0, 0.0, 8.0)), 50.0);
+    let dom = single_model_of(&scene, &animation, rig);
+    let model = only_model(&dom);
+    let part = children(&dom, model).find(|c| c.name == export::CAMERA_PART).unwrap();
+    match part.properties.get(&ustr("Attributes")) {
+        Some(Variant::Attributes(a)) => assert_eq!(a.get(export::FOV_ATTRIBUTE), Some(&Variant::Float64(50.0))),
+        other => panic!("no attributes: {other:?}"),
+    }
+}
+
+#[test]
 fn a_shape_goes_out_as_its_own_part_on_a_root() {
     let mut scene = Scene::default();
     let ball = scene.add_shape(kaye::scene::PartShape::Ball, Xf::new(Quat::IDENTITY, Vec3::new(0.0, 1.0, 0.0)), Vec3::splat(2.0));
@@ -578,4 +638,64 @@ fn a_rig_that_cannot_go_is_left_out_and_the_rest_still_goes() {
     let dom: WeakDom = rbx_binary::from_reader(&bytes[..]).unwrap();
     assert_eq!(children(&dom, dom.root()).count(), 1);
     assert!(export::items_file(&scene, &Animation::default(), &items[..1]).is_err(), "nothing at all could go");
+}
+
+/// What `show_clip` leaves showing, as Kaye has it while an animation is open.
+fn showing(scene: &Scene, mut animation: Animation) -> Animation {
+    animation.ensure_clips(scene);
+    let clip = animation.active_clip(0).unwrap();
+    animation.show_clip(clip);
+    animation
+}
+
+fn markers_on<'a>(dom: &'a WeakDom, keyframe: &'a Instance) -> Vec<(String, Variant)> {
+    children(dom, keyframe).filter(|c| c.class == "KeyframeMarker").map(|m| (m.name.clone(), m.properties.get(&ustr("Value")).cloned().unwrap())).collect()
+}
+
+#[test]
+fn an_animation_exports_with_its_priority_and_markers() {
+    use kaye::animation::{Marker, Priority};
+    let scene = sample("R15Rig.rbxm");
+    let mut animation = showing(&scene, waving(&scene, bone_named(&scene, "RightShoulder")));
+    animation.set_priority(Priority::Movement);
+    animation.add_marker(5, "Step");
+    animation.markers_mut().unwrap().push(Marker { frame: 5, name: "Hit".into(), value: "Sword".into() });
+    animation.add_marker(30, "Late");
+    let dom = write_and_read(&scene, &animation);
+    let sequence = sequence(&dom);
+    assert_eq!(sequence.properties.get(&ustr("Priority")), Some(&Variant::Enum(rbx_types::Enum::from_u32(1))));
+    let frames = keyframes(&dom, sequence);
+    // Named after the first, for scripts listening with KeyframeReached.
+    assert_eq!(frames[5].name, "Step");
+    assert_eq!(markers_on(&dom, frames[5]), [("Step".to_string(), Variant::String(String::new())), ("Hit".to_string(), Variant::String("Sword".into()))]);
+    assert!(frames.iter().enumerate().all(|(i, k)| i == 5 || k.name == "Keyframe"));
+    assert_eq!(dom.descendants().filter(|i| i.class == "KeyframeMarker").count(), 2, "the marker past the end stays behind");
+}
+
+#[test]
+fn a_marker_lands_on_its_frame_when_the_range_starts_later() {
+    let scene = sample("R15Rig.rbxm");
+    let mut animation = showing(&scene, waving(&scene, bone_named(&scene, "RightShoulder")));
+    animation.start = 4;
+    animation.add_marker(10, "Hit");
+    let dom = write_and_read(&scene, &animation);
+    let frames = keyframes(&dom, sequence(&dom));
+    assert_eq!(frames[6].name, "Hit", "frame 10 is the seventh from frame 4");
+    assert!((time_of(frames[6]) - 6.0 / animation.fps).abs() < 1e-6);
+}
+
+#[test]
+fn an_r15_rigs_hip_height_goes_with_its_animations() {
+    // The sample's Humanoid stands at 2, the same as what's written without one, so it's
+    // lowered here to tell them apart.
+    let mut dom: WeakDom = rbx_binary::from_reader(&std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join("R15Rig.rbxm")).unwrap()[..]).unwrap();
+    let humanoid = dom.descendants().find(|i| i.class == "Humanoid").unwrap().referent();
+    dom.get_by_ref_mut(humanoid).unwrap().properties.insert(ustr("HipHeight"), Variant::Float32(1.35));
+    let scene = kaye::import::import_dom(&dom, "short.rbxm").unwrap().scene;
+    let out = write_and_read(&scene, &waving(&scene, bone_named(&scene, "RightShoulder")));
+    assert_eq!(sequence(&out).properties.get(&ustr("AuthoredHipHeight")), Some(&Variant::Float32(1.35)));
+    // R6 rigs have 0 there, and Studio's own animations on them say 2.
+    let r6 = sample("R6Rig.rbxm");
+    let out = write_and_read(&r6, &waving(&r6, bone_named(&r6, "Left Hip")));
+    assert_eq!(sequence(&out).properties.get(&ustr("AuthoredHipHeight")), Some(&Variant::Float32(2.0)));
 }

@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use glam::{Quat, Vec3};
-use kaye::animation::Animation;
+use kaye::animation::{Animation, Easing, Track};
 use kaye::export;
 use kaye::import::import_file;
 use kaye::math::Xf;
@@ -44,6 +44,44 @@ fn temp_file(name: &str) -> std::path::PathBuf {
 
 fn children<'a>(dom: &'a WeakDom, inst: &'a Instance) -> impl Iterator<Item = &'a Instance> {
     inst.children().iter().filter_map(|c| dom.get_by_ref(*c))
+}
+
+#[test]
+fn switching_rests_the_channels_a_partly_keyed_bone_leaves_unset() {
+    let mut scene = sample("R15Rig.rbxm");
+    let arm = bone_named(&scene, 0, "RightShoulder");
+    let mut a = Animation::default();
+    a.set_key(arm, 0, Xf::new(Quat::IDENTITY, Vec3::new(1.0, 0.0, 0.0)));
+    a.ensure_clips(&scene);
+    a.apply(&mut scene, 0.0);
+    // The next animation only turns the arm round Y.
+    let turn = a.add_clip(0);
+    a.switch_clip(&mut scene, turn);
+    let mut track = Track::default();
+    track.set_key_channels(0, Xf::new(Quat::from_rotation_y(0.5), Vec3::ZERO), 1.0, Easing::default(), 1 << 4);
+    a.tracks.insert(arm, track);
+    assert!(scene.bones[arm].pose.pos.x > 0.5, "the first animation left the arm moved out");
+    a.rest_unkeyed(&mut scene, 0);
+    a.apply(&mut scene, 0.0);
+    assert!(scene.bones[arm].pose.pos.length() < 1e-5, "its position is rest's, not the last animation's: {:?}", scene.bones[arm].pose.pos);
+    assert!(scene.bones[arm].pose.rot.angle_between(Quat::from_rotation_y(0.5)) < 1e-3, "and it turns as keyed");
+}
+
+#[test]
+fn a_cameras_animation_follows_the_range_showing() {
+    let mut scene = sample("R15Rig.rbxm");
+    let camera = scene.add_camera(Xf::IDENTITY, 70.0);
+    scene.evaluate();
+    let camera_rig = scene.bones[camera].rig;
+    let mut a = Animation { end: 120, ..Animation::default() };
+    a.ensure_clips(&scene);
+    a.show_clip(a.active_clip(0).unwrap());
+    a.end = 300;
+    a.looping = true;
+    a.ensure_clips(&scene);
+    let clip = &a.clips[a.active_clip(camera_rig).unwrap()];
+    assert_eq!((clip.start, clip.end, clip.looping), (0, 300, true));
+    assert_eq!(a.range_of(camera_rig), (0, 300));
 }
 
 #[test]

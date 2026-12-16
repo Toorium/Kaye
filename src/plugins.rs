@@ -158,8 +158,9 @@ impl Plugins {
             lua.create_function(move |_, bone: BoneId| {
                 let mut ws = ws.borrow_mut();
                 let bone = ws.bone(bone)?;
-                let (pose, value, frame) = (ws.scene.bones[bone].pose, ws.scene.bones[bone].value, ws.frame);
+                let (rig, pose, value, frame) = (ws.scene.bones[bone].rig, ws.scene.bones[bone].pose, ws.scene.bones[bone].value, ws.frame);
                 ws.animation.key_shown(bone, frame, pose, value);
+                ws.animation.close_loop(rig, bone, frame, crate::animation::ALL_CHANNELS);
                 Ok(())
             })?,
         )?;

@@ -320,23 +320,45 @@ fn download_one(agent: &ureq::Agent, file: &ReleaseFile, target: &Path, progress
     Ok(())
 }
 
+/// Why the files couldn't be swapped in.
+#[derive(Debug)]
+pub struct ApplyError {
+    pub message: String,
+    /// A file couldn't be put back either, so Kaye's folder is part old and part new, and
+    /// the old copies were kept.
+    pub half_done: bool,
+}
+
 /// Swaps the downloaded files in. If anything fails, every file goes back where it was and
-/// the error says what happened, so the old version still runs.
-pub fn apply(plan: &Plan, folder: &Path) -> Result<(), String> {
+/// the error says what happened, so the old version still runs. If one can't go back, the
+/// old copies are moved out of the work folder, which the next try would clear, and the
+/// error says where they are.
+pub fn apply(plan: &Plan, folder: &Path) -> Result<(), ApplyError> {
     let new = staging(folder);
     let old = folder.join(WORK_FOLDER).join(format!("old-{}", std::process::id()));
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let result = swap(plan, folder, &new, &old, &mut moved);
-    if result.is_err() {
+    if let Err(message) = swap(plan, folder, &new, &old, &mut moved) {
+        // A new file that won't go back to the work folder is only stuck if the old one
+        // can't replace it either.
+        let work = folder.join(WORK_FOLDER);
+        let mut stuck: Vec<String> = Vec::new();
         for (from, to) in moved.iter().rev() {
-            let _ = std::fs::rename(to, from);
+            if std::fs::rename(to, from).is_err() && !from.starts_with(&work) {
+                stuck.push(from.display().to_string());
+            }
         }
-    } else {
-        for relative in &plan.remove {
-            remove_empty_parents(folder, relative);
+        if stuck.is_empty() {
+            return Err(ApplyError { message, half_done: false });
         }
+        let kept = folder.join(format!("kaye-old-files-{}", std::process::id()));
+        let kept = if std::fs::rename(&old, &kept).is_ok() { kept } else { old };
+        let message = format!("{message} {} couldn't be put back, so the old files are kept in {}.", stuck.join(", "), kept.display());
+        return Err(ApplyError { message, half_done: true });
     }
-    result
+    for relative in &plan.remove {
+        remove_empty_parents(folder, relative);
+    }
+    Ok(())
 }
 
 fn swap(plan: &Plan, folder: &Path, new: &Path, old: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {

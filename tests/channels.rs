@@ -181,3 +181,91 @@ fn the_graph_draws_a_smooth_loop_as_it_plays() {
     let plain = track.curves(Smoothing::None);
     assert!(curves.points()[POS_X][0].right[1] > plain.points()[POS_X][0].right[1] + 0.1, "the first key's handle tips up toward the join");
 }
+
+/// An R15's arm turned and moved on both ends of a smooth loop, and one key between them.
+fn looped() -> (Animation, usize) {
+    let arm = rig().bones.iter().position(|b| b.name == "RightShoulder").unwrap();
+    let mut animation = Animation { end: 30, looping: true, smooth_loop: true, ..Animation::default() };
+    for (frame, degrees, x) in [(0, 10.0, 1.0), (15, 40.0, 2.0), (30, 10.0, 1.0)] {
+        animation.set_key(arm, frame, Xf::new(turned_y(degrees), Vec3::new(x, 0.0, 0.0)));
+    }
+    (animation, arm)
+}
+
+fn shown(animation: &Animation, bone: usize, frame: f32) -> Xf {
+    animation.tracks[&bone].sample_looped(frame, Smoothing::None, (Xf::IDENTITY, 1.0), animation.wrap_of(0)).unwrap().0
+}
+
+#[test]
+fn an_edit_on_either_end_of_a_smooth_loop_shows() {
+    for end in [0, 30] {
+        let (mut animation, arm) = looped();
+        let before = shown(&animation, arm, end as f32);
+        let after = Xf::new(turned_y(25.0), before.pos);
+        let keyed = animation.record_edit(arm, end, before, after, 1.0, false);
+        animation.close_loop(0, arm, end, keyed);
+        for frame in [0.0, 30.0] {
+            assert!(shown(&animation, arm, frame).approx_eq(after), "edited on {end}, frame {frame}: {:?}", shown(&animation, arm, frame));
+        }
+        // And both keys have it, for when Smooth Loop is turned off again.
+        animation.smooth_loop = false;
+        for frame in [0.0, 30.0] {
+            assert!(shown(&animation, arm, frame).approx_eq(after), "edited on {end}, then off, frame {frame}");
+        }
+        // With it off they're two keys.
+        animation.record_edit(arm, end, after, before, 1.0, false);
+        animation.close_loop(0, arm, end, keyed);
+        assert!(shown(&animation, arm, 30.0 - end as f32).approx_eq(after));
+    }
+    let (mut animation, arm) = looped();
+    animation.close_loop(0, arm, 15, ALL_CHANNELS);
+    assert_eq!(animation, looped().0, "a key between them has no other end");
+}
+
+#[test]
+fn only_the_channels_that_changed_go_round_a_loop() {
+    let (mut animation, arm) = looped();
+    // Ends that were keyed differently before Smooth Loop was turned on.
+    animation.set_key(arm, 30, Xf::new(turned_y(80.0), Vec3::new(7.0, 7.0, 7.0)));
+    let before = shown(&animation, arm, 30.0);
+    assert!(before.approx_eq(Xf::new(turned_y(10.0), Vec3::X)), "the first key is what shows");
+    let after = Xf::new(before.rot, Vec3::new(1.0, 3.0, 0.0));
+    animation.tracks.get_mut(&arm).unwrap().set_channel(2, 1, 3.0);
+    animation.close_loop(0, arm, 30, 1 << 1);
+    for frame in [0.0, 30.0] {
+        assert!(shown(&animation, arm, frame).approx_eq(after), "{:?}", shown(&animation, arm, frame));
+    }
+    // An edit to one angle starts from the pose that shows.
+    animation.refresh_loop_end(0, arm, 30);
+    animation.tracks.get_mut(&arm).unwrap().set_channel(2, ROT_Y, 20.0);
+    animation.close_loop(0, arm, 30, 1 << ROT_Y);
+    assert!(shown(&animation, arm, 0.0).approx_eq(Xf::new(turned_y(20.0), after.pos)), "{:?}", shown(&animation, arm, 0.0));
+}
+
+#[test]
+fn a_loops_last_key_counts_on_the_channels_only_it_sets() {
+    let mut track = Track::default();
+    let wrap = Some(Wrap { start: 0, end: 30 });
+    track.set_key_channels(0, Xf::new(turned_y(10.0), Vec3::ZERO), 1.0, Easing::default(), 1 << ROT_Y);
+    track.set_key(15, Xf::new(turned_y(40.0), Vec3::new(2.0, 0.0, 0.0)));
+    track.set_key(30, Xf::new(turned_y(70.0), Vec3::new(5.0, 0.0, 0.0)));
+    for frame in [0.0, 30.0] {
+        let pose = track.sample_looped(frame, Smoothing::None, (Xf::IDENTITY, 1.0), wrap).unwrap().0;
+        assert!((angle_y(pose.rot) - 10.0).abs() < 1e-3, "the first key's turn on {frame}: {}", angle_y(pose.rot));
+        assert!((pose.pos.x - 5.0).abs() < 1e-3, "the last key's place on {frame}: {}", pose.pos.x);
+    }
+}
+
+#[test]
+fn a_bone_spinning_round_a_loop_keeps_its_numbers() {
+    let mut track = Track::default();
+    for (frame, degrees) in [(0, 0.0f32), (10, 120.0), (20, 240.0), (30, 360.0)] {
+        track.set_key(frame, Xf::new(Quat::from_rotation_z(degrees.to_radians()), Vec3::ZERO));
+    }
+    let wrap = Some(Wrap { start: 0, end: 30 });
+    let values = |wrap| track.curves_looped(Smoothing::None, wrap).points()[5].iter().map(|p| p.value.round()).collect::<Vec<f32>>();
+    assert_eq!(values(None), [0.0, 120.0, 240.0, 360.0]);
+    assert_eq!(values(wrap), [0.0, 120.0, 240.0, 360.0], "turning Smooth Loop on doesn't add a turn");
+    let curves = track.curves_looped(Smoothing::None, wrap);
+    assert!((curves.at(10.0).unwrap()[5] - 120.0).abs() < 1e-2 && (curves.at(30.0).unwrap()[5] - 360.0).abs() < 1e-2);
+}

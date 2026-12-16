@@ -32,7 +32,7 @@ pub struct Rigging {
     /// others from.
     pub picks: Vec<PartId>,
     /// The rig before a drag or a typed change, for its undo step.
-    before: Option<(RigState, Animation)>,
+    pub(super) before: Option<(RigState, Animation)>,
 }
 
 impl KayeApp {
@@ -72,7 +72,7 @@ impl KayeApp {
             if rigging {
                 self.scene.evaluate();
             } else {
-                self.animation.apply(&mut self.scene, self.frame);
+                self.show_frame();
             }
         }
     }

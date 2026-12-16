@@ -256,6 +256,32 @@ fn undo_restores_keys_and_poses_together() {
     assert!(scene.bones[neck].pose.approx_eq(after_pose));
 }
 
+#[test]
+fn undo_picks_the_key_that_was_picked_not_whatever_is_on_its_frame_now() {
+    let mut scene = rig();
+    let neck = bone(&scene, "Neck");
+    let mut anim = Animation::default();
+    anim.set_key(neck, 10, turned(0.2));
+    anim.set_key(neck, 20, turned(0.4));
+    let mut history = History::default();
+    // Key 10 dragged onto key 20, which it replaces.
+    let picked: HashSet<(usize, i32)> = [(neck, 10)].into_iter().collect();
+    let moved = anim.moved(&picked, 10);
+    let dropped: HashSet<(usize, i32)> = [(neck, 20)].into_iter().collect();
+    history.push_edit("Move keys", Vec::new(), anim.clone(), moved.clone());
+    assert!(history.needs_keys());
+    assert!(history.tag_keys(&picked, &dropped));
+    assert!(!history.tag_keys(&HashSet::new(), &HashSet::new()), "a step keeps the keys it was given");
+    assert!(!history.needs_keys());
+
+    history.undo(&mut scene, &mut anim).unwrap();
+    assert_eq!(history.take_restored_keys(), Some(picked.clone()), "the key that moved, back on 10");
+    assert_eq!(history.take_restored_keys(), None, "only once");
+    history.redo(&mut scene, &mut anim).unwrap();
+    assert_eq!(history.take_restored_keys(), Some(dropped));
+    assert_eq!(anim, moved);
+}
+
 /// Height on a position curve, which reads more directly than a rotation angle.
 fn smooth_track(keys: &[(i32, f32)], handle_type: HandleType) -> Track {
     let mut track = Track::default();
@@ -385,3 +411,26 @@ fn other_styles_ignore_curves_and_new_keys_use_the_defaults() {
     assert!(anim.sample(2, 5.0).is_none());
 }
 
+
+#[test]
+fn moving_one_key_leaves_the_others_where_they_are() {
+    let s = rig();
+    let arm = bone(&s, "Right Shoulder");
+    let sample = |a: &Animation, frame: f32| a.tracks[&arm].sample_onto(frame, a.smoothing, (Xf::IDENTITY, 1.0)).unwrap().0;
+    let all = 0b111_1111;
+    // Keyed all round, turned only, and with only one direction keyed so far.
+    for channels in [all, 0b011_1000, 0b011_1010] {
+        let mut a = Animation { default_easing: linear(), ..Default::default() };
+        let track = a.tracks.entry(arm).or_default();
+        for (frame, angle, up) in [(0, 0.0, 0.0), (10, 0.5, 1.0), (20, 1.0, 0.0)] {
+            let up = if channels & 0b10 != 0 { up } else { 0.0 };
+            track.set_key_channels(frame, Xf::new(Quat::from_rotation_z(angle), Vec3::new(0.0, up, 0.0)), 1.0, linear(), channels);
+        }
+        let before = [0.0, 10.0, 20.0].map(|f| sample(&a, f));
+        let to = Xf::new(before[1].rot, before[1].pos + Vec3::new(2.0, 1.0, 0.0));
+        assert_eq!(a.move_key(arm, 10, before[1], to), 0b11, "X and Y moved");
+        assert!(sample(&a, 10.0).approx_eq(to), "{channels:b}: {:?}", sample(&a, 10.0));
+        assert!(sample(&a, 0.0).approx_eq(before[0]) && sample(&a, 20.0).approx_eq(before[2]), "{channels:b}: the others moved");
+        assert!(a.tracks[&arm].keys.iter().all(|k| channels == all || !k.sets(2)), "nothing moved that way");
+    }
+}

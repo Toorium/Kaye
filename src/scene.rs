@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::dynamics::Dynamics;
@@ -313,6 +313,9 @@ pub struct Bone {
     /// Taken out of the scene. Ids have to stay stable and undo can bring it back,
     /// so it stays in the list.
     pub removed: bool,
+    /// The turn a Spring has added to `solved`, so posing the bone by hand can leave it out.
+    #[serde(skip)]
+    pub(crate) swing: Quat,
     /// Has an Unparent or Inherit Rotation modifier. Set by `evaluate`, so placing a bone
     /// without one doesn't have to look through every modifier.
     #[serde(skip)]
@@ -344,6 +347,7 @@ impl Bone {
             tail_local: Vec3::Y,
             link_to_parent_tail: true,
             removed: false,
+            swing: Quat::IDENTITY,
             rebased: false,
             part: None,
             source: None,
@@ -433,6 +437,8 @@ pub struct Rig {
     /// See-through copies of the rig on the frames around the one showing, see `onion.rs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onion: Option<OnionSkin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<SelectionSet>,
     /// Its attachments and joints have been matched up with the model. See `rigging::prepare`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prepared: bool,
@@ -440,6 +446,13 @@ pub struct Rig {
     /// part positions into the model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rigged: bool,
+}
+
+/// Some of a rig's bones under a name, so they can all be picked again at once.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SelectionSet {
+    pub name: String,
+    pub bones: Vec<BoneId>,
 }
 
 /// A folder in the Workspace, for keeping rigs, cameras and shapes in order.
@@ -498,6 +511,7 @@ pub struct RigState {
     folders: Vec<Folder>,
     rig_folders: Vec<Option<FolderId>>,
     onions: Vec<Option<OnionSkin>>,
+    sets: Vec<Vec<SelectionSet>>,
     /// What rigging changes: what holds each part and where it sits in the file,
     drives: Vec<(Drive, Xf, Option<PartId>)>,
     /// each bone's place in the tree, name and drawn length,
@@ -534,13 +548,16 @@ pub struct Scene {
     /// aren't part of undo.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<crate::reference::Reference>,
+    /// Sounds playing along on the timeline, see `sound.rs`. They aren't part of undo either.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<crate::sound::Sound>,
     /// Roblox Attachments on parts, from the file or added in the Rigging tab.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
     /// Every pose held at rest and modifiers left out, as the Rigging tab shows a rig.
     #[serde(skip)]
     pub at_rest: AtRest,
-    /// What React and Ragdoll came to on every frame, see `dynamics.rs`.
+    /// What Ragdoll and Spring came to on every frame, see `dynamics.rs`.
     #[serde(skip)]
     pub dynamics: Dynamics,
 }
@@ -583,6 +600,7 @@ impl Scene {
         let at_rest = self.at_rest.0;
         for bone in &mut self.bones {
             bone.solved = if at_rest && !matches!(bone.link, BoneLink::Free { .. }) { Xf::IDENTITY } else { bone.pose };
+            bone.swing = Quat::IDENTITY;
             bone.rebased = false;
         }
         if at_rest {
@@ -687,9 +705,16 @@ impl Scene {
         }
     }
 
+    /// The pose that puts a bone at `frame`, given where what it hangs from is now.
+    pub fn pose_at(&self, bone: BoneId, frame: Xf) -> Xf {
+        let bone = &self.bones[bone];
+        let pose = bone.base.inverse() * frame;
+        Xf::new((pose.rot * bone.swing.inverse()).normalize(), pose.pos)
+    }
+
     /// Moves a bone so its world frame becomes `frame`, then re-evaluates.
     pub fn set_bone_frame(&mut self, bone: BoneId, frame: Xf) {
-        let pose = self.bones[bone].base.inverse() * frame;
+        let pose = self.pose_at(bone, frame);
         self.set_bone_pose(bone, pose);
     }
 
@@ -781,6 +806,7 @@ impl Scene {
             model: None,
             folder: None,
             onion: None,
+            sets: Vec::new(),
             prepared: false,
             rigged: false,
         });
@@ -812,6 +838,7 @@ impl Scene {
             model: None,
             folder: None,
             onion: None,
+            sets: Vec::new(),
             prepared: false,
             rigged: false,
         });
@@ -846,10 +873,23 @@ impl Scene {
     /// Adds a folder to the Workspace, inside `parent` when there is one, named so it doesn't
     /// clash with another beside it.
     pub fn add_folder(&mut self, parent: Option<FolderId>) -> FolderId {
-        let taken = |name: &str| self.folders.iter().any(|f| !f.removed && f.parent == parent && f.name == name);
-        let name = (1..).map(|n| if n == 1 { "Folder".to_string() } else { format!("Folder {n}") }).find(|name| !taken(name)).unwrap_or_default();
+        let name = free_name("Folder", |name| self.folders.iter().any(|f| !f.removed && f.parent == parent && f.name == name));
         self.folders.push(Folder { name, parent, removed: false });
         self.folders.len() - 1
+    }
+
+    /// Keeps some of a rig's bones as a selection set, and returns its place in the rig's list.
+    pub fn add_set(&mut self, rig: RigId, bones: Vec<BoneId>) -> usize {
+        let sets = &mut self.rigs[rig].sets;
+        let name = free_name("Set", |name| sets.iter().any(|s| s.name == name));
+        sets.push(SelectionSet { name, bones });
+        sets.len() - 1
+    }
+
+    /// The bones a selection set picks, which leaves out any deleted since.
+    pub fn set_bones(&self, rig: RigId, set: usize) -> Vec<BoneId> {
+        let bones = self.rigs[rig].sets.get(set).map_or(&[][..], |s| &s.bones);
+        bones.iter().copied().filter(|b| !self.bones[*b].removed).collect()
     }
 
     /// Whether a folder is still in the Workspace, which takes every folder it sits in too.
@@ -919,6 +959,7 @@ impl Scene {
             folders: self.folders.clone(),
             rig_folders: self.rigs.iter().map(|r| r.folder).collect(),
             onions: self.rigs.iter().map(|r| r.onion).collect(),
+            sets: self.rigs.iter().map(|r| r.sets.clone()).collect(),
             drives: self.parts.iter().map(|p| (p.drive, p.file_cframe, p.file_parent)).collect(),
             bone_tree: self.bones.iter().map(|b| (b.parent, b.children.clone(), b.name.clone(), b.tail_local, b.link_to_parent_tail)).collect(),
             part_order: self.part_order.clone(),
@@ -958,12 +999,19 @@ impl Scene {
             }
             rig.folder = state.rig_folders.get(id).copied().flatten();
             rig.onion = state.onions.get(id).copied().flatten();
+            rig.sets = state.sets.get(id).cloned().unwrap_or_default();
         }
         for (part, (drive, file_cframe, file_parent)) in self.parts.iter_mut().zip(&state.drives) {
             (part.drive, part.file_cframe, part.file_parent) = (*drive, *file_cframe, *file_parent);
         }
         for (bone, (parent, children, name, tail, to_tail)) in self.bones.iter_mut().zip(&state.bone_tree) {
             (bone.parent, bone.children, bone.name, bone.tail_local, bone.link_to_parent_tail) = (*parent, children.clone(), name.clone(), *tail, *to_tail);
+        }
+        // A bone made since, by a Join for one, is gone now, and must let go of bones that
+        // have gone back to their old parents, or the tree no longer adds up.
+        for bone in self.bones.iter_mut().skip(state.bone_tree.len()) {
+            bone.parent = None;
+            bone.children.clear();
         }
         for (rig, (parts, bones, kind, prepared, rigged)) in self.rigs.iter_mut().zip(&state.rig_lists) {
             (rig.parts, rig.bones, rig.kind, rig.prepared, rig.rigged) = (parts.clone(), bones.clone(), *kind, *prepared, *rigged);
@@ -1079,6 +1127,7 @@ impl Scene {
         for r in &mut other.rigs {
             r.parts.iter_mut().for_each(|x| *x += po);
             r.bones.iter_mut().for_each(|x| *x += bo);
+            r.sets.iter_mut().flat_map(|s| &mut s.bones).for_each(|x| *x += bo);
             r.folder = r.folder.map(|x| x + fo);
         }
         for f in &mut other.folders {
@@ -1157,6 +1206,12 @@ impl Scene {
             }
         }
     }
+}
+
+/// `base`, or `base` with the lowest number from 2 up that isn't taken.
+fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let names = std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base} {n}")));
+    names.into_iter().find(|name| !taken(name)).unwrap_or_default()
 }
 
 pub const MIN_BONE_LENGTH: f32 = 0.2;

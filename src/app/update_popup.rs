@@ -68,7 +68,7 @@ impl UpdatePopup {
 pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
     app.update.poll();
     // It waits its turn behind the Roblox key popup and any question about unsaved work.
-    let blocked = app.connect.is_open() || app.leaving.is_some() || app.loader.is_covering();
+    let blocked = app.connect.is_open() || app.by_id.is_open() || app.leaving.is_some() || app.loader.is_covering();
     let was_showing = app.update.showing;
     app.update.showing = app.update.found.is_some() && !app.update.dismissed && !blocked;
     let Some(release) = app.update.found.as_ref().filter(|_| app.update.showing) else {
