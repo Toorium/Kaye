@@ -65,7 +65,8 @@ $headers = @{
 }
 
 & (Join-Path $PSScriptRoot 'build-installer.ps1')
-$release = Join-Path $env:LOCALAPPDATA 'kaye-release-target\release'
+. (Join-Path $PSScriptRoot 'release-target.ps1')
+$release = Join-Path (Get-ReleaseTarget $project) 'release'
 $msi = Join-Path $project "dist\Kaye-$version.msi"
 # Each file of an update: where it goes beside kaye.exe, and where this build left it.
 $shipped = @(
