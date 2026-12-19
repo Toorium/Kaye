@@ -541,6 +541,7 @@ fn capture_key(app: &mut KayeApp, ctx: &egui::Context) {
 enum Setup {
     ClaudeCode,
     ClaudeDesktop,
+    Codex,
 }
 
 /// How long what Copy Setup says stays up.
@@ -613,6 +614,9 @@ fn system(app: &mut KayeApp, ui: &mut Ui) {
             if ui.button("For Claude Desktop").clicked() {
                 setup = Some(Setup::ClaudeDesktop);
             }
+            if ui.button("For ChatGPT and Codex").clicked() {
+                setup = Some(Setup::Codex);
+            }
         });
     });
     for (text, color) in copied.map(|note| (note.to_string(), theme::text_dim())).into_iter().chain(ai_status) {
@@ -634,6 +638,10 @@ fn system(app: &mut KayeApp, ui: &mut Ui) {
             Setup::ClaudeDesktop => (
                 crate::mcp::claude_desktop_setup(&exe, port),
                 "Copied. In Claude Desktop, open Settings > Developer > Edit Config, put it in that file (inside mcpServers, if it has other servers), and restart Claude.",
+            ),
+            Setup::Codex => (
+                crate::mcp::codex_setup(&exe, port),
+                "Copied. Put it at the end of config.toml in the .codex folder in your user folder, then restart ChatGPT. The ChatGPT app, the Codex CLI and Codex in editors all read that file.",
             ),
         };
         ui.ctx().copy_text(text);

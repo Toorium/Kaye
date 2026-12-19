@@ -352,6 +352,10 @@ fn setup_text_starts_the_bridge() {
     let desktop: Value = serde_json::from_str(&mcp::claude_desktop_setup(exe, 5000)).unwrap();
     assert_eq!(desktop["mcpServers"]["kaye"]["command"], r"C:\Program Files\Kaye\kaye.exe");
     assert_eq!(desktop["mcpServers"]["kaye"]["args"], json!(["--mcp", "--port", "5000"]));
+    assert_eq!(mcp::codex_setup(exe, mcp::DEFAULT_PORT), "[mcp_servers.kaye]\ncommand = 'C:\\Program Files\\Kaye\\kaye.exe'\nargs = ['--mcp']\n");
+    assert!(mcp::codex_setup(exe, 5000).ends_with("args = ['--mcp', '--port', '5000']\n"));
+    let odd = mcp::codex_setup(Path::new(r"C:\Kaye's\kaye.exe"), mcp::DEFAULT_PORT);
+    assert!(odd.contains(r#"command = "C:\\Kaye's\\kaye.exe""#), "{odd}");
     let args: Vec<String> = ["--mcp", "--port", "5000"].map(String::from).to_vec();
     assert_eq!(mcp::port_from(&args), Some(5000));
     assert_eq!(mcp::port_from(&args[..1]), None);
@@ -361,6 +365,7 @@ fn setup_text_starts_the_bridge() {
 fn ai_apps_get_short_names() {
     assert_eq!(mcp::client_label("claude-code", Some("Claude Code CLI")), "Claude Code");
     assert_eq!(mcp::client_label("claude-ai", None), "Claude");
+    assert_eq!(mcp::client_label("codex-mcp-client", Some("Codex")), "Codex");
     assert_eq!(mcp::client_label("some-app", Some("Some App")), "Some App");
     assert_eq!(mcp::client_label("x\u{7}y", None), "xy");
     assert_eq!(mcp::client_label("  ", None), "An AI app");

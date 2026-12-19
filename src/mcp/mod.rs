@@ -80,6 +80,7 @@ pub fn client_label(name: &str, title: Option<&str>) -> String {
     let known = match name {
         "claude-code" => Some("Claude Code"),
         "claude-ai" => Some("Claude"),
+        "codex-mcp-client" => Some("Codex"),
         _ => None,
     };
     let label = known.map(str::to_string).or_else(|| title.map(str::to_string)).unwrap_or_else(|| name.to_string());
@@ -112,6 +113,30 @@ pub fn claude_desktop_setup(exe: &Path, port: u16) -> String {
         }
     });
     serde_json::to_string_pretty(&setup).unwrap_or_default()
+}
+
+/// What goes in Codex's `config.toml`, which the ChatGPT app, the Codex CLI and Codex in editors all read.
+pub fn codex_setup(exe: &Path, port: u16) -> String {
+    let args: Vec<String> = bridge_args(port).iter().map(|a| toml_string(a)).collect();
+    format!("[mcp_servers.kaye]\ncommand = {}\nargs = [{}]\n", toml_string(&exe.display().to_string()), args.join(", "))
+}
+
+/// A TOML string: single quotes where nothing needs escaping, as a Windows path never does, and double quotes otherwise.
+fn toml_string(text: &str) -> String {
+    if !text.contains('\'') && !text.chars().any(char::is_control) {
+        return format!("'{text}'");
+    }
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// The port given after `--port`, if any.
