@@ -842,9 +842,22 @@ fn bone_moves(app: &KayeApp, rig: RigId, mesh: &RobloxMesh, names: &mut HashMap<
     moves.iter().any(Option::is_some).then_some(moves)
 }
 
-/// The rig's parts, ready to draw. `plain` leaves off every highlight, for a camera
-/// showing the scene as it really is.
-fn part_items(app: &KayeApp, plain: bool) -> PartDraws {
+/// How parts are drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartLook {
+    /// As the 3D view shows them while working, with highlights and outlines.
+    Working,
+    /// As a camera in the scene sees them, with nothing that isn't in the game.
+    Camera,
+    /// For an AI app's picture: no highlights, but the 3D view's outlines, so each part
+    /// stands apart.
+    Picture,
+}
+
+/// The rig's parts, ready to draw. Anything but `PartLook::Working` leaves off every
+/// highlight, and shows parts even when the 3D view has them turned off.
+fn part_items(app: &KayeApp, part_look: PartLook) -> PartDraws {
+    let plain = part_look != PartLook::Working;
     let scene = &app.scene;
     let hovered_bone = match app.hover {
         Selection::Bone(b) => Some(b),
@@ -863,7 +876,8 @@ fn part_items(app: &KayeApp, plain: bool) -> PartDraws {
     let look = &app.settings.viewport;
     let shaded = look.shading == Shading::Shaded;
     // Roblox parts have no outlines, so the shaded mode leaves them off.
-    let plain_edge = Vec4::new(0.0, 0.0, 0.0, if shaded || plain { 0.0 } else { look.part_edges });
+    let outlined = !shaded && part_look != PartLook::Camera;
+    let plain_edge = Vec4::new(0.0, 0.0, 0.0, if outlined { look.part_edges } else { 0.0 });
     let clay = look.clay.map(|c| c as f32 / 255.0);
 
     let mut draws = PartDraws::default();
@@ -1150,7 +1164,7 @@ fn build_frame(app: &KayeApp, rect: Rect, ppp: f32) -> FrameInput {
     let bone_color = linear_rgb(look.bone_color).extend(1.0);
     let link_color = linear_rgb(look.link_color).extend(1.0);
     let no_edge = Vec4::ZERO;
-    let mut parts = part_items(app, false);
+    let mut parts = part_items(app, PartLook::Working);
     add_ghosts(app, &mut parts);
 
     // Links first, then bones, then joints, so each covers the end of the last.
@@ -1256,7 +1270,7 @@ fn build_frame(app: &KayeApp, rect: Rect, ppp: f32) -> FrameInput {
 
 /// The scene as a camera sees it: parts only, with nothing that isn't in the game.
 fn camera_frame(app: &KayeApp, picture: Rect, ppp: f32, view: ThroughView) -> FrameInput {
-    let parts = part_items(app, true);
+    let parts = part_items(app, PartLook::Camera);
     FrameInput {
         size: [(picture.width() * ppp).round() as u32, (picture.height() * ppp).round() as u32],
         view_proj: view.view_proj(picture.aspect_ratio()),
@@ -1271,6 +1285,29 @@ fn camera_frame(app: &KayeApp, picture: Rect, ppp: f32, view: ThroughView) -> Fr
         skinned: parts.skinned,
         bones_on_top: false,
         style: scene_style(app),
+    }
+}
+
+/// The scene from `camera`, for a picture an AI app asked for: parts only, outlined as in
+/// the 3D view, on the view's own background.
+pub(super) fn picture_frame(app: &KayeApp, camera: &crate::camera::OrbitCamera, size: [u32; 2]) -> FrameInput {
+    let parts = part_items(app, PartLook::Picture);
+    let mut style = scene_style(app);
+    style.background_alpha = 1.0;
+    FrameInput {
+        size,
+        view_proj: camera.view_proj(size[0] as f32 / size[1].max(1) as f32),
+        eye: camera.eye(),
+        grid_y: app.view.show_grid_floor_y,
+        grid_fade: (camera.dist * 7.0).max(70.0),
+        parts: parts.items,
+        bones: Vec::new(),
+        meshes: parts.meshes,
+        textures: parts.textures,
+        material_maps: parts.material_maps,
+        skinned: parts.skinned,
+        bones_on_top: false,
+        style,
     }
 }
 

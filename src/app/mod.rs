@@ -1,5 +1,6 @@
 //! Application state, actions and keyboard shortcuts.
 
+mod ai;
 mod breakdown;
 mod by_id;
 mod chrome;
@@ -445,6 +446,8 @@ pub struct KayeApp {
     /// Roblox's refusal of the key has been shown, so it isn't said on every asset.
     key_warned: bool,
     plugins: Option<Plugins>,
+    /// AI apps working in Kaye over MCP, see `ai.rs`.
+    pub ai: ai::Ai,
     pub scroll_to_selection: bool,
     pub viewport_rect: Rect,
     /// The bones showing a motion path.
@@ -598,6 +601,7 @@ impl KayeApp {
             rest_pose: RefCell::new(None),
             key_warned: false,
             plugins: None,
+            ai: ai::Ai::default(),
             scroll_to_selection: false,
             viewport_rect: Rect::NOTHING,
             motion_paths: Vec::new(),
@@ -665,40 +669,54 @@ impl KayeApp {
         let Some(mut plugins) = self.plugins.take() else {
             return;
         };
-        // A plugin can take anything out, so what's left gets counted again.
+        let result = self.run_workspace("Run plugin", |workspace| {
+            let (back, result) = plugins.run(command, std::mem::take(workspace));
+            *workspace = back;
+            result
+        });
+        self.plugins = Some(plugins);
+        if let Err(error) = result {
+            self.toast(ToastKind::Error, error);
+        }
+    }
+
+    /// Hands the scene and keys to `run` as a plugin `Workspace`, and makes whatever it did
+    /// one undo step called `label`. If it fails, nothing it did stays. Plugins and AI apps
+    /// both change the work this way.
+    pub fn run_workspace<T>(&mut self, label: &str, run: impl FnOnce(&mut Workspace) -> Result<T, String>) -> Result<T, String> {
+        // Anything can be taken out, so what's left gets counted again.
         self.counts.set(None);
         self.pause();
         self.settle_edits();
         let before = (self.scene.rig_state(), self.animation.clone());
         let old_poses: Vec<Xf> = self.scene.bones.iter().map(|b| b.pose).collect();
         let selected = self.key_targets();
-        let rig = self.focused_rig();
-        let workspace = Workspace {
+        let old_rig = self.focused_rig();
+        let mut workspace = Workspace {
             scene: std::mem::take(&mut self.scene),
             animation: std::mem::take(&mut self.animation),
             selected,
-            rig,
+            rig: old_rig,
             frame: self.whole_frame(),
             messages: Vec::new(),
         };
-        let (workspace, result) = plugins.run(command, workspace);
-        self.plugins = Some(plugins);
-        self.scene = workspace.scene;
-        self.animation = workspace.animation;
-        for message in workspace.messages {
+        let result = run(&mut workspace);
+        let Workspace { scene, animation, rig, frame, messages, .. } = workspace;
+        self.scene = scene;
+        self.animation = animation;
+        for message in messages {
             self.toast(ToastKind::Warning, message);
         }
-        if let Err(error) = result {
-            self.toast(ToastKind::Error, error);
+        if result.is_err() {
             self.scene.restore_rig_state(&before.0);
             self.animation = before.1;
             for (bone, pose) in old_poses.into_iter().enumerate() {
                 self.scene.bones[bone].pose = pose;
             }
             self.show_frame();
-            return;
+            return result;
         }
-        self.frame = workspace.frame as f32;
+        self.frame = frame as f32;
         let changes: Vec<PoseChange> = old_poses
             .into_iter()
             .enumerate()
@@ -707,9 +725,34 @@ impl KayeApp {
             .collect();
         let after = (self.scene.rig_state(), self.animation.clone());
         if !changes.is_empty() || after != before {
-            self.history.push_all("Run plugin", changes, before, after);
+            self.history.push_all(label, changes, before, after);
         }
+        // The rig it worked on comes into focus, as clicking it would.
+        if let Some(rig) = rig.filter(|r| Some(*r) != old_rig && self.scene.rigs.get(*r).is_some_and(|d| !d.removed)) {
+            self.select(Selection::Rig(rig));
+        }
+        self.sync_animations();
+        self.drop_removed_selection();
         self.prune_selected_keys();
+        result
+    }
+
+    /// Lends the scene and keys to `look` as a plugin `Workspace`, for something that only
+    /// reads them, so nothing is paused or settled and there's no undo step.
+    pub fn peek_workspace<T>(&mut self, look: impl FnOnce(&mut Workspace) -> T) -> T {
+        let (selected, rig, frame) = (self.key_targets(), self.focused_rig(), self.whole_frame());
+        let mut workspace = Workspace {
+            scene: std::mem::take(&mut self.scene),
+            animation: std::mem::take(&mut self.animation),
+            selected,
+            rig,
+            frame,
+            messages: Vec::new(),
+        };
+        let answer = look(&mut workspace);
+        self.scene = workspace.scene;
+        self.animation = workspace.animation;
+        answer
     }
 
     pub fn is_importing(&self) -> bool {
@@ -1191,18 +1234,22 @@ impl KayeApp {
         let Some(path) = pick_export_path(&name).map(export::with_extension) else {
             return;
         };
+        if let Err(message) = self.write_export(&path, rig, pack) {
+            self.toast(ToastKind::Error, format!("{name} couldn't be exported: {message}"));
+        }
+    }
+
+    /// Writes a rig out for Roblox, packed one of the ways Export offers.
+    pub fn write_export(&mut self, path: &Path, rig: RigId, pack: export::Pack) -> Result<(), String> {
         self.animation.store_range();
-        let written = match pack {
-            export::Pack::Rig => export::write_model(&path, &self.scene, &self.animation, rig),
-            export::Pack::Keyframe => export::write_all_animations(&path, &self.scene, &self.animation, rig),
+        match pack {
+            export::Pack::Rig => export::write_model(path, &self.scene, &self.animation, rig),
+            export::Pack::Keyframe => export::write_all_animations(path, &self.scene, &self.animation, rig),
             export::Pack::CurrentKeyframe => {
                 let mut world = self.scene.clone();
                 let current = self.animation.active_clip(rig).map_or_else(|| self.animation.clone(), |clip| self.animation.playing_clip(&mut world, clip));
-                export::write_animation(&path, &world, &current, rig)
+                export::write_animation(path, &world, &current, rig)
             }
-        };
-        if let Err(message) = written {
-            self.toast(ToastKind::Error, format!("{name} couldn't be exported: {message}"));
         }
     }
 
@@ -3371,7 +3418,7 @@ impl KayeApp {
             return;
         }
         // An open menu owns the keyboard, so Esc closes it instead of deselecting.
-        let blocked = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.prefs.capturing.is_some() || self.leaving.is_some() || self.connect.is_open() || self.by_id.is_open() || self.update.is_showing() || self.timeline.is_typing();
+        let blocked = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.prefs.capturing.is_some() || self.leaving.is_some() || self.connect.is_open() || self.by_id.is_open() || self.update.is_showing() || self.ai.is_asking() || self.timeline.is_typing();
         if blocked || timeline::scaling_keys(self, ctx) || breakdown::keys(self, ctx) {
             return;
         }
@@ -3773,6 +3820,7 @@ impl eframe::App for KayeApp {
             self.handle_shortcuts(&ctx);
         }
         self.tick_playback(&ctx);
+        ai::poll(self, &ctx, frame.wgpu_render_state());
         if self.home.open {
             sounds::silence(self);
         } else {

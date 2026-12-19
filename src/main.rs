@@ -54,6 +54,13 @@ fn wgpu_options(settings: &Settings, backends: Option<Backends>) -> WgpuConfigur
 
 fn main() -> eframe::Result {
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // An AI app starts Kaye this way, as the bridge to the open window, see src/mcp. It has
+    // no window of its own, and leaves settings, files and the registry alone.
+    #[cfg(not(target_os = "android"))]
+    if args.first().is_some_and(|a| a == "--mcp") {
+        let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        kaye::mcp::bridge::run(&args);
+    }
     // Kaye starts itself this way to update, see src/update.rs.
     if args.first().is_some_and(|a| a == "--update") {
         let parent = args.get(1).and_then(|a| a.to_str()).and_then(|a| a.parse().ok());

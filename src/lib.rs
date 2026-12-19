@@ -20,6 +20,7 @@ pub mod import;
 pub mod library;
 pub mod materials;
 pub mod math;
+pub mod mcp;
 pub mod media;
 pub mod modifiers;
 pub mod onion;

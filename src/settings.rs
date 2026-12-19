@@ -342,6 +342,10 @@ pub struct SystemSettings {
     pub undo_steps: usize,
     /// An Open Cloud key with the `legacy-asset:manage` scope, for real meshes.
     pub roblox_api_key: String,
+    /// Lets AI apps such as Claude Code work in Kaye, see `mcp`. Off until turned on.
+    pub ai_apps: bool,
+    /// The port on 127.0.0.1 that AI apps reach Kaye at.
+    pub ai_port: u16,
 }
 
 impl Default for SystemSettings {
@@ -356,6 +360,8 @@ impl Default for SystemSettings {
             playback_fps_limit: 0,
             undo_steps: 256,
             roblox_api_key: String::new(),
+            ai_apps: false,
+            ai_port: crate::mcp::DEFAULT_PORT,
         }
     }
 }

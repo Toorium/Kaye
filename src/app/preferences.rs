@@ -536,9 +536,27 @@ fn capture_key(app: &mut KayeApp, ctx: &egui::Context) {
     }
 }
 
+/// Which AI app Copy Setup is for.
+#[derive(Clone, Copy)]
+enum Setup {
+    ClaudeCode,
+    ClaudeDesktop,
+}
+
+/// How long what Copy Setup says stays up.
+const COPIED_FOR: std::time::Duration = std::time::Duration::from_secs(8);
+
 fn system(app: &mut KayeApp, ui: &mut Ui) {
     let device = app.gpu_name.clone();
     let running = app.gpu_backend.clone();
+    let ai_status = match (app.ai.port(), app.ai.clients(), &app.ai.problem) {
+        (_, _, Some(problem)) => Some((problem.clone(), theme::warning())),
+        (Some(_), clients, _) if !clients.is_empty() => Some((format!("{} connected", clients.join(", ")), theme::accent())),
+        (Some(port), _, _) => Some((format!("Listening on 127.0.0.1:{port}, for this computer only"), theme::text_dim())),
+        (None, _, _) => None,
+    };
+    let copied = app.ai.copied.filter(|(_, when)| when.elapsed() < COPIED_FOR).map(|(note, _)| note);
+    let mut setup = None;
     let s = &mut app.settings.system;
     heading(ui, "Graphics");
     row(ui, "Device", |ui| ui.label(RichText::new(device).color(theme::text_dim())));
@@ -580,6 +598,26 @@ fn system(app: &mut KayeApp, ui: &mut Ui) {
         theme::raised(ui);
         get_key = ui.button("Get a Key...").clicked();
     });
+    // See src/mcp: an AI app reaches Kaye through `kaye --mcp`, which Copy Setup sets up.
+    heading(ui, "AI Apps");
+    toggle(ui, "Let AI Apps Work in Kaye", &mut s.ai_apps);
+    row(ui, "Port", |ui| {
+        ui.add_sized([60.0, 20.0], egui::DragValue::new(&mut s.ai_port).range(1024..=65535));
+    });
+    row(ui, "Connect", |ui| {
+        theme::raised(ui);
+        ui.menu_button("Copy Setup", |ui| {
+            if ui.button("For Claude Code").clicked() {
+                setup = Some(Setup::ClaudeCode);
+            }
+            if ui.button("For Claude Desktop").clicked() {
+                setup = Some(Setup::ClaudeDesktop);
+            }
+        });
+    });
+    for (text, color) in copied.map(|note| (note.to_string(), theme::text_dim())).into_iter().chain(ai_status) {
+        row(ui, "", |ui| ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap()));
+    }
     if reset(ui) {
         // A key is something someone went and got, not a preference to put back.
         let key = std::mem::take(&mut s.roblox_api_key);
@@ -587,5 +625,18 @@ fn system(app: &mut KayeApp, ui: &mut Ui) {
     }
     if get_key {
         app.connect.ask(&app.settings.system.roblox_api_key);
+    }
+    if let Some(setup) = setup {
+        let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("kaye.exe"));
+        let port = app.settings.system.ai_port;
+        let (text, note) = match setup {
+            Setup::ClaudeCode => (crate::mcp::claude_code_setup(&exe, port), "Copied. Paste it into a terminal and run it, then start Claude Code."),
+            Setup::ClaudeDesktop => (
+                crate::mcp::claude_desktop_setup(&exe, port),
+                "Copied. In Claude Desktop, open Settings > Developer > Edit Config, put it in that file (inside mcpServers, if it has other servers), and restart Claude.",
+            ),
+        };
+        ui.ctx().copy_text(text);
+        app.ai.copied = Some((note, std::time::Instant::now()));
     }
 }

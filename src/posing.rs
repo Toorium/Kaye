@@ -122,7 +122,7 @@ fn mirror_vector(v: Vec3) -> Vec3 {
 }
 
 /// Where the rig stands and how it's turned, which the mirror is measured from.
-fn rig_space(scene: &Scene, rig: RigId) -> Xf {
+pub fn rig_space(scene: &Scene, rig: RigId) -> Xf {
     let standing_on = scene.rigs[rig].parts.iter().find(|p| scene.parts[**p].drive == Drive::Root);
     standing_on.map_or(Xf::IDENTITY, |p| scene.parts[*p].world)
 }

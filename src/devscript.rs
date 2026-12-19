@@ -11,6 +11,8 @@
 //!   type <text>          the letters a key press types, which `key` leaves out
 //!   close               asks to close, as the window's X button does
 //!   quit                 closes without asking about unsaved work
+//!   waitfile <file>      waits until the file is there, such as one a test program writes
+//!                        when it's ready for the next step
 //!
 //! A scripted run's window opens off the screen, unless `KAYE_DEV_SHOW` is set to watch it.
 //!
@@ -90,6 +92,13 @@ impl DevScript {
         let Some(line) = self.lines.pop_front() else {
             return;
         };
+        if let Some(file) = line.strip_prefix("waitfile ") {
+            if !Path::new(file.trim()).exists() {
+                self.lines.push_front(line);
+                self.wait = 5;
+                return;
+            }
+        }
         println!("[script] {line}");
         let parts: Vec<&str> = line.split_whitespace().collect();
         let number = |i: usize| parts.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
@@ -184,6 +193,7 @@ impl DevScript {
                 });
             }
             "close" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            "waitfile" => {}
             "quit" => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

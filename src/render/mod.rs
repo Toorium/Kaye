@@ -169,6 +169,8 @@ struct Target {
     depth_view: wgpu::TextureView,
     /// The last step on OpenGL, which can't see one texture as both formats.
     encode: Option<EncodeStep>,
+    /// The finished picture egui shows, which `read_pixels` copies out.
+    shown: wgpu::Texture,
 }
 
 /// Draws the finished picture into the texture egui shows, encoding it on the way.
@@ -797,16 +799,18 @@ impl ViewportRenderer {
         // Stored as plain Unorm because that is what egui samples, but rendered
         // through an sRGB view so blending and MSAA resolve happen in linear.
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let (resolved_view, sample_view, encode) = if rs.adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::VIEW_FORMATS) {
-            let resolved = color("kaye viewport", COLOR_STORAGE, usage, &[COLOR_TARGET]);
+        let shown_usage = usage | wgpu::TextureUsages::COPY_SRC;
+        let (resolved_view, sample_view, encode, shown_texture) = if rs.adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::VIEW_FORMATS) {
+            let resolved = color("kaye viewport", COLOR_STORAGE, shown_usage, &[COLOR_TARGET]);
             let view = resolved.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(COLOR_TARGET),
                 ..Default::default()
             });
-            (view, resolved.create_view(&Default::default()), None)
+            (view, resolved.create_view(&Default::default()), None, resolved)
         } else {
             let drawn = color("kaye viewport", COLOR_TARGET, usage, &[]).create_view(&Default::default());
-            let shown = color("kaye viewport shown", COLOR_STORAGE, usage, &[]).create_view(&Default::default());
+            let shown_texture = color("kaye viewport shown", COLOR_STORAGE, shown_usage, &[]);
+            let shown = shown_texture.create_view(&Default::default());
             let pipeline = self.encode_pipeline.get_or_insert_with(|| EncodePipeline::new(device, &self.shader));
             let source = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("kaye encode source"),
@@ -816,7 +820,7 @@ impl ViewportRenderer {
                     resource: wgpu::BindingResource::TextureView(&drawn),
                 }],
             });
-            (drawn, shown.clone(), Some(EncodeStep { shown, source }))
+            (drawn, shown.clone(), Some(EncodeStep { shown, source }), shown_texture)
         };
         let samples = self.samples;
         let attachment = |label: &str, format: wgpu::TextureFormat| {
@@ -849,7 +853,62 @@ impl ViewportRenderer {
             msaa_view,
             depth_view,
             encode,
+            shown: shown_texture,
         });
+    }
+
+    /// Copies the last picture drawn back from the graphics card, waiting for it. The
+    /// colors are as they're shown, already encoded for the screen.
+    pub fn read_pixels(&self, rs: &egui_wgpu::RenderState) -> Option<image::RgbaImage> {
+        let target = self.target.as_ref()?;
+        let [width, height] = target.size;
+        let row = width * 4;
+        let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = rs.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("kaye picture"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = rs.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("kaye picture") });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target.shown,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        rs.queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        rs.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        rx.recv().ok()?.ok()?;
+        let mut pixels = Vec::with_capacity((row * height) as usize);
+        {
+            let mapped = slice.get_mapped_range().ok()?;
+            for line in mapped.chunks(padded as usize).take(height as usize) {
+                pixels.extend_from_slice(&line[..row as usize]);
+            }
+        }
+        buffer.unmap();
+        image::RgbaImage::from_raw(width, height, pixels)
     }
 
     /// Sends anything new to the graphics card. Meshes join the shared buffers, which

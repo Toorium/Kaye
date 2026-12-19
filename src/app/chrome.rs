@@ -893,6 +893,7 @@ pub fn status_bar(app: &mut KayeApp, ui: &mut Ui) {
             ui.add(Label::new(RichText::new(path).small().color(theme::text_dim())).truncate());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).small().color(theme::text_faint()));
+                ai_sign(app, ui);
                 // After Later, the update stays a click away until Kaye closes.
                 if let Some(version) = app.update.waiting().map(str::to_string) {
                     divider(ui, 12.0);
@@ -911,6 +912,27 @@ pub fn status_bar(app: &mut KayeApp, ui: &mut Ui) {
             });
         });
     });
+}
+
+/// Shows while an AI app is connected over MCP, or when AI Apps is on but can't listen.
+/// Laid out right to left, like the rest of its side of the bar.
+fn ai_sign(app: &KayeApp, ui: &mut Ui) {
+    let clients = app.ai.clients();
+    let (text, color, tip) = if !clients.is_empty() {
+        let who = clients.join(", ");
+        let last = app.ai.last.as_ref().map_or_else(String::new, |last| format!("\n\nLast: {last}"));
+        let tip = format!("{who} can work in Kaye. Each change it makes is one undo step.\nTurn this off in Preferences > System > AI Apps.{last}");
+        (format!("{who} connected"), theme::accent(), tip)
+    } else if let Some(problem) = &app.ai.problem {
+        ("AI Apps can't connect".to_string(), theme::warning(), problem.clone())
+    } else {
+        return;
+    };
+    divider(ui, 12.0);
+    let label = ui.label(RichText::new(text).small().color(color));
+    let (dot, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
+    ui.painter().circle_filled(dot.center(), 3.0, color);
+    label.on_hover_text(tip);
 }
 
 pub fn windows(app: &mut KayeApp, ctx: &egui::Context) {
