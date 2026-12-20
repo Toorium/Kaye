@@ -1,12 +1,12 @@
 {
-    "version":  "0.1.7",
-    "notes":  "New: sounds on the timeline, a Spring modifier for hair, tails and capes, animation priority and markers in exports, a Breakdown slider, scaling keys, inserting and removing frames, preview ranges, key types and Stepped Preview, selection sets, motion paths you can drag, importing animations by ID or from the Curve Editor, and copying an animation to another rig, even from R6 to R15. It also fixes 37 bugs. Projects that use Spring need this version or newer.",
+    "version":  "0.1.8",
+    "notes":  "New: Foot Lock. Pick a foot or hand and press L, and it stays exactly where it is while the body moves, until you let it go. AI apps such as Claude Code, Claude Desktop, ChatGPT and Codex can now work in Kaye through MCP: turn it on in Preferences \u003e System \u003e AI Apps, then use Copy Setup to connect one. It also fixes backward knees when adding IK to a character facing the other way, IK/FK and Unparent switches changing earlier frames, IK and Unparent not working together, and IK making a posed R15 limb jump.",
     "files":  [
                   {
                       "path":  "kaye.exe",
-                      "size":  45234176,
-                      "sha256":  "d9d9040a774e221e225e4b6549c7381994158ef5a1b4af407987f296988edfca",
-                      "url":  "https://github.com/Toorium/Kaye/releases/download/v0.1.7/kaye.exe"
+                      "size":  48330240,
+                      "sha256":  "0cdbfcb5ca871d89899af81c9f933d1da637055ac0d19c1607ca7b311b56d8df",
+                      "url":  "https://github.com/Toorium/Kaye/releases/download/v0.1.8/kaye.exe"
                   }
               ]
 }
