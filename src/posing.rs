@@ -6,7 +6,7 @@ use glam::{Quat, Vec3};
 use crate::animation::{Animation, EaseStyle, Easing, FrameNumber, Key, KeyId, changed_channels};
 use crate::dynamics;
 use crate::math::Xf;
-use crate::modifiers::{self, ModifierKind};
+use crate::modifiers::{self, LOCK_KIND, Modifier, ModifierKind};
 use crate::scene::{BoneId, Drive, RigId, Scene};
 
 /// One bone's pose on the clipboard. The name is what finds it on another rig.
@@ -230,11 +230,139 @@ pub fn mirror_keys(scene: &Scene, animation: &Animation, keys: &[KeyId]) -> Vec<
     out
 }
 
+/// How far a foot can stray and still count as standing in one place, in studs and radians.
+const STANDING: (f32, f32) = (0.01, 0.01);
+
+/// Every bone's pose and extra number, to see what a switch changed.
+fn state_of(scene: &Scene) -> Vec<(Xf, f32)> {
+    scene.bones.iter().map(|b| (b.pose, b.value)).collect()
+}
+
+/// Keys everything a switch changed as one step on `frame`, so the frames before stay as
+/// they were. This goes ahead of changing any later keys, which the step reads.
+fn key_switch(scene: &Scene, animation: &mut Animation, before: &[(Xf, f32)], frame: FrameNumber) {
+    for (bone, &(pose, value)) in before.iter().enumerate() {
+        let now = &scene.bones[bone];
+        if !now.pose.approx_eq(pose) || now.value != value {
+            animation.key_step(bone, frame, pose, value, now.pose, now.value);
+        }
+    }
+}
+
+/// Switches a limb between IK and FK, see `modifiers::switch_ik`, keyed on this frame when
+/// there is one.
+pub fn switch_ik(scene: &mut Scene, animation: &mut Animation, index: usize, on: bool, keyed: Option<FrameNumber>) {
+    let ModifierKind::Ik(ik) = scene.modifiers[index].kind else {
+        return;
+    };
+    let before = state_of(scene);
+    modifiers::switch_ik(scene, index, on);
+    if let Some(frame) = keyed {
+        key_switch(scene, animation, &before, frame);
+        // The target's later keys were made for the old setting, and would ease back.
+        animation.carry_switch(ik.target, frame, before[ik.target].1, scene.bones[ik.target].value, Xf::IDENTITY);
+    }
+}
+
+/// Switches a bone between Parent and Unparent, see `modifiers::switch_unparent`, keyed on
+/// this frame when there is one.
+pub fn switch_unparent(scene: &mut Scene, animation: &mut Animation, index: usize, on: bool, keyed: Option<FrameNumber>) {
+    let bone = scene.modifiers[index].bone;
+    let before = state_of(scene);
+    let change = modifiers::switch_unparent(scene, index, on);
+    if let Some(frame) = keyed {
+        key_switch(scene, animation, &before, frame);
+        animation.carry_switch(bone, frame, before[bone].1, scene.bones[bone].value, change);
+    }
+}
+
+/// Locks the ends of these limbs where they are, or lets them go, with nothing moving, see
+/// `modifiers::switch_lock`. A limb that's never been locked gets its Foot Lock here. Keyed
+/// on this frame when there is one, so a lock lasts from where it closed to where it opens.
+pub fn set_locks(scene: &mut Scene, animation: &mut Animation, tips: &[BoneId], on: bool, keyed: Option<FrameNumber>) {
+    for tip in tips {
+        if on {
+            lock(scene, animation, *tip, keyed);
+        } else if let Some(index) = modifiers::lock_of(scene, *tip) {
+            unlock(scene, animation, index, keyed);
+        }
+    }
+}
+
+fn lock(scene: &mut Scene, animation: &mut Animation, tip: BoneId, keyed: Option<FrameNumber>) {
+    let rig = scene.bones[tip].rig;
+    let since = keyed.map(|frame| standing_since(scene, animation, tip, frame));
+    let had = modifiers::lock_of(scene, tip);
+    let target = modifiers::lock_target(scene, tip).unwrap_or_else(|| modifiers::add_lock(scene, tip));
+    let before = (scene.bones[target].pose, if had.is_some() { scene.bones[target].value } else { 0.0 });
+    if let Some(index) = had {
+        modifiers::switch_lock(scene, index, true);
+    }
+    // With nothing keyed and nothing before it to leave alone, it just holds all the way along.
+    if let Some(since) = since.filter(|since| *since > animation.range_of(rig).0 || animation.tracks.contains_key(&target)) {
+        animation.key_lock(rig, target, since, before, (scene.bones[target].pose, 1.0));
+    }
+}
+
+fn unlock(scene: &mut Scene, animation: &mut Animation, index: usize, keyed: Option<FrameNumber>) {
+    let Some(target) = scene.modifiers[index].influence_bone() else {
+        return;
+    };
+    let before = state_of(scene);
+    modifiers::switch_lock(scene, index, false);
+    let Some(frame) = keyed else {
+        return;
+    };
+    animation.key_lock(scene.bones[target].rig, target, frame, before[target], (scene.bones[target].pose, 0.0));
+    let moved = |bone: &BoneId| *bone != target && !scene.bones[*bone].pose.approx_eq(before[*bone].0);
+    let limb: Vec<(BoneId, Xf, Xf)> = (0..before.len()).filter(moved).map(|b| (b, before[b].0, scene.bones[b].pose)).collect();
+    for (bone, was, now) in &limb {
+        let value = scene.bones[*bone].value;
+        animation.key_step(*bone, frame, *was, value, *now, value);
+    }
+    animation.ease_back(&limb, frame);
+}
+
+/// The first frame of the stretch a foot has been standing in one place for, up to `frame`.
+/// A lock reaches back that far. It changes nothing there now, but moving the body on
+/// `frame` afterward moves it over the frames before too, and the foot has to stay put there.
+/// A foot that was let go and hasn't moved since is free on purpose, so that isn't covered.
+fn standing_since(scene: &Scene, animation: &Animation, tip: BoneId, frame: FrameNumber) -> FrameNumber {
+    let first = animation.range_of(scene.bones[tip].rig).0;
+    let place = scene.bones[tip].frame;
+    let mut world = scene.clone();
+    let mut since = frame;
+    for at in (first..=frame).rev() {
+        animation.apply(&mut world, at as f32);
+        let there = world.bones[tip].frame;
+        let strayed = there.pos.distance(place.pos) > STANDING.0 || there.rot.angle_between(place.rot) > STANDING.1;
+        if modifiers::lock_of(&world, tip).is_some_and(|i| modifiers::influence(&world, &world.modifiers[i]) > 0.0) {
+            return frame;
+        }
+        if strayed {
+            break;
+        }
+        since = at;
+    }
+    since
+}
+
 /// Turns what these modifiers do into plain keys on every frame of the animation, then
 /// takes them off, so the result plays with nothing solving it.
 pub fn bake(scene: &mut Scene, animation: &mut Animation, indices: &[usize]) {
+    let mut indices = indices.to_vec();
+    // A lock goes on top of its limb's IK, which would take the limb back from its keys.
+    for index in indices.clone() {
+        let Modifier { bone, kind, .. } = scene.modifiers[index];
+        if kind.index() == LOCK_KIND {
+            let under = (0..scene.modifiers.len()).filter(|i| scene.modifiers[*i].bone == bone && scene.modifiers[*i].kind.index() == 0);
+            indices.extend(under);
+        }
+    }
+    indices.sort_unstable();
+    indices.dedup();
     let mut baked: Vec<(BoneId, bool)> = Vec::new();
-    for index in indices {
+    for index in &indices {
         let unparent = matches!(scene.modifiers[*index].kind, ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_));
         for bone in modifiers::driven_bones(scene, *index) {
             match baked.iter_mut().find(|(b, _)| *b == bone) {
@@ -262,9 +390,7 @@ pub fn bake(scene: &mut Scene, animation: &mut Animation, indices: &[usize]) {
             keys.push((*id, frame, pose, bone.value));
         }
     }
-    let mut order = indices.to_vec();
-    order.sort_unstable();
-    for index in order.into_iter().rev() {
+    for index in indices.into_iter().rev() {
         for gone in modifiers::remove(scene, index) {
             animation.forget_gone(scene, gone);
         }

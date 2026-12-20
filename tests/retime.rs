@@ -34,7 +34,7 @@ fn keys(list: &[KeyId]) -> HashSet<KeyId> {
 
 #[test]
 fn scaling_keeps_the_motion_and_changes_how_long_it_takes() {
-    let (_, mut animation) = rig();
+    let (scene, mut animation) = rig();
     for (frame, x) in [(10, 0.0), (20, 3.0), (40, 1.0)] {
         animation.set_key(1, frame, at(x));
     }
@@ -44,7 +44,7 @@ fn scaling_keeps_the_motion_and_changes_how_long_it_takes() {
     track.keys[2].handles[0] = Some(Handles { left: [-6.0, 1.0], right: [6.0, -1.0], aligned: true });
     let picked = keys(&[(1, 10), (1, 20), (1, 40)]);
     for amount in [2.0, 0.5] {
-        let (fast, moves) = scaled(&animation, &picked, 10, amount);
+        let (fast, moves) = scaled(&scene, &animation, &picked, 10, amount);
         assert_eq!(moves[&(1, 20)], 10 + (10.0 * amount) as i32);
         for frame in 10..=40 {
             let was = animation.tracks[&1].sample(frame as f32).unwrap().pos.x;
@@ -52,17 +52,17 @@ fn scaling_keeps_the_motion_and_changes_how_long_it_takes() {
             assert!((was - now).abs() < 1e-3, "{amount} on {frame}: {was} {now}");
         }
     }
-    assert_eq!(scaled(&animation, &picked, 10, 1.0).0, animation);
+    assert_eq!(scaled(&scene, &animation, &picked, 10, 1.0).0, animation);
 }
 
 #[test]
 fn only_the_picked_keys_scale() {
-    let (_, mut animation) = rig();
+    let (scene, mut animation) = rig();
     for frame in [0, 10, 20, 30] {
         animation.set_key(1, frame, at(frame as f32));
         animation.set_key(2, frame, at(frame as f32));
     }
-    let (out, moves) = scaled(&animation, &keys(&[(1, 10), (1, 20)]), 0, 1.5);
+    let (out, moves) = scaled(&scene, &animation, &keys(&[(1, 10), (1, 20)]), 0, 1.5);
     assert_eq!(frames(&out.tracks[&1]), vec![0, 15, 30]);
     // The one it landed on is replaced.
     assert_eq!(out.tracks[&1].keys[2].pose.pos.x, 20.0);
@@ -72,15 +72,15 @@ fn only_the_picked_keys_scale() {
 
 #[test]
 fn the_key_closest_to_a_frame_keeps_it() {
-    let (_, mut animation) = rig();
+    let (scene, mut animation) = rig();
     for frame in [0, 1, 2, 3, 4] {
         animation.set_key(1, frame, at(frame as f32));
     }
     let all = keys(&[(1, 0), (1, 1), (1, 2), (1, 3), (1, 4)]);
-    let (out, _) = scaled(&animation, &all, 0, 0.5);
+    let (out, _) = scaled(&scene, &animation, &all, 0, 0.5);
     let kept: Vec<(i32, f32)> = out.tracks[&1].keys.iter().map(|k| (k.frame, k.pose.pos.x)).collect();
     assert_eq!(kept, vec![(0, 0.0), (1, 2.0), (2, 4.0)]);
-    let (out, _) = scaled(&animation, &all, 0, 0.0);
+    let (out, _) = scaled(&scene, &animation, &all, 0, 0.0);
     assert_eq!(frames(&out.tracks[&1]), vec![0]);
     assert_eq!(out.tracks[&1].keys[0].pose.pos.x, 0.0, "the key already there stays");
     assert!(out.tracks[&1].sample(0.0).unwrap().pos.x.is_finite());
@@ -88,7 +88,7 @@ fn the_key_closest_to_a_frame_keeps_it() {
 
 #[test]
 fn a_negative_amount_plays_it_backwards() {
-    let (_, mut animation) = rig();
+    let (scene, mut animation) = rig();
     for (frame, x) in [(0, 0.0), (10, 3.0), (25, -2.0), (40, 1.0)] {
         animation.set_key(1, frame, at(x));
     }
@@ -98,14 +98,14 @@ fn a_negative_amount_plays_it_backwards() {
     track.keys[2].handles[0] = Some(Handles { left: [-3.0, 0.4], right: [5.0, -1.2], aligned: false });
     track.keys[3].handles[0] = Some(Handles { left: [-4.0, 0.8], right: [4.0, -0.8], aligned: true });
     let picked = keys(&[(1, 0), (1, 10), (1, 25), (1, 40)]);
-    let (back, _) = scaled(&animation, &picked, 20, -1.0);
+    let (back, _) = scaled(&scene, &animation, &picked, 20, -1.0);
     assert_eq!(frames(&back.tracks[&1]), vec![0, 15, 30, 40]);
     for step in 0..=160 {
         let frame = step as f32 * 0.25;
         let (was, now) = (animation.tracks[&1].sample(40.0 - frame).unwrap().pos.x, back.tracks[&1].sample(frame).unwrap().pos.x);
         assert!((was - now).abs() < 2e-3, "on {frame}: {was} {now}");
     }
-    let (again, _) = scaled(&back, &keys(&[(1, 0), (1, 15), (1, 30), (1, 40)]), 20, -1.0);
+    let (again, _) = scaled(&scene, &back, &keys(&[(1, 0), (1, 15), (1, 30), (1, 40)]), 20, -1.0);
     for step in 0..=160 {
         let frame = step as f32 * 0.25;
         let (was, now) = (animation.tracks[&1].sample_with(frame, Smoothing::None).unwrap().pos.x, again.tracks[&1].sample(frame).unwrap().pos.x);
@@ -118,10 +118,10 @@ fn scaling_stops_at_the_first_frame_and_the_last() {
     let picked = keys(&[(1, 10), (1, 30)]);
     let (least, most) = scale_limits(&picked, 20, 0);
     assert!((most - 2.0).abs() < 1e-5 && (least + 2.0).abs() < 1e-5, "{least} {most}");
-    let (_, mut animation) = rig();
+    let (scene, mut animation) = rig();
     animation.set_key(1, 10, at(0.0));
     animation.set_key(1, 30, at(1.0));
-    let (out, _) = scaled(&animation, &picked, 20, most);
+    let (out, _) = scaled(&scene, &animation, &picked, 20, most);
     assert_eq!(frames(&out.tracks[&1]), vec![0, 40]);
 
     // With the playhead at the start there's no limit but the last frame.

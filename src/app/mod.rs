@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use eframe::egui_wgpu;
 use egui::Rect;
 
-use crate::animation::{ALL_CHANNELS, Animation, EaseStyle, Easing, HandleType, KeyId, KeyKind, CHANNELS};
+use crate::animation::{ALL_CHANNELS, Animation, CHANNELS, EaseStyle, Easing, FrameNumber, HandleType, KeyId, KeyKind};
 use crate::assets::{self, AssetStore, NoAsset};
 use crate::camera::{OrbitCamera, ThroughView, ViewPreset};
 use crate::dynamics::{self, MotionPaths, Replay};
@@ -1127,33 +1127,24 @@ impl KayeApp {
     }
 
     /// Makes a change that rewrites poses as well as modifiers, as one undo step. With
-    /// Auto Key on, every bone it changed is keyed as a single step on this frame, so
-    /// the frames before stay as they were.
-    fn edit_switch(&mut self, label: &str, edit: impl FnOnce(&mut Scene, &mut Animation)) {
+    /// Auto Key on, `edit` gets this frame to key it on.
+    fn edit_switch(&mut self, label: &str, edit: impl FnOnce(&mut Scene, &mut Animation, Option<FrameNumber>)) {
         self.pause();
         self.commit_open_edits();
         let before = (self.scene.rig_state(), self.animation.clone());
-        let old: Vec<(Xf, f32)> = self.scene.bones.iter().map(|b| (b.pose, b.value)).collect();
-        edit(&mut self.scene, &mut self.animation);
-        let frame = self.whole_frame();
-        let mut changes = Vec::new();
-        for (bone, (pose, value)) in old.into_iter().enumerate() {
-            let now = &self.scene.bones[bone];
-            let (new_pose, new_value) = (now.pose, now.value);
-            if new_pose.approx_eq(pose) && new_value == value {
-                continue;
-            }
-            changes.push(PoseChange { bone, before: pose, after: new_pose });
-            if self.settings.animation.auto_key {
-                self.animation.key_step(bone, frame, pose, value, new_pose, new_value);
-            }
-        }
-        if self.settings.animation.auto_key {
+        let poses: Vec<Xf> = self.scene.bones.iter().map(|b| b.pose).collect();
+        let keyed = self.settings.animation.auto_key.then(|| self.whole_frame());
+        edit(&mut self.scene, &mut self.animation, keyed);
+        let now = &self.scene.bones;
+        let changes = poses.into_iter().enumerate().map(|(bone, before)| PoseChange { bone, before, after: now[bone].pose });
+        let changes = changes.filter(|c| !c.after.approx_eq(c.before)).collect();
+        if keyed.is_some() {
             self.show_frame();
         }
         let after = (self.scene.rig_state(), self.animation.clone());
         self.history.push_all(label, changes, before, after);
         self.prune_selected_keys();
+        self.drop_removed_selection();
     }
 
     fn modifier_of(&self, bone: BoneId, kind: u8) -> Option<usize> {
@@ -1174,18 +1165,7 @@ impl KayeApp {
             return;
         };
         let label = if on { "Switch to IK" } else { "Switch to FK" };
-        let (frame, auto_key) = (self.whole_frame(), self.settings.animation.auto_key);
-        self.edit_switch(label, |scene, animation| {
-            let ModifierKind::Ik(ik) = scene.modifiers[index].kind else {
-                return;
-            };
-            let old_value = scene.bones[ik.target].value;
-            modifiers::switch_ik(scene, index, on);
-            // The target's later keys were made for the old setting, and would ease back.
-            if auto_key {
-                animation.carry_switch(ik.target, frame, old_value, scene.bones[ik.target].value, Xf::IDENTITY);
-            }
-        });
+        self.edit_switch(label, |scene, animation, keyed| posing::switch_ik(scene, animation, index, on, keyed));
     }
 
     /// Lets a bone go of its parent or takes it back, leaving it exactly where it is.
@@ -1194,13 +1174,59 @@ impl KayeApp {
             return;
         };
         let label = if on { "Unparent" } else { "Parent" };
-        let (old_value, frame, auto_key) = (self.scene.bones[bone].value, self.whole_frame(), self.settings.animation.auto_key);
-        self.edit_switch(label, |scene, animation| {
-            let change = modifiers::switch_unparent(scene, index, on);
-            if auto_key {
-                animation.carry_switch(bone, frame, old_value, scene.bones[bone].value, change);
+        self.edit_switch(label, |scene, animation, keyed| posing::switch_unparent(scene, animation, index, on, keyed));
+    }
+
+    /// The bones Foot Lock works on: every selected one with an end to hold. A target
+    /// stands for the bone it drives.
+    pub fn lockable_bones(&self) -> Vec<BoneId> {
+        let mut bones = Vec::new();
+        for bone in self.selection_bone().into_iter().chain(self.extra_bones.iter().copied()) {
+            let owner = modifiers::owner_of(&self.scene, bone);
+            if modifiers::can_lock(&self.scene, owner) && !bones.contains(&owner) {
+                bones.push(owner);
             }
-        });
+        }
+        bones
+    }
+
+    pub fn lock_is_on(&self, bone: BoneId) -> bool {
+        modifiers::lock_of(&self.scene, bone).is_some_and(|i| modifiers::is_on(&self.scene, i))
+    }
+
+    /// Whether everything Foot Lock would work on is locked, so using it lets go.
+    pub fn all_locked(&self) -> bool {
+        let bones = self.lockable_bones();
+        !bones.is_empty() && bones.iter().all(|b| self.lock_is_on(*b))
+    }
+
+    pub fn toggle_foot_lock(&mut self) {
+        let on = !self.all_locked();
+        self.set_foot_lock(&self.lockable_bones(), on);
+    }
+
+    /// Locks limbs' ends where they are or lets them go, leaving them exactly where they are.
+    pub fn set_foot_lock(&mut self, bones: &[BoneId], on: bool) {
+        let tips: Vec<BoneId> = bones.iter().copied().filter(|b| self.lock_is_on(*b) != on).collect();
+        if tips.is_empty() {
+            return;
+        }
+        if tips.iter().any(|b| modifiers::lock_of(&self.scene, *b).is_none()) {
+            self.props_tab = PropsTab::Modifiers;
+        }
+        let label = if on { "Lock foot" } else { "Unlock foot" };
+        self.edit_switch(label, |scene, animation, keyed| posing::set_locks(scene, animation, &tips, on, keyed));
+        // A lock's target hides once it lets go, so the bone it held takes over from it.
+        let picked = self.selected_bones();
+        if picked.iter().any(|b| modifiers::is_lock_target(&self.scene, *b) && modifiers::control_is_idle(&self.scene, *b)) {
+            let owners = picked.iter().map(|b| modifiers::owner_of(&self.scene, *b)).collect();
+            self.select_bones(owners, false);
+        }
+    }
+
+    pub fn add_foot_lock(&mut self, bone: BoneId) {
+        self.set_foot_lock(&[bone], true);
+        self.props_tab = PropsTab::Modifiers;
     }
 
     /// Turns a modifier's result into plain keys, and takes it off.
@@ -2910,6 +2936,11 @@ impl KayeApp {
         let before = self.animation.clone();
         let frame = self.whole_frame();
         for c in &changes {
+            // A lock is one place for as long as it's closed, so moving it moves all of that.
+            if modifiers::is_lock_target(&self.scene, c.bone) {
+                self.animation.move_lock(self.scene.bones[c.bone].rig, c.bone, frame, c.after);
+                continue;
+            }
             // Skip a key that wouldn't change the curve, as Blender's option does.
             let value = self.scene.bones[c.bone].value;
             let unneeded = only_needed && self.animation.sample(c.bone, frame as f32).is_some_and(|p| p.approx_eq(c.after));
@@ -3048,16 +3079,22 @@ impl KayeApp {
     pub fn insert_key(&mut self) {
         self.pause();
         let frame = self.whole_frame();
-        let poses: Vec<(BoneId, RigId, Xf, f32)> = self
-            .key_targets()
-            .into_iter()
-            .map(|id| (id, &self.scene.bones[id]))
-            .map(|(id, b)| (id, b.rig, b.pose, b.value))
-            .collect();
+        let bones = self.key_targets();
+        // A foot's lock is keyed along with it, in its own way.
+        let locks: BTreeSet<BoneId> = bones.iter().filter_map(|b| modifiers::lock_target(&self.scene, *b)).collect();
+        let shown = |id: &BoneId| {
+            let b = &self.scene.bones[*id];
+            (*id, b.rig, b.pose, b.value)
+        };
+        let poses: Vec<(BoneId, RigId, Xf, f32)> = bones.iter().filter(|b| !locks.contains(b)).map(shown).collect();
+        let locks: Vec<(BoneId, RigId, Xf, f32)> = locks.iter().map(shown).collect();
         self.edit_animation("Insert keyframe", |a| {
             for (bone, rig, pose, value) in poses {
                 a.key_shown(bone, frame, pose, value);
                 a.close_loop(rig, bone, frame, ALL_CHANNELS);
+            }
+            for (bone, rig, pose, value) in locks {
+                a.key_lock_shown(rig, bone, frame, (pose, value));
             }
         });
     }
@@ -3569,6 +3606,9 @@ impl KayeApp {
         }
         if animating && self.pressed(ctx, Action::AddMarker) {
             self.add_marker();
+        }
+        if animating && self.pressed(ctx, Action::FootLock) {
+            self.toggle_foot_lock();
         }
         if animating && self.pressed(ctx, Action::InsertFrames) {
             self.change_frames(true);

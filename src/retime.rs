@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::animation::{Animation, EaseDirection, Easing, FrameNumber, Handles, Key, KeyId, LAST_FRAME};
+use crate::modifiers;
 use crate::scene::{BoneId, RigId, Scene};
 
 /// The frame each key that moved ended up on, by where it was.
@@ -29,7 +30,7 @@ pub fn scale_limits(keys: &HashSet<KeyId>, around: FrameNumber, lowest: FrameNum
 /// A copy with these keys closer to a frame or further from it. Their handles stretch with
 /// them, so it's the same motion, only faster or slower. A negative amount turns it round,
 /// so it plays backwards. A key replaces any other already on the frame it lands on.
-pub fn scaled(animation: &Animation, keys: &HashSet<KeyId>, around: FrameNumber, amount: f32) -> (Animation, Moves) {
+pub fn scaled(scene: &Scene, animation: &Animation, keys: &HashSet<KeyId>, around: FrameNumber, amount: f32) -> (Animation, Moves) {
     let mut out = animation.clone();
     let mut moves = Moves::new();
     let mut picked: BTreeMap<BoneId, BTreeSet<FrameNumber>> = BTreeMap::new();
@@ -54,6 +55,11 @@ pub fn scaled(animation: &Animation, keys: &HashSet<KeyId>, around: FrameNumber,
                 // how it eases is kept on the key it starts from.
                 let into = if nth == 0 { last } else { backwards(track.keys[place - 1].easing) };
                 key.easing = Easing { handle_type: key.easing.handle_type, ..into };
+                // A lock holds from each key to the next, so what it was before this one is
+                // what it is from here on.
+                if let Some(before) = place.checked_sub(1).filter(|_| modifiers::is_lock_target(scene, bone)) {
+                    (key.pose, key.value) = (track.keys[before].pose, track.keys[before].value);
+                }
             }
             moves.insert((bone, track.keys[place].frame), frame);
             // Where several land on one frame, the one that was closest to it stays.
@@ -62,11 +68,17 @@ pub fn scaled(animation: &Animation, keys: &HashSet<KeyId>, around: FrameNumber,
                 landed.insert(frame, (miss, key));
             }
         }
+        // A lock's last key held from there on, so turned round, that's what comes first.
+        let start = animation.range_of(scene.bones.get(bone).map_or(0, |b| b.rig)).0;
+        let ahead = places.last().map(|i| track.keys[*i]).filter(|_| amount < 0.0 && modifiers::is_lock_target(scene, bone));
         for frame in frames {
             track.remove(frame);
         }
         for (_, key) in landed.into_values() {
             track.insert(key);
+        }
+        if let Some(key) = ahead.filter(|_| track.keys.first().is_some_and(|k| k.frame > start)) {
+            track.insert(Key { frame: start, ..key });
         }
     }
     (out, moves)

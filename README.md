@@ -54,6 +54,7 @@ Blender can animate anything, which is why it takes a 300 MB download, a long li
 - Box select, and moving or turning several bones at once
 - IK with poles and bend limits on R6, R15 and custom rigs, plus Look At, Copy Bone, Limit Rotation, Inherit Rotation and Ragdoll
 - Switching a limb between IK and FK, or unparenting it, without it moving
+- Foot Lock: press L and a foot or hand stays exactly where it is while the body moves, until you let it go
 - Spring, so hair, tails and capes swing along and settle by themselves
 - Breakdowns: a pose anywhere between two keys, or past either one
 - Copy, paste and mirror poses

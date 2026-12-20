@@ -67,6 +67,8 @@ icons! {
     Animations => "film-strip",
     Ragdoll => "arrow-line-down",
     Spring => "spring",
+    // Kaye's own, drawn to match.
+    FootLock => "foot-lock",
     Home => "house",
     File => "file",
     // Kaye's own, drawn to match: a figure with two fading copies behind it.

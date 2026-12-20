@@ -1483,8 +1483,14 @@ fn paint_diamond(painter: &egui::Painter, center: Pos2, radius: f32, color: Colo
     painter.add(Shape::closed_line(points, Stroke::new(1.8, color)));
 }
 
-/// IK targets as diamonds and poles as circles, each with a dashed line back to the
-/// joint it's pulling on.
+/// A padlock where a foot is locked, with a backing that shows it over any part.
+fn paint_lock(painter: &egui::Painter, center: Pos2, color: Color32) {
+    painter.circle_filled(center, 11.0, Color32::from_black_alpha(150));
+    icons::paint(painter, Rect::from_center_size(center, Vec2::splat(14.0)), Icon::FootLock, color);
+}
+
+/// IK targets as diamonds, locks as padlocks and poles as circles, each with a dashed line
+/// back to the joint it's pulling on.
 fn paint_ik_controls(app: &KayeApp, painter: &egui::Painter, rect: Rect) {
     if !app.view.show_bones {
         return;
@@ -1516,7 +1522,11 @@ fn paint_ik_controls(app: &KayeApp, painter: &egui::Painter, rect: Rect) {
             if (a - b).length() > 2.0 {
                 painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, color), 5.0, 4.0));
             }
-            paint_diamond(painter, b, 7.0, color);
+            if ik.lock {
+                paint_lock(painter, b, color);
+            } else {
+                paint_diamond(painter, b, 7.0, color);
+            }
         }
         if let Some(pole) = ik.pole {
             let chain = modifiers::chain_of(scene, modifier.bone, &ik);
@@ -1848,6 +1858,19 @@ pub fn onion_items(app: &mut KayeApp, ui: &mut Ui) {
     }
 }
 
+/// Foot Lock for everything selected that has an end to hold. Returns whether it's there.
+fn foot_lock_item(app: &mut KayeApp, ui: &mut Ui) -> bool {
+    if app.lockable_bones().is_empty() {
+        return false;
+    }
+    let label = if app.all_locked() { "Release Foot Lock" } else { "Foot Lock" };
+    if ui.add(egui::Button::new(label).shortcut_text(app.key_text(Action::FootLock))).clicked() {
+        app.toggle_foot_lock();
+        ui.close();
+    }
+    true
+}
+
 /// Actions for the selected bone, shared by the viewport and the outliner.
 pub fn bone_menu(app: &mut KayeApp, ui: &mut Ui) {
     let selected = app.selected_bone();
@@ -1903,6 +1926,7 @@ pub fn bone_menu(app: &mut KayeApp, ui: &mut Ui) {
                 ui.close();
             }
         }
+        foot_lock_item(app, ui);
         ui.separator();
         if ui.add(egui::Button::new("Copy Pose").shortcut_text(app.key_text(Action::CopyPose))).clicked() {
             app.copy_pose(ui.ctx());
@@ -1920,6 +1944,10 @@ pub fn bone_menu(app: &mut KayeApp, ui: &mut Ui) {
             app.mirror_pose();
             ui.close();
         }
+        ui.separator();
+    }
+    // A click on a locked foot picks its padlock, so this has to be there too.
+    if selected.is_some_and(|b| app.scene.bones[b].kind.is_control()) && foot_lock_item(app, ui) {
         ui.separator();
     }
     let frame = app.whole_frame();

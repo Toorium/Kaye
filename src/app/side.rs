@@ -447,7 +447,7 @@ fn outliner_row(app: &mut KayeApp, ui: &mut Ui, rows: &[Row], index: usize) {
         }
         RowKind::Bone(b) => {
             let bone = &app.scene.bones[b];
-            let (icon, tint) = chrome::bone_icon(bone.kind);
+            let (icon, tint) = chrome::object_icon(&app.scene, b);
             // Named in words, so what a bone has on it doesn't rest on color.
             let on_bone: Vec<&str> = app.scene.modifiers.iter().filter(|m| m.bone == b).map(Modifier::short_label).collect();
             (bone.name.clone(), (!on_bone.is_empty()).then(|| on_bone.join(", ")), icon, tint)
@@ -941,8 +941,9 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
         }
     };
     let mut toggle_key = false;
-    let (icon, icon_tint) = chrome::bone_icon(bone.kind);
-    title_row(ui, icon, icon_tint, &bone.name, bone.kind.label(), |ui| {
+    let (icon, icon_tint) = chrome::object_icon(&app.scene, id);
+    let locks = modifiers::is_lock_target(&app.scene, id);
+    title_row(ui, icon, icon_tint, &bone.name, if locks { "Foot Lock" } else { bone.kind.label() }, |ui| {
         let icon = if keyed { Icon::Key } else { Icon::KeyOutline };
         let tip = if keyed { app.tip(Action::DeleteKey) } else { app.tip(Action::InsertKey) };
         toggle_key = icon_button(ui, icon, true, keyed, &tip).clicked();
@@ -997,6 +998,8 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
 
     match app.scene.bones[id].kind {
         BoneKind::Camera => camera_section(app, ui, id),
+        // A lock is closed or it's open, which its own card switches.
+        BoneKind::IkTarget if locks => {}
         BoneKind::IkTarget => section(ui, "Inverse Kinematics", |ui| value_row(app, ui, id, "Influence", 0.0..=1.0, "")),
         BoneKind::LookTarget => section(ui, "Look At", |ui| value_row(app, ui, id, "Influence", 0.0..=1.0, "")),
         BoneKind::Shape => shape_section(app, ui, id),
@@ -1299,9 +1302,10 @@ fn modifiers_tab(app: &mut KayeApp, ui: &mut Ui) {
 
 /// The entries of the Add Modifier menu, shared with the bone's right-click menu.
 pub fn add_modifier_items(app: &mut KayeApp, ui: &mut Ui, bone: BoneId) {
-    let add: [(&str, u8, fn(&mut KayeApp, BoneId)); 8] = [
+    let add: [(&str, u8, fn(&mut KayeApp, BoneId)); 9] = [
         ("Inverse Kinematics", 0, KayeApp::add_ik),
         ("Unparent", 1, KayeApp::add_unparent),
+        ("Foot Lock", modifiers::LOCK_KIND, KayeApp::add_foot_lock),
         ("Look At", 2, KayeApp::add_look_at),
         ("Copy Bone", 3, KayeApp::add_copy),
         ("Limit Rotation", 4, KayeApp::add_limit),
@@ -1310,7 +1314,8 @@ pub fn add_modifier_items(app: &mut KayeApp, ui: &mut Ui, bone: BoneId) {
         ("Spring", modifiers::SPRING_KIND, KayeApp::add_spring),
     ];
     for (label, kind, add) in add {
-        if ui.add_enabled(!app.has_modifier(bone, kind), egui::Button::new(label)).clicked() {
+        let free = !app.has_modifier(bone, kind) && (kind != modifiers::LOCK_KIND || modifiers::can_lock(&app.scene, bone));
+        if ui.add_enabled(free, egui::Button::new(label)).clicked() {
             add(app, bone);
             ui.close();
         }
@@ -1336,6 +1341,7 @@ fn modifier_card(app: &mut KayeApp, ui: &mut Ui, index: usize) -> bool {
             }
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
             let icon = match modifier.kind {
+                ModifierKind::Ik(ik) if ik.lock => Icon::FootLock,
                 ModifierKind::Ik(_) => Icon::Chain,
                 ModifierKind::Unparent(_) => Icon::Unparent,
                 ModifierKind::LookAt(_) => Icon::Target,
@@ -1361,6 +1367,7 @@ fn modifier_card(app: &mut KayeApp, ui: &mut Ui, index: usize) -> bool {
     if open {
         Frame::new().inner_margin(Margin { left: 4, right: 6, top: 4, bottom: 6 }).show(ui, |ui| {
             ui.add_enabled_ui(modifier.enabled, |ui| match modifier.kind {
+                ModifierKind::Ik(ik) if ik.lock => lock_properties(app, ui, index, modifier.bone, ik),
                 ModifierKind::Ik(ik) => ik_properties(app, ui, index, modifier.bone, ik),
                 ModifierKind::Unparent(unparent) => unparent_properties(app, ui, index, modifier.bone, unparent),
                 ModifierKind::LookAt(look) => look_at_properties(app, ui, modifier.bone, look),
@@ -1469,19 +1476,84 @@ fn control_follow_row(app: &mut KayeApp, ui: &mut Ui, control: BoneId, root: Bon
     });
 }
 
+/// A button with a control's name on it, which selects it.
+fn control_button(app: &mut KayeApp, ui: &mut Ui, control: BoneId) {
+    let name = app.scene.bones[control].name.clone();
+    if wide_button(ui, name).clicked() {
+        app.select(Selection::Bone(control));
+        app.scroll_to_selection = true;
+    }
+}
+
+/// The pole, and the turn that goes with it or stands in for it.
+fn pole_rows(app: &mut KayeApp, ui: &mut Ui, index: usize, root: BoneId, ik: Ik) {
+    prop_row(ui, "Pole", |ui| {
+        let mut used = ik.pole.is_some();
+        if ui.checkbox(&mut used, "").changed() {
+            app.edit_rig("Change IK pole", |scene, animation| {
+                if used {
+                    modifiers::add_pole(scene, index);
+                } else if let Some(pole) = modifiers::remove_pole(scene, index) {
+                    animation.forget_gone(scene, pole);
+                }
+            });
+        }
+        if let Some(pole) = ik.pole {
+            control_button(app, ui, pole);
+        }
+    });
+    if let Some(pole) = ik.pole {
+        control_follow_row(app, ui, pole, root);
+    }
+    prop_row(ui, if ik.pole.is_some() { "Pole Angle" } else { "Twist" }, |ui| {
+        let mut twist = ik.twist;
+        if wide_number(ui, egui::DragValue::new(&mut twist).range(-180.0..=180.0).speed(0.5).suffix("\u{b0}").max_decimals(1)).changed() {
+            app.touch_rig("Change IK", |scene| with_ik(scene, index, |ik| ik.twist = twist));
+        }
+    });
+}
+
+/// How far a one-bone limb leans as its end comes closer.
+fn lean_row(app: &mut KayeApp, ui: &mut Ui, index: usize, ik: Ik) {
+    prop_row(ui, "Sensitivity", |ui| {
+        let mut lean = ik.lean;
+        theme::sunken(ui);
+        if ui.add(Slider::new(&mut lean, 0.0..=modifiers::MAX_LEAN).clamping(SliderClamping::Edits).fixed_decimals(2)).changed() {
+            app.touch_rig("Change IK", |scene| with_ik(scene, index, |ik| ik.lean = lean));
+        }
+    });
+}
+
+fn lock_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, ik: Ik) {
+    let root = modifiers::chain_of(&app.scene, bone, &ik).first().copied().unwrap_or(bone);
+    if let Some(on) = switch_row(ui, app.lock_is_on(bone), ["Locked", "Free"]) {
+        app.set_foot_lock(&[bone], on);
+    }
+    prop_row(ui, "Target", |ui| control_button(app, ui, ik.target));
+    control_follow_row(app, ui, ik.target, root);
+    prop_row(ui, "Rotation", |ui| {
+        let mut matched = ik.match_rotation;
+        if ui.checkbox(&mut matched, "Locked").changed() {
+            app.touch_rig("Change Foot Lock", |scene| with_ik(scene, index, |ik| ik.match_rotation = matched));
+        }
+    });
+    // On a limb IK has, how it bends is up to that.
+    if app.ik_is_on(bone) {
+        return;
+    }
+    pole_rows(app, ui, index, root, ik);
+    if ik.is_one_bone() {
+        lean_row(app, ui, index, ik);
+    }
+}
+
 fn ik_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, ik: Ik) {
     let root = modifiers::chain_of(&app.scene, bone, &ik).first().copied().unwrap_or(bone);
     if let Some(on) = switch_row(ui, app.ik_is_on(bone), ["IK", "FK"]) {
         app.switch_ik(bone, on);
     }
     value_row(app, ui, ik.target, "Influence", 0.0..=1.0, "");
-    prop_row(ui, "Target", |ui| {
-        let name = app.scene.bones[ik.target].name.clone();
-        if wide_button(ui, name).clicked() {
-            app.select(Selection::Bone(ik.target));
-            app.scroll_to_selection = true;
-        }
-    });
+    prop_row(ui, "Target", |ui| control_button(app, ui, ik.target));
     control_follow_row(app, ui, ik.target, root);
     prop_row(ui, "End", |ui| {
         ui.spacing_mut().item_spacing.x = 1.0;
@@ -1518,34 +1590,7 @@ fn ik_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, ik:
             }
         });
     }
-    prop_row(ui, "Pole", |ui| {
-        let mut used = ik.pole.is_some();
-        if ui.checkbox(&mut used, "").changed() {
-            app.edit_rig("Change IK pole", |scene, animation| {
-                if used {
-                    modifiers::add_pole(scene, index);
-                } else if let Some(pole) = modifiers::remove_pole(scene, index) {
-                    animation.forget_gone(scene, pole);
-                }
-            });
-        }
-        if let Some(pole) = ik.pole {
-            let name = app.scene.bones[pole].name.clone();
-            if wide_button(ui, name).clicked() {
-                app.select(Selection::Bone(pole));
-                app.scroll_to_selection = true;
-            }
-        }
-    });
-    if let Some(pole) = ik.pole {
-        control_follow_row(app, ui, pole, root);
-    }
-    prop_row(ui, if ik.pole.is_some() { "Pole Angle" } else { "Twist" }, |ui| {
-        let mut twist = ik.twist;
-        if wide_number(ui, egui::DragValue::new(&mut twist).range(-180.0..=180.0).speed(0.5).suffix("\u{b0}").max_decimals(1)).changed() {
-            app.touch_rig("Change IK", |scene| with_ik(scene, index, |ik| ik.twist = twist));
-        }
-    });
+    pole_rows(app, ui, index, root, ik);
     if !ik.is_one_bone() && ik.chain > 1 {
         prop_row(ui, "Bend Limit", |ui| {
             let mut limited = ik.limit.is_some();
@@ -1560,13 +1605,7 @@ fn ik_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, ik:
         });
     }
     if ik.is_one_bone() {
-        prop_row(ui, "Sensitivity", |ui| {
-            let mut lean = ik.lean;
-            theme::sunken(ui);
-            if ui.add(Slider::new(&mut lean, 0.0..=modifiers::MAX_LEAN).clamping(SliderClamping::Edits).fixed_decimals(2)).changed() {
-                app.touch_rig("Change IK", |scene| with_ik(scene, index, |ik| ik.lean = lean));
-            }
-        });
+        lean_row(app, ui, index, ik);
     }
     prop_row(ui, "", |ui| {
         if wide_button(ui, "Snap Target to Bone").clicked() {

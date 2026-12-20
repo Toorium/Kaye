@@ -10,6 +10,7 @@ use super::icons::{self, Icon};
 use super::kept::{Kept, Signature};
 use super::{BottomTab, HandleKind, KayeApp, Selection, theme};
 use crate::animation::{Animation, EaseDirection, EaseStyle, FrameNumber, HandleType, Key, KeyId, KeyKind, LAST_FRAME};
+use crate::modifiers;
 use crate::scene::BoneId;
 use crate::settings::Action;
 use crate::strip::{Edge, Strip};
@@ -999,7 +1000,7 @@ fn paint_tracks(app: &mut KayeApp, ui: &Ui, layout: &Layout2, bones: &[BoneId]) 
             let open = app.timeline.open_channels.contains(&bone);
             chrome::paint_triangle(&list_painter, pos2(list.left() + 8.0, y), open, if selected { theme::ink() } else { theme::text_dim() });
         }
-        let (icon, tint) = chrome::bone_icon(app.scene.bones[bone].kind);
+        let (icon, tint) = chrome::object_icon(&app.scene, bone);
         icons::paint(&list_painter, Rect::from_center_size(pos2(list.left() + 22.0, y), Vec2::splat(13.0)), icon, tint);
         list_painter.text(
             pos2(list.left() + 33.0, y),
@@ -1045,8 +1046,9 @@ fn keys_signature(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[Tra
         }
     }
     for bone in bones {
-        s.add(app.animation.tracks.get(bone).map_or(0, |t| t.keys.generation()));
+        s.add((app.animation.tracks.get(bone).map_or(0, |t| t.keys.generation()), locked_throughout(app, *bone)));
     }
+    s.add((app.animation.start, app.animation.end));
     s.add_set(app.timeline.selected.iter());
     s.finish()
 }
@@ -1111,6 +1113,12 @@ fn key_look(kind: KeyKind, selected: bool, plain: Color32, size: f32) -> (Color3
     (color, if kind == KeyKind::Breakdown { size - 1.0 } else { size })
 }
 
+/// Whether this is a Foot Lock that's closed with no keys, so it holds all the way along.
+fn locked_throughout(app: &KayeApp, bone: BoneId) -> bool {
+    let keyed = app.animation.tracks.get(&bone).is_some_and(|t| !t.keys.is_empty());
+    !keyed && app.scene.bones[bone].value >= 0.5 && modifiers::is_lock_target(&app.scene, bone)
+}
+
 fn key_shapes(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[TrackRow], shapes: &mut Vec<Shape>) {
     let size = app.settings.animation.key_size;
     let pad = size * 2.0;
@@ -1147,12 +1155,30 @@ fn key_shapes(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[TrackRo
             TrackRow::Channel(bone, channel) => (bone, Some(channel)),
             TrackRow::Summary | TrackRow::Reference(_) | TrackRow::Sound { .. } | TrackRow::Markers => continue,
         };
+        // A lock has a bar for as long as it holds.
+        let locked = |from: FrameNumber, to: FrameNumber| (layout.x(from as f32), layout.x(to as f32), Stroke::new(5.0, theme::accent_soft().gamma_multiply(0.55)));
+        if channel.is_none() && locked_throughout(app, bone) {
+            add_bars(shapes, std::iter::once(locked(app.animation.start, app.animation.end)), y);
+            continue;
+        }
         let Some(track) = app.animation.tracks.get(&bone) else {
             continue;
         };
         let keys = keys_in_view(&track.keys, layout, pad);
         let mut markers = Markers::new();
         match channel {
+            None if modifiers::is_lock_target(&app.scene, bone) => {
+                // It holds before its first key as it does on it, and after its last to the end.
+                let first = track.keys.first().map(|k| k.frame);
+                let from = |key: &Key| if first == Some(key.frame) { app.animation.start.min(key.frame) } else { key.frame };
+                let until = |i: usize, key: &Key| keys.get(i + 1).map_or(app.animation.end.max(key.frame), |next| next.frame);
+                let bars = keys.iter().enumerate().filter(|(_, k)| k.value >= 0.5).map(|(i, k)| locked(from(k), until(i, k)));
+                add_bars(shapes, bars, y);
+                for key in keys {
+                    let (fill, size) = key_look(key.kind, app.timeline.selected.contains(&(bone, key.frame)), theme::ink(), size);
+                    markers.add(shapes, pos2(layout.x(key.frame as f32), y), size, true, fill);
+                }
+            }
             None => {
                 let bars = keys.windows(2).map(|pair| {
                     // A solid bar means the pose holds still between these keys.

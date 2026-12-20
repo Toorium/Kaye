@@ -665,6 +665,7 @@ actions! {
     ToolRotate: "Tools", "Rotate Tool", "E", false;
     Grab: "Posing", "Grab", "G", false;
     Rotate: "Posing", "Rotate, Free Rotate", "R", false;
+    FootLock: "Posing", "Foot Lock", "L", false;
     AxisX: "Posing", "Lock X", "X", false;
     AxisY: "Posing", "Lock Y", "Y", false;
     AxisZ: "Posing", "Lock Z", "Z", false;

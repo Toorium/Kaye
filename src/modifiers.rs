@@ -16,9 +16,12 @@
 //! That makes it animated like anything else, which is how IK and FK get blended over
 //! time. Unparent, Inherit Rotation, Ragdoll and Spring on one bone share that one number.
 //!
-//! The switches are the one exception to leaving keys alone. `switch_ik` and
-//! `switch_unparent` hand a limb from one way of being driven to the other with nothing
-//! moving, and that means rewriting its pose.
+//! A Foot Lock is IK whose end never slips: it comes off its limb sooner than leave the
+//! target. On a limb IK already has, it's that IK with the target held still.
+//!
+//! The switches are the one exception to leaving keys alone. `switch_ik`, `switch_lock`
+//! and `switch_unparent` hand a limb from one way of being driven to the other with
+//! nothing moving, and that means rewriting its pose.
 
 use std::f32::consts::PI;
 
@@ -54,6 +57,8 @@ pub const MAX_OBJECTS: usize = 8;
 pub const DEFAULT_GRAVITY: f32 = 196.2;
 pub const RAGDOLL_KIND: u8 = 6;
 pub const SPRING_KIND: u8 = 7;
+/// Foot Lock, which is IK with `Ik::lock` on.
+pub const LOCK_KIND: u8 = 8;
 
 fn default_lean() -> f32 {
     DEFAULT_LEAN
@@ -91,7 +96,7 @@ pub struct Ik {
     pub match_rotation: bool,
     /// Turns the bend around the line from the chain's root to the target, in degrees.
     pub twist: f32,
-    /// Which way the chain bends with no pole, in the space of its root's base.
+    /// Which way the chain bends with no pole, see `bend_space`.
     pub bend: Vec3,
     /// How hard a one-bone limb leans that way as its target comes closer.
     #[serde(default = "default_lean")]
@@ -100,12 +105,23 @@ pub struct Ik {
     /// the bend along with the limb, so a knee can never swing around to the back.
     #[serde(default)]
     pub limit: Option<f32>,
+    /// Makes this a Foot Lock, which holds the end on its target whatever the limb can
+    /// reach, and wins over any other IK on the bone.
+    #[serde(default)]
+    pub lock: bool,
 }
 
 impl Ik {
     /// One solid bone with its far end on the target, which is what `lean` acts on.
     pub fn is_one_bone(&self) -> bool {
         self.chain == 1 && self.end == IkEnd::Tip
+    }
+
+    /// Whether the bone takes the target's rotation. A one-bone limb has to tip to reach,
+    /// so under IK it doesn't. Locked, it tips from the way it was planted, which keeps its
+    /// toes pointing where they were as the body turns.
+    pub fn takes_rotation(&self) -> bool {
+        self.match_rotation && (self.end == IkEnd::Joint || (self.lock && self.is_one_bone()))
     }
 }
 
@@ -201,6 +217,7 @@ impl ModifierKind {
     /// Which kind this is, for telling apart the one of each a bone can have.
     pub fn index(&self) -> u8 {
         match self {
+            ModifierKind::Ik(ik) if ik.lock => LOCK_KIND,
             ModifierKind::Ik(_) => 0,
             ModifierKind::Unparent(_) => 1,
             ModifierKind::LookAt(_) => 2,
@@ -223,6 +240,7 @@ pub struct Modifier {
 impl Modifier {
     pub fn label(&self) -> &'static str {
         match self.kind {
+            ModifierKind::Ik(ik) if ik.lock => "Foot Lock",
             ModifierKind::Ik(_) => "Inverse Kinematics",
             ModifierKind::Unparent(_) => "Unparent",
             ModifierKind::LookAt(_) => "Look At",
@@ -237,6 +255,7 @@ impl Modifier {
     /// Short name for tight spots such as outliner rows.
     pub fn short_label(&self) -> &'static str {
         match self.kind {
+            ModifierKind::Ik(ik) if ik.lock => "Foot Lock",
             ModifierKind::Ik(_) => "IK",
             ModifierKind::Unparent(_) => "Unparent",
             ModifierKind::LookAt(_) => "Look At",
@@ -275,14 +294,55 @@ pub fn is_on(scene: &Scene, index: usize) -> bool {
     influence(scene, &scene.modifiers[index]) >= 0.5
 }
 
-/// True for a target or pole whose IK or Look At isn't doing anything right now.
+/// True for a target or pole whose IK or Look At isn't doing anything right now, which an
+/// IK target isn't while a Foot Lock has its limb. The pole still steers the knee.
 pub fn control_is_idle(scene: &Scene, bone: BoneId) -> bool {
     let owner = scene.modifiers.iter().find(|m| match m.kind {
         ModifierKind::Ik(ik) => ik.target == bone || ik.pole == Some(bone),
         ModifierKind::LookAt(look) => look.target == bone,
         _ => false,
     });
-    owner.is_some_and(|m| influence(scene, m) <= 0.0)
+    let held_still = |m: &Modifier| matches!(m.kind, ModifierKind::Ik(ik) if !ik.lock && ik.target == bone) && is_locked(scene, m.bone);
+    owner.is_some_and(|m| influence(scene, m) <= 0.0 || held_still(m))
+}
+
+/// This bone's Foot Lock, when it has one.
+pub fn lock_of(scene: &Scene, bone: BoneId) -> Option<usize> {
+    scene.modifiers.iter().position(|m| m.bone == bone && m.kind.index() == LOCK_KIND)
+}
+
+/// Whether this bone's Foot Lock has it on this frame.
+pub fn is_locked(scene: &Scene, bone: BoneId) -> bool {
+    lock_of(scene, bone).is_some_and(|i| influence(scene, &scene.modifiers[i]) >= 0.999)
+}
+
+/// The IK a closed lock holds still, when it's what has the limb. One that reaches from a
+/// different bone works on its own first, and the lock picks the limb up from there.
+fn ik_held_by(scene: &Scene, bone: BoneId, lock: &Ik) -> Option<Ik> {
+    scene.modifiers.iter().find_map(|m| match m.kind {
+        ModifierKind::Ik(ik) if m.bone == bone && !ik.lock && (ik.chain, ik.end) == (lock.chain, lock.end) && influence(scene, m) >= 0.999 => Some(ik),
+        _ => None,
+    })
+}
+
+/// True for the target of a Foot Lock, which shows as a padlock.
+pub fn is_lock_target(scene: &Scene, bone: BoneId) -> bool {
+    scene.bones[bone].kind == BoneKind::IkTarget && scene.modifiers.iter().any(|m| matches!(m.kind, ModifierKind::Ik(ik) if ik.lock && ik.target == bone))
+}
+
+/// The target of this bone's Foot Lock, which the bone may itself be.
+pub fn lock_target(scene: &Scene, bone: BoneId) -> Option<BoneId> {
+    match lock_of(scene, bone) {
+        Some(index) => scene.modifiers[index].influence_bone(),
+        None => is_lock_target(scene, bone).then_some(bone),
+    }
+}
+
+/// Whether this bone has an end to lock. A body that limbs hang from doesn't.
+pub fn can_lock(scene: &Scene, bone: BoneId) -> bool {
+    let b = &scene.bones[bone];
+    let children = b.children.iter().filter(|c| !scene.bones[**c].removed).count();
+    b.kind.is_joint() && !b.removed && (children <= 1 || !limb_above(scene, bone).is_empty())
 }
 
 /// Bones above `bone` that belong only to its limb, nearest first. Stops at a hub,
@@ -337,6 +397,36 @@ fn effector(scene: &Scene, tip: BoneId, end: IkEnd) -> Vec3 {
     }
 }
 
+/// How far a bone has let go of the place its parent holds it, from 0 to 1.
+fn let_go(scene: &Scene, bone: BoneId) -> f32 {
+    if !scene.bones[bone].rebased {
+        return 0.0;
+    }
+    let unparent = scene.modifiers.iter().find(|m| m.bone == bone && matches!(m.kind, ModifierKind::Unparent(u) if u.position));
+    unparent.map_or(0.0, |m| influence(scene, m))
+}
+
+/// Where the limb itself ends, which an unparented foot has come away from.
+fn limb_end(scene: &Scene, tip: BoneId, end: IkEnd) -> Vec3 {
+    if end == IkEnd::Joint && let_go(scene, tip) > 0.0 {
+        return scene.bones[tip].joint_base.pos;
+    }
+    effector(scene, tip, end)
+}
+
+/// What a chain's bend turns with: the bone it starts from, so a limb posed by hand keeps
+/// its knee where it was. A one-bone limb's goes with the body, or with its own toes once
+/// they're planted.
+fn bend_space(scene: &Scene, root: BoneId, ik: &Ik) -> Quat {
+    if !ik.is_one_bone() {
+        scene.bones[root].frame.rot
+    } else if ik.takes_rotation() {
+        scene.bones[ik.target].frame.rot
+    } else {
+        scene.bones[root].base.rot
+    }
+}
+
 /// For limbs built straight, legs bend forward and arms bend back. Which is which
 /// comes from height, so it works on rigs with unfamiliar names. Characters face -Z,
 /// as in Roblox, relative to the part the rig stands on.
@@ -358,7 +448,7 @@ fn default_bend(scene: &Scene, root: BoneId) -> Vec3 {
 fn current_bend(scene: &Scene, tip: BoneId, ik: &Ik, chain: &[BoneId]) -> Option<Vec3> {
     let root = scene.bones[*chain.first()?].head();
     let middle = scene.bones[chain[chain.len() / 2]].head();
-    let span = effector(scene, tip, ik.end) - root;
+    let span = limb_end(scene, tip, ik.end) - root;
     let toward = span.try_normalize()?;
     let along = middle - root;
     let bend = along - toward * along.dot(toward);
@@ -368,33 +458,76 @@ fn current_bend(scene: &Scene, tip: BoneId, ik: &Ik, chain: &[BoneId]) -> Option
 /// Adds IK to a bone with a target where its chain ends now, so nothing jumps.
 /// Returns the new target.
 pub fn add_ik(scene: &mut Scene, tip: BoneId) -> BoneId {
+    add_chain(scene, tip, false)
+}
+
+/// Locks the end of a bone's limb where it is now, with the limb following the body.
+/// Returns the new target.
+pub fn add_lock(scene: &mut Scene, tip: BoneId) -> BoneId {
+    add_chain(scene, tip, true)
+}
+
+fn add_chain(scene: &mut Scene, tip: BoneId, lock: bool) -> BoneId {
     let limb = limb_above(scene, tip);
-    let (end, chain) = if limb.is_empty() { (IkEnd::Tip, 1) } else { (IkEnd::Joint, limb.len()) };
+    // A lock reaches from the same bone as the IK it holds still.
+    let had = scene.modifiers.iter().find_map(|m| match m.kind {
+        ModifierKind::Ik(ik) if lock && m.bone == tip && !ik.lock => Some((ik.end, ik.chain)),
+        _ => None,
+    });
+    let (end, chain) = had.unwrap_or(if limb.is_empty() { (IkEnd::Tip, 1) } else { (IkEnd::Joint, limb.len()) });
     let rest = Xf::new(scene.bones[tip].frame.rot, effector(scene, tip, end));
-    let (name, rig) = (format!("{} IK", scene.bones[tip].name), scene.bones[tip].rig);
+    let (name, rig) = (format!("{} {}", scene.bones[tip].name, if lock { "Lock" } else { "IK" }), scene.bones[tip].rig);
     let target = scene.add_control(name, BoneKind::IkTarget, rig, rest, 1.0);
     let mut ik = Ik {
         target,
         pole: None,
         chain,
         end,
-        match_rotation: end == IkEnd::Joint,
+        match_rotation: lock || end == IkEnd::Joint,
         twist: 0.0,
         bend: Vec3::Z,
         lean: DEFAULT_LEAN,
         // Knees and elbows. A tail or a rope needs to curl any way it likes.
         limit: (chain == 2).then_some(DEFAULT_FOLD),
+        lock,
     };
     let bones = chain_of(scene, tip, &ik);
     if let Some(root) = bones.first().copied() {
+        // The bend is kept in the space of the bone it starts from, which may be posed already.
         ik.bend = match current_bend(scene, tip, &ik, &bones) {
-            Some(world) => scene.bones[root].base.rot.inverse() * world,
-            None => default_bend(scene, root),
+            Some(world) => {
+                let shown = points_toward(scene, root, tip, end);
+                let (turn, line) = as_keyed(scene, tip, |scene| (scene.bones[root].frame.rot, points_toward(scene, root, tip, end)));
+                turn.inverse() * (Quat::from_rotation_arc(shown, line) * world)
+            }
+            // How it's built rather than how it's posed, since the body may have turned.
+            None => default_bend(&scene.at_rest(), root),
         };
+        let mut joints: Vec<Vec3> = bones.iter().map(|b| scene.bones[*b].head()).collect();
+        joints.push(limb_end(scene, tip, end));
+        ik.limit = ik.limit.map(|limit| limit.max(deepest_fold(&joints)));
     }
     scene.modifiers.push(Modifier { bone: tip, enabled: true, kind: ModifierKind::Ik(ik) });
     scene.evaluate();
     target
+}
+
+/// Which way a chain's end lies from where it starts.
+fn points_toward(scene: &Scene, root: BoneId, tip: BoneId, end: IkEnd) -> Vec3 {
+    (limb_end(scene, tip, end) - scene.bones[root].head()).try_normalize().unwrap_or(Vec3::NEG_Y)
+}
+
+/// Reads a limb as it lies before it's solved, which a Foot Lock that's closed on it hides.
+fn as_keyed<T>(scene: &mut Scene, tip: BoneId, read: impl FnOnce(&Scene) -> T) -> T {
+    let Some(target) = lock_target(scene, tip) else {
+        return read(scene);
+    };
+    let value = std::mem::replace(&mut scene.bones[target].value, 0.0);
+    scene.evaluate();
+    let found = read(scene);
+    scene.bones[target].value = value;
+    scene.evaluate();
+    found
 }
 
 /// Changes what a target or pole moves with, without moving it now.
@@ -422,7 +555,8 @@ pub fn add_pole(scene: &mut Scene, index: usize) {
     // pole has to sit square to that for nothing to move.
     let (start, toward) = if ik.is_one_bone() {
         let keyed = bone.base * bone.pose;
-        (keyed.pos, keyed.rot * long_axis(bone.tail_local))
+        let rot = if ik.takes_rotation() { scene.bones[ik.target].frame.rot } else { keyed.rot };
+        (keyed.pos, rot * long_axis(bone.tail_local))
     } else {
         (bone.head(), (goal - bone.head()).try_normalize().unwrap_or(Vec3::NEG_Y))
     };
@@ -430,7 +564,7 @@ pub fn add_pole(scene: &mut Scene, index: usize) {
     let along = scene.bones[chain[chain.len() / 2]].head() - start;
     let off_line = along - toward * along.dot(toward);
     // The way it's bending now, which a limit may have carried away from where it began.
-    let wanted = if !ik.is_one_bone() && chain.len() > 1 && off_line.length() > 1e-3 { off_line } else { bone.base.rot * ik.bend };
+    let wanted = if !ik.is_one_bone() && chain.len() > 1 && off_line.length() > 1e-3 { off_line } else { bend_space(scene, root, &ik) * ik.bend };
     let bend = square_to(wanted, toward);
     let reach = start.distance(goal).max(1.0);
     let at = start + toward * reach * 0.5 + bend * reach;
@@ -881,13 +1015,35 @@ pub fn driven_bones(scene: &Scene, index: usize) -> Vec<BoneId> {
     bones
 }
 
+/// The poses that would show these bones as they are with nothing solving them.
+fn held_poses(scene: &Scene, bones: &[BoneId]) -> Vec<(BoneId, Xf)> {
+    let pose = |id: &BoneId| {
+        let bone = &scene.bones[*id];
+        // A Spring goes on swinging it, so its turn stays out of the pose.
+        (*id, Xf::new((bone.solved.rot * bone.swing.inverse()).normalize(), bone.solved.pos))
+    };
+    bones.iter().map(pose).collect()
+}
+
+fn pose_bones(scene: &mut Scene, poses: Vec<(BoneId, Xf)>) {
+    poses.into_iter().for_each(|(bone, pose)| scene.bones[bone].pose = pose);
+}
+
 /// What's showing becomes the pose, so nothing is lost when the solver stops.
 fn freeze(scene: &mut Scene, bones: &[BoneId]) {
-    for bone in bones {
-        let bone = &mut scene.bones[*bone];
-        // A Spring goes on swinging it, so its turn stays out of the pose.
-        bone.pose = Xf::new((bone.solved.rot * bone.swing.inverse()).normalize(), bone.solved.pos);
-    }
+    let held = held_poses(scene, bones);
+    pose_bones(scene, held);
+}
+
+/// The way a limb bends as it lies, or `otherwise` when it's too straight to tell. It goes
+/// from one to the other over a stretch, so nothing jumps as the limb straightens.
+fn way_it_bends(joints: &[Vec3], line: Vec3, otherwise: Vec3) -> Vec3 {
+    let last = joints.len() - 1;
+    let along = joints[last / 2] - joints[0];
+    let off_line = along - line * along.dot(line);
+    let unclear = joints[0].distance(joints[last]) * CLEAR_BEND;
+    let clear = (off_line.length() / unclear - 1.0).clamp(0.0, 1.0);
+    square_to(otherwise.lerp(off_line.normalize_or_zero(), if clear.is_finite() { clear } else { 0.0 }), line)
 }
 
 /// How far each joint in a chain is folded right now, in degrees, at most.
@@ -919,6 +1075,55 @@ pub fn switch_ik(scene: &mut Scene, index: usize, on: bool) {
     scene.evaluate();
 }
 
+/// Locks a limb's end where it is now, or lets it go, with nothing moving. What moved the
+/// limb before the lock takes over from where the lock left it: its IK if that's on, whose
+/// target comes to the limb, or its own pose.
+pub fn switch_lock(scene: &mut Scene, index: usize, on: bool) {
+    let tip = scene.modifiers[index].bone;
+    let ModifierKind::Ik(ik) = scene.modifiers[index].kind else {
+        return;
+    };
+    let rot = scene.bones[tip].frame.rot;
+    if on {
+        let place = Xf::new(rot, effector(scene, tip, ik.end));
+        scene.modifiers[index].enabled = true;
+        scene.set_bone_frame(ik.target, place);
+        scene.bones[ik.target].value = 1.0;
+        scene.evaluate();
+        return;
+    }
+    let mut bones = driven_bones(scene, index);
+    let under = scene.modifiers.iter().position(|m| m.bone == tip && m.kind.index() == 0 && influence(scene, m) > 0.0);
+    if let Some(under) = under {
+        bones.extend(driven_bones(scene, under).into_iter().filter(|b| !bones.contains(b)).collect::<Vec<_>>());
+    }
+    let shown: Vec<Xf> = bones.iter().map(|b| scene.bones[*b].frame).collect();
+    let held = held_poses(scene, &bones);
+    scene.bones[ik.target].value = 0.0;
+    let Some(ModifierKind::Ik(below)) = under.map(|i| scene.modifiers[i].kind) else {
+        pose_bones(scene, held);
+        scene.evaluate();
+        return;
+    };
+    let under = under.expect("it has a kind");
+    let place = Xf::new(rot, effector(scene, tip, below.end));
+    scene.set_bone_frame(below.target, place);
+    scene.evaluate();
+    let stayed = |(b, was): (&BoneId, &Xf)| scene.bones[*b].frame.pos.distance(was.pos) < 1e-3 && scene.bones[*b].frame.rot.angle_between(was.rot) < 2e-3;
+    if bones.iter().zip(&shown).all(stayed) {
+        return;
+    }
+    // A foot off its leg, or still planted as the body turned, is more than IK does, so
+    // what's left over goes in the limb's own pose.
+    let value = scene.bones[below.target].value;
+    pose_bones(scene, held);
+    scene.bones[below.target].value = 0.0;
+    scene.evaluate();
+    carry_on_from_here(scene, under);
+    scene.bones[below.target].value = value;
+    scene.evaluate();
+}
+
 /// Sets up a chain's bend and pole to agree with how it lies now.
 fn carry_on_from_here(scene: &mut Scene, index: usize) {
     let modifier = scene.modifiers[index];
@@ -930,7 +1135,7 @@ fn carry_on_from_here(scene: &mut Scene, index: usize) {
         return;
     };
     let mut joints: Vec<Vec3> = chain.iter().map(|b| scene.bones[*b].head()).collect();
-    joints.push(effector(scene, modifier.bone, ik.end));
+    joints.push(limb_end(scene, modifier.bone, ik.end));
     let frame = scene.bones[root].frame;
     let line = (joints[chain.len()] - joints[0]).try_normalize().unwrap_or(Vec3::NEG_Y);
     let mut plane = square_to(frame.rot * ik.bend, line);
@@ -960,7 +1165,7 @@ fn carry_on_from_here(scene: &mut Scene, index: usize) {
         let (start, toward, plane) = if ik.is_one_bone() {
             let bone = &scene.bones[root];
             let along = bone.frame.rot * long_axis(bone.tail_local);
-            (bone.head(), along, square_to(bone.base.rot * ik.bend, along))
+            (bone.head(), along, square_to(bend_space(scene, root, &ik) * ik.bend, along))
         } else {
             (joints[0], line, plane)
         };
@@ -987,17 +1192,18 @@ pub fn switch_unparent(scene: &mut Scene, index: usize, on: bool) -> Xf {
 }
 
 /// The bone an edit of `bone` should really land on. Grabbing a foot under IK means
-/// moving its target, since that's what the foot is following.
+/// moving its target, since that's what the foot is following. A lock on the foot comes
+/// before its IK for as long as it has the most say.
 pub fn control_of(scene: &Scene, bone: BoneId) -> BoneId {
-    scene
-        .modifiers
-        .iter()
-        .find_map(|m| match m.kind {
-            ModifierKind::Ik(ik) if m.bone == bone && influence(scene, m) > 0.0 => Some(ik.target),
-            ModifierKind::LookAt(look) if m.bone == bone && influence(scene, m) > 0.0 => Some(look.target),
+    let acting = |locks: bool| {
+        scene.modifiers.iter().find_map(|m| match m.kind {
+            ModifierKind::Ik(ik) if m.bone == bone && ik.lock == locks && influence(scene, m) > 0.0 => Some(ik.target),
+            ModifierKind::LookAt(look) if m.bone == bone && !locks && influence(scene, m) > 0.0 => Some(look.target),
             _ => None,
         })
-        .unwrap_or(bone)
+    };
+    let lock_first = lock_of(scene, bone).is_some_and(|i| is_on(scene, i));
+    acting(lock_first).or_else(|| acting(!lock_first)).unwrap_or(bone)
 }
 
 /// The bone whose modifiers apply to this selection. A target stands for its owner.
@@ -1065,7 +1271,8 @@ pub(crate) fn held_base(scene: &Scene, bone: BoneId, joint_base: Xf) -> Xf {
 }
 
 /// Runs every modifier that works on a placed rig. Those nearer the root go first, so
-/// a spine moves before the arm hanging from it, and limits go after everything.
+/// a spine moves before the arm hanging from it. A lock goes after the rest of its bone's,
+/// and limits go after everything.
 pub(crate) fn solve(scene: &mut Scene) {
     let depth = |scene: &Scene, mut bone: BoneId| {
         let mut count = 0;
@@ -1077,7 +1284,11 @@ pub(crate) fn solve(scene: &mut Scene) {
     };
     let handled_elsewhere = |kind: ModifierKind| matches!(kind, ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_));
     let mut order: Vec<usize> = (0..scene.modifiers.len()).filter(|i| !handled_elsewhere(scene.modifiers[*i].kind)).collect();
-    order.sort_by_key(|i| (matches!(scene.modifiers[*i].kind, ModifierKind::Limit(_)), depth(scene, scene.modifiers[*i].bone)));
+    let locks = |kind: ModifierKind| kind.index() == LOCK_KIND;
+    order.sort_by_key(|i| {
+        let m = &scene.modifiers[*i];
+        (matches!(m.kind, ModifierKind::Limit(_)), depth(scene, m.bone), locks(m.kind))
+    });
     if order.is_empty() {
         dynamics::apply(scene);
         return;
@@ -1097,7 +1308,18 @@ pub(crate) fn solve(scene: &mut Scene) {
         }
         let placement = placements.get(scene.bones[modifier.bone].rig);
         match modifier.kind {
-            ModifierKind::Ik(ik) => solve_ik(scene, modifier.bone, &ik, amount, placement),
+            ModifierKind::Ik(ik) => {
+                let held = if is_locked(scene, modifier.bone) { ik_held_by(scene, modifier.bone, &ik) } else { None };
+                match held {
+                    // That lock does this one's work.
+                    Some(_) if !ik.lock => continue,
+                    Some(below) => {
+                        let ik = Ik { target: ik.target, match_rotation: ik.match_rotation, lock: true, ..below };
+                        solve_ik(scene, modifier.bone, &ik, amount, placement, true);
+                    }
+                    None => solve_ik(scene, modifier.bone, &ik, amount, placement, false),
+                }
+            }
             ModifierKind::LookAt(look) => solve_look_at(scene, modifier.bone, &look, amount, placement),
             ModifierKind::Copy(copy) => solve_copy(scene, modifier.bone, &copy, amount, placement),
             ModifierKind::Limit(limit) => solve_limit(scene, modifier.bone, &limit, placement),
@@ -1171,15 +1393,19 @@ fn place_again(scene: &mut Scene, placement: Option<&Placement>) {
     }
 }
 
-fn solve_ik(scene: &mut Scene, tip: BoneId, ik: &Ik, amount: f32, placement: Option<&Placement>) {
+/// `over_ik` is for a lock holding IK still, which bends the limb that IK's way.
+fn solve_ik(scene: &mut Scene, tip: BoneId, ik: &Ik, amount: f32, placement: Option<&Placement>, over_ik: bool) {
     let chain = chain_of(scene, tip, ik);
     let Some(root) = chain.first().copied() else {
         return;
     };
     let target = scene.bones[ik.target].frame;
+    // How far the end keeps to the target when its limb can't get there. An unparented foot
+    // isn't held by its limb either, so the two together work as a lock does.
+    let loose = if ik.lock { 1.0 } else { let_go(scene, tip) };
     let start: Vec<(BoneId, Xf)> = chain.iter().chain([&tip]).map(|b| (*b, scene.bones[*b].solved)).collect();
     if ik.is_one_bone() {
-        plant_one_bone(scene, tip, ik, target.pos);
+        plant_one_bone(scene, tip, ik, target, loose, over_ik);
         place_again(scene, placement);
         if amount < 1.0 {
             let (bone, fk) = start[0];
@@ -1191,20 +1417,27 @@ fn solve_ik(scene: &mut Scene, tip: BoneId, ik: &Ik, amount: f32, placement: Opt
     }
 
     let mut joints: Vec<Vec3> = chain.iter().map(|b| scene.bones[*b].head()).collect();
-    joints.push(effector(scene, tip, ik.end));
+    joints.push(limb_end(scene, tip, ik.end));
     let toward = (target.pos - joints[0]).try_normalize().unwrap_or(Vec3::NEG_Y);
     let line = (joints[chain.len()] - joints[0]).try_normalize().unwrap_or(toward);
     // The bend turns with the bone it starts from, so a limb posed by hand keeps its
     // knee where it was.
-    let fold = square_to(scene.bones[root].frame.rot * ik.bend, line);
+    let keyed_bend = bend_space(scene, root, ik) * ik.bend;
+    let (mut fold, mut limit) = (square_to(keyed_bend, line), ik.limit);
+    // One lock holds many poses along an animation, so each bends the way that pose does.
+    let own_way = ik.lock && !over_ik;
+    if own_way {
+        fold = way_it_bends(&joints, line, fold);
+        limit = limit.map(|limit| limit.max(deepest_fold(&joints)));
+    }
     let aim = match ik.pole {
         Some(pole) => scene.bones[pole].head() - joints[0],
         // Carried along as the limb swings, the bend can't be crossed by the target.
-        None if ik.limit.is_some() => Quat::from_rotation_arc(line, toward) * fold,
-        None => scene.bones[root].frame.rot * ik.bend,
+        None if ik.limit.is_some() || own_way => Quat::from_rotation_arc(line, toward) * fold,
+        None => keyed_bend,
     };
     let bend = Quat::from_axis_angle(toward, ik.twist.to_radians()) * square_to(aim, toward);
-    let goal = reach(&joints, target.pos, toward, bend, ik.limit);
+    let goal = reach(&joints, target.pos, toward, bend, limit);
 
     // A pole or twist turns the whole chain to face its way, which leaves each bone
     // only folding in that plane, as a knee does. Swinging the bones straight to the
@@ -1225,7 +1458,7 @@ fn solve_ik(scene: &mut Scene, tip: BoneId, ik: &Ik, amount: f32, placement: Opt
     // actually landed. Bones often sit off each other's axes, so it has to be read.
     for (i, bone) in chain.iter().enumerate() {
         let head = scene.bones[*bone].head();
-        let end = chain.get(i + 1).map_or_else(|| effector(scene, tip, ik.end), |next| scene.bones[*next].head());
+        let end = chain.get(i + 1).map_or_else(|| limb_end(scene, tip, ik.end), |next| scene.bones[*next].head());
         if let (Some(from), Some(to)) = ((end - head).try_normalize(), (goal[i + 1] - head).try_normalize()) {
             let turn = Quat::from_rotation_arc(from, to);
             let frame = Xf::new((turn * scene.bones[*bone].frame.rot).normalize(), head);
@@ -1233,10 +1466,12 @@ fn solve_ik(scene: &mut Scene, tip: BoneId, ik: &Ik, amount: f32, placement: Opt
             place_again(scene, placement);
         }
     }
-    if ik.end == IkEnd::Joint && ik.match_rotation {
+    if ik.takes_rotation() || loose > 0.0 {
+        let end = limb_end(scene, tip, ik.end).lerp(target.pos, loose);
         let bone = &mut scene.bones[tip];
-        let frame = Xf::new(target.rot, bone.head());
-        bone.solved = bone.base.inverse() * frame;
+        let rot = if ik.takes_rotation() { target.rot } else { bone.frame.rot };
+        let head = if ik.end == IkEnd::Joint { end } else { end - rot * bone.tail_local };
+        bone.solved = bone.base.inverse() * Xf::new(rot, head);
         place_again(scene, placement);
     }
     if amount < 1.0 {
@@ -1249,24 +1484,33 @@ fn solve_ik(scene: &mut Scene, tip: BoneId, ik: &Ik, amount: f32, placement: Opt
 }
 
 /// An R6 limb is one solid bone with nothing to bend. Out of reach, it points at the
-/// target. Closer than its length, it slides into the body so its end stays on the
+/// target, and a locked one comes out of its joint sooner than let its end go. Closer than
+/// its length, it slides into the body so its end stays on the
 /// target, which `Transform` allows, and its middle goes the way a knee or elbow would
 /// stick out. Its end is held on the target, so that means aiming it the other way.
 /// Only moves across the limb swing it. A joint usually sits off to one side of the
 /// limb, so aiming from the joint would tip the limb sideways as its end came up.
 /// A pole or twist turns the limb on its own length, which is why it's placed by its
 /// far end: the joint is what has to give way, so the limb stays in its place.
-fn plant_one_bone(scene: &mut Scene, tip: BoneId, ik: &Ik, target: Vec3) {
+fn plant_one_bone(scene: &mut Scene, tip: BoneId, ik: &Ik, planted: Xf, loose: f32, over_ik: bool) {
     let aim_at = ik.pole.map(|pole| scene.bones[pole].head());
+    let apart = let_go(scene, tip) > 0.0;
     let bone = &scene.bones[tip];
-    let (head, end) = (bone.head(), bone.tail());
+    let target = planted.pos;
+    // An unparented limb still points at the joint it has let go of.
+    let head = if apart { bone.joint_base.pos } else { bone.head() };
+    // A lock tips the limb from the way it was planted, so a body leaning over leaves the
+    // sole flat. Holding IK still, the limb goes on tipping as that IK has it.
+    let from_planted = ik.takes_rotation() && !over_ik;
+    let turned = if from_planted { planted.rot } else { bone.frame.rot };
+    let rest_bend = if from_planted { planted.rot } else { bone.base.rot } * ik.bend;
+    let end = head + turned * bone.tail_local;
     let Some(keyed) = (end - head).try_normalize() else {
         return;
     };
     let (length, offset) = (head.distance(end), target - head);
     let spare = length - offset.length();
-    let along = bone.frame.rot * long_axis(bone.tail_local);
-    let rest_bend = bone.base.rot * ik.bend;
+    let along = turned * long_axis(bone.tail_local);
     let wanted = aim_at.map_or(rest_bend, |pole| pole - head);
     let bend = Quat::from_axis_angle(along, ik.twist.to_radians()) * square_to(wanted, along);
     let across = (target - end) - along * (target - end).dot(along);
@@ -1275,8 +1519,12 @@ fn plant_one_bone(scene: &mut Scene, tip: BoneId, ik: &Ik, target: Vec3) {
     // Blended in over the last stretch of reach, so nothing jumps at full stretch.
     let aim = offset.lerp(close, (spare / length * 4.0).clamp(0.0, 1.0)).try_normalize().unwrap_or(keyed);
     let face = carry(along, square_to(rest_bend, along), along, bend);
-    let rot = (Quat::from_rotation_arc(keyed, aim) * face * bone.frame.rot).normalize();
-    let far_end = if spare > 0.0 { target } else { head + aim * length };
+    let mut rot = (Quat::from_rotation_arc(keyed, aim) * face * turned).normalize();
+    if over_ik && ik.takes_rotation() {
+        let points = |rot: Quat| (rot * bone.tail_local).normalize();
+        rot = (Quat::from_rotation_arc(points(planted.rot), points(rot)) * planted.rot).normalize();
+    }
+    let far_end = if spare > 0.0 { target } else { (head + aim * length).lerp(target, loose) };
     let solved = bone.base.inverse() * Xf::new(rot, far_end - rot * bone.tail_local);
     scene.bones[tip].solved = solved;
 }

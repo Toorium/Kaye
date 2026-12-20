@@ -1082,13 +1082,19 @@ impl Scene {
         any.then_some((min, max))
     }
 
-    /// Where every bone and part sits with no pose at all, which a skinned mesh is
-    /// bound to. Costs a whole evaluation, so anyone calling it often should keep it.
-    pub fn rest_pose(&self) -> RestPose {
+    /// A copy with no pose at all and nothing solving it.
+    pub fn at_rest(&self) -> Scene {
         let mut rest = self.clone();
         rest.modifiers.clear();
         rest.bones.iter_mut().for_each(|b| b.pose = Xf::IDENTITY);
         rest.evaluate();
+        rest
+    }
+
+    /// Where every bone and part sits with no pose at all, which a skinned mesh is
+    /// bound to. Costs a whole evaluation, so anyone calling it often should keep it.
+    pub fn rest_pose(&self) -> RestPose {
+        let rest = self.at_rest();
         RestPose { bones: rest.bones.iter().map(|b| b.frame).collect(), parts: rest.parts.iter().map(|p| p.world).collect() }
     }
 

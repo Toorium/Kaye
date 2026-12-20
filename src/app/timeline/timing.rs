@@ -160,7 +160,7 @@ pub(super) fn scale(app: &mut KayeApp, ui: &Ui, layout: &Layout2) {
     let amount = wanted.clamp(least, most);
     if amount != scaling.amount {
         scaling.amount = amount;
-        let (animation, moves) = retime::scaled(&scaling.before, &scaling.keys, scaling.around, amount);
+        let (animation, moves) = retime::scaled(&app.scene, &scaling.before, &scaling.keys, scaling.around, amount);
         app.timeline.selected = moves.iter().map(|((bone, _), frame)| (*bone, *frame)).collect();
         app.timeline.graph.selected = scaling.points.iter().map(|p| graph::Point { frame: moves.get(&(p.bone, p.frame)).copied().unwrap_or(p.frame), ..*p }).collect();
         app.animation = animation;

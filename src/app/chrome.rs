@@ -11,7 +11,7 @@ use crate::animation::Priority;
 use crate::camera::ViewPreset;
 use crate::export::{self, Pack};
 use crate::modifiers;
-use crate::scene::{BoneId, BoneKind, PartShape, RigId, RigKind};
+use crate::scene::{BoneId, BoneKind, PartShape, RigId, RigKind, Scene};
 use crate::settings::{Action, Shading, ShelfTab};
 
 /// The strip along the top of an editor, holding its tabs or menus.
@@ -53,6 +53,12 @@ pub fn bone_icon(kind: BoneKind) -> (Icon, Color32) {
         BoneKind::Shape => (Icon::Part, theme::part_icon()),
         _ => (Icon::Bone, theme::bone_icon()),
     }
+}
+
+/// `bone_icon` for one bone in the scene, since a Foot Lock's target has its own.
+pub fn object_icon(scene: &Scene, bone: BoneId) -> (Icon, Color32) {
+    let (icon, tint) = bone_icon(scene.bones[bone].kind);
+    (if modifiers::is_lock_target(scene, bone) { Icon::FootLock } else { icon }, tint)
 }
 
 /// A small filled triangle, the marker Maya puts on collapsible frames.
@@ -362,6 +368,9 @@ fn create_menu(app: &mut KayeApp, ui: &mut Ui) {
             if let Some(bone) = bone {
                 app.add_unparent(bone);
             }
+        }
+        if item(ui, "Foot Lock", &app.key_text(Action::FootLock), !app.lockable_bones().is_empty() && !app.all_locked()) {
+            app.toggle_foot_lock();
         }
     });
 }
@@ -708,6 +717,10 @@ fn modifier_tools(app: &mut KayeApp, ui: &mut Ui) {
                 app.add_unparent(bone);
             }
         }
+    }
+    // Every selected foot at once, lit while they're all locked.
+    if shelf_button(ui, Icon::FootLock, tint, !app.lockable_bones().is_empty(), app.all_locked(), &app.tip(Action::FootLock)).clicked() {
+        app.toggle_foot_lock();
     }
     // The rest can only be added once, as in the Add Modifier menu.
     let add: [(Icon, &str, u8, fn(&mut KayeApp, BoneId)); 6] = [
