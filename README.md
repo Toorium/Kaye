@@ -92,6 +92,7 @@ Blender can animate anything, which is why it takes a 300 MB download, a long li
 - `.kaye` project files, and a backup of your work every 5 minutes
 - Studio and Shaded lighting, themes where every color can be changed, and rebindable keys
 - Luau plugins from a Plugins menu
+- AI apps such as Claude Code, Claude Desktop, ChatGPT and Codex can pose, key, export and take pictures in Kaye through MCP, while you watch. It's off until you turn it on in Preferences
 - Fullscreen with F11
 - Tells you when a new version is out, and updates itself
 
@@ -237,7 +238,7 @@ Kaye is early. Releases are test builds, and things will break. If something doe
 
 ## Credits
 
-Kaye is built on [egui](https://github.com/emilk/egui) and [wgpu](https://github.com/gfx-rs/wgpu), reads and writes Roblox files with [rbx-dom](https://github.com/rojo-rbx/rbx-dom), plays sounds with [Symphonia](https://github.com/pdeljanov/Symphonia) and [cpal](https://github.com/RustAudio/cpal), and runs plugins with [mlua](https://github.com/mlua-rs/mlua) and [Luau](https://github.com/luau-lang/luau). Icons are from [Phosphor](https://phosphoricons.com) under the MIT license. Symphonia is used unchanged under the [MPL 2.0](https://www.mozilla.org/MPL/2.0/), and its source is at the link above.
+Kaye is built on [egui](https://github.com/emilk/egui) and [wgpu](https://github.com/gfx-rs/wgpu), reads and writes Roblox files with [rbx-dom](https://github.com/rojo-rbx/rbx-dom), plays sounds with [Symphonia](https://github.com/pdeljanov/Symphonia) and [cpal](https://github.com/RustAudio/cpal), runs plugins with [mlua](https://github.com/mlua-rs/mlua) and [Luau](https://github.com/luau-lang/luau), and speaks MCP with [rmcp](https://github.com/modelcontextprotocol/rust-sdk). Icons are from [Phosphor](https://phosphoricons.com) under the MIT license. Symphonia is used unchanged under the [MPL 2.0](https://www.mozilla.org/MPL/2.0/), and its source is at the link above.
 
 ## License
 
