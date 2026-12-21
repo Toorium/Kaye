@@ -1,12 +1,12 @@
 {
-    "version":  "0.1.9",
-    "notes":  "AI apps connected through MCP can now do almost anything you can in Kaye: spawn, move and recolor parts, add cameras and animate them by keying where they are, what they look at and their field of view, add and set every modifier, copy animations, move keys, insert or remove frames, add markers and onion skins, change Preferences and the view, select, undo and import files. They can also take a picture through a camera to check a shot. Each change is still one Ctrl+Z.",
+    "version":  "0.1.10",
+    "notes":  "Smarter Bezier curves: they never bounce past a key, swing back beside a fast move, or stall between keys, unless you shape them that way. In the Graph tab, clicking or dragging a key no longer bends its curve through a handle hidden under it, and pulling a handle upright no longer sends its partner flying. Animations you already made can shift slightly between keys, never at a key.",
     "files":  [
                   {
                       "path":  "kaye.exe",
-                      "size":  48874496,
-                      "sha256":  "db4e9fec71d93d8f0dd76a8990cd9c07a4aa7ca8a83ed54905b9a6d002acbaea",
-                      "url":  "https://github.com/Toorium/Kaye/releases/download/v0.1.9/kaye.exe"
+                      "size":  48924672,
+                      "sha256":  "4fff0aa6bcab65f890594d9ae75e5d219274964bc641876600cdeb6395f61efb",
+                      "url":  "https://github.com/Toorium/Kaye/releases/download/v0.1.10/kaye.exe"
                   }
               ]
 }
