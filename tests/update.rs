@@ -7,7 +7,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kaye::update::{self, Failure, Plan, Progress, Release, ReleaseFile};
+use kaye::update::{self, Failure, Progress, Release, ReleaseFile};
 
 enum Reply {
     Body(Vec<u8>),
@@ -269,7 +269,7 @@ fn a_failed_swap_puts_everything_back() {
         notes: String::new(),
         files: vec![file("kaye.exe", b"new kaye", format!("{base}/kaye.exe")), file("locked.dll", b"new dll", format!("{base}/locked.dll"))],
     };
-    let plan: Plan = update::plan(&dir, &release).unwrap();
+    let plan = update::plan(&dir, &release).unwrap();
     update::download(&plan, &dir, &Progress::default()).unwrap();
     let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("locked.dll")).unwrap();
     assert!(!update::apply(&plan, &dir).unwrap_err().half_done);
@@ -291,7 +291,7 @@ fn a_swap_that_cant_be_undone_keeps_the_old_files_and_says_where() {
     std::fs::write(dir.join("kaye-files.json"), r#"{"version":"0.1.0","files":["kaye.exe"]}"#).unwrap();
     let base = serve(HashMap::from([("/kaye.exe".to_string(), Reply::Body(b"new kaye".to_vec()))]));
     let release = Release { version: "9.0.0".into(), notes: String::new(), files: vec![file("kaye.exe", b"new kaye", format!("{base}/kaye.exe"))] };
-    let plan: Plan = update::plan(&dir, &release).unwrap();
+    let plan = update::plan(&dir, &release).unwrap();
     update::download(&plan, &dir, &Progress::default()).unwrap();
     let icacls = |args: &[&str]| assert!(std::process::Command::new("icacls").arg(&dir).args(args).output().unwrap().status.success());
     // Files can leave the folder but none can come in, so kaye.exe goes out and stays out.

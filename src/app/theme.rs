@@ -540,8 +540,14 @@ fn load_system_fonts(ctx: &egui::Context) {
         fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes).tweak(tweak)));
         true
     };
-    let regular = load("tahoma", "C:/Windows/Fonts/tahoma.ttf");
-    let bold = load("tahoma bold", "C:/Windows/Fonts/tahomabd.ttf");
+    // It comes with macOS too.
+    let (regular, bold) = if cfg!(target_os = "macos") {
+        ("/System/Library/Fonts/Supplemental/Tahoma.ttf", "/System/Library/Fonts/Supplemental/Tahoma Bold.ttf")
+    } else {
+        ("C:/Windows/Fonts/tahoma.ttf", "C:/Windows/Fonts/tahomabd.ttf")
+    };
+    let regular = load("tahoma", regular);
+    let bold = load("tahoma bold", bold);
     let family = fonts.families.entry(FontFamily::Proportional).or_default();
     if regular {
         family.insert(0, "tahoma".to_owned());

@@ -106,7 +106,9 @@ pub fn finish(app: &mut KayeApp, raw: &mut egui::RawInput) {
 /// Whether a dropped file is one of Kaye's own drags, which shouldn't be imported again
 /// when it's let go over Kaye.
 pub fn is_drag_file(path: &std::path::Path) -> bool {
-    drag_folder().is_some_and(|folder| path.starts_with(folder))
+    // A Mac's temporary folder goes by two names, and a file dropped back can have the other.
+    let real = |path: &std::path::Path| if cfg!(target_os = "macos") { path.canonicalize().ok() } else { None };
+    drag_folder().is_some_and(|folder| path.starts_with(&folder) || real(path).zip(real(&folder)).is_some_and(|(path, folder)| path.starts_with(folder)))
 }
 
 fn drag_folder() -> Option<PathBuf> {
@@ -126,6 +128,7 @@ fn drag_file_path(name: &str) -> Result<PathBuf, String> {
 fn window_handle(frame: &eframe::Frame) -> Option<isize> {
     match frame.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        RawWindowHandle::AppKit(handle) => Some(handle.ns_view.as_ptr() as isize),
         _ => None,
     }
 }

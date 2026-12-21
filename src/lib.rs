@@ -18,6 +18,8 @@ pub mod gizmo;
 pub mod history;
 pub mod import;
 pub mod library;
+#[cfg(target_os = "macos")]
+pub mod mac;
 pub mod materials;
 pub mod math;
 pub mod mcp;

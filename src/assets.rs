@@ -377,7 +377,19 @@ pub fn shipped_id(path: &str) -> u64 {
     hasher.finish() | 1 << 62
 }
 
+/// Every `content` folder of a Roblox install on this machine. Studio has everything the player
+/// does, so it's looked in first.
+#[cfg(target_os = "macos")]
+fn roblox_content_folders() -> Vec<PathBuf> {
+    let everyone = PathBuf::from("/Applications");
+    let own = std::env::home_dir().map(|home| home.join("Applications"));
+    let apps = [everyone].into_iter().chain(own);
+    let content = apps.flat_map(|apps| ["RobloxStudio.app", "Roblox.app"].map(|app| apps.join(app).join("Contents/Resources/content")));
+    content.filter(|folder| folder.is_dir()).collect()
+}
+
 /// Every `content` folder of a Roblox install on this machine, newest first.
+#[cfg(not(target_os = "macos"))]
 fn roblox_content_folders() -> Vec<PathBuf> {
     let mut bases: Vec<PathBuf> = Vec::new();
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {

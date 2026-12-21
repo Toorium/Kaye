@@ -116,7 +116,7 @@ pub fn follow(app: &mut KayeApp, ctx: &egui::Context, mouse: Pos2) -> bool {
     let Some(slider) = &mut app.breakdown else {
         return false;
     };
-    let (pressed, secondary, snap) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.secondary_pressed(), i.modifiers.ctrl));
+    let (pressed, secondary, snap) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.secondary_pressed(), i.modifiers.command));
     let wanted = if slider.typed.is_empty() {
         let start = *slider.grip.get_or_insert(mouse.x);
         let amount = caught(0.5 + (mouse.x - start) / REACH);

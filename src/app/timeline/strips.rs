@@ -10,7 +10,7 @@ use super::{Drag, Layout2, ROW_HEIGHT, TrackRow, hit_row, row_y, track_rows};
 use crate::app::icons::{self, Icon};
 use crate::app::kept::{Kept, Signature};
 use crate::app::{KayeApp, chrome, references, sounds, theme};
-use crate::media::MediaKind;
+use crate::media::{MediaKind, PLAYS_VIDEOS};
 use crate::scene::BoneId;
 use crate::strip::{Edge, Strip};
 
@@ -167,7 +167,7 @@ pub(super) fn reference_menu(app: &mut KayeApp, ui: &mut Ui, id: u64) {
     if chrome::item(ui, "Start Here", "", true) {
         start_here(app, Owner::Reference(id));
     }
-    if cfg!(windows) && MediaKind::of(Path::new(&reference.path)) == Some(MediaKind::Video) {
+    if PLAYS_VIDEOS && MediaKind::of(Path::new(&reference.path)) == Some(MediaKind::Video) {
         let added = app.scene.sounds.iter().any(|s| s.path == reference.path);
         if chrome::item(ui, "Add Its Sound", "", !added) {
             sounds::add_from(app, &reference);

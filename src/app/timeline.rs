@@ -778,7 +778,7 @@ fn key_input(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: &egui::
             i.pointer.primary_released(),
             i.pointer.latest_pos(),
             // Ctrl adds to a selection everywhere else in Kaye, so it does here too.
-            i.modifiers.shift || i.modifiers.ctrl,
+            i.modifiers.shift || i.modifiers.command,
             i.pointer.button_double_clicked(PointerButton::Primary),
         )
     });

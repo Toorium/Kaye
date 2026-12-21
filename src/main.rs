@@ -72,11 +72,14 @@ fn main() -> eframe::Result {
         args.remove(0);
     }
     // Files passed on the command line open on launch, which is also how Windows hands
-    // over a double-clicked project.
+    // over a double-clicked project. A Mac sends a message instead, see src/mac.rs.
     let open: Vec<PathBuf> = args.into_iter().map(PathBuf::from).collect();
     // Only a real build, so a test run can't point `.kaye` files at itself.
     #[cfg(all(windows, not(debug_assertions), not(feature = "devtools")))]
     kaye::association::register();
+
+    #[cfg(target_os = "macos")]
+    kaye::mac::listen();
 
     let mut settings = Settings::load();
     let marker = StartupMarker::path();

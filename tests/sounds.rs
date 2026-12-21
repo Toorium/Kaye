@@ -57,8 +57,8 @@ fn reads_a_wav_exactly() {
 #[test]
 fn reads_every_kind_of_sound_at_the_right_time() {
     let mut files = vec!["tone.mp3", "tone.ogg", "tone.flac"];
-    if cfg!(windows) {
-        // A video's sound, which Windows reads.
+    if kaye::media::PLAYS_VIDEOS {
+        // A video's sound, which the system reads.
         files.push("clip.mp4");
     }
     for file in files {
@@ -80,7 +80,7 @@ fn says_what_is_wrong_with_a_file() {
     let broken = folder.join("broken.mp3");
     std::fs::write(&broken, b"not a sound at all").unwrap();
     assert!(!error(&broken).is_empty());
-    if cfg!(windows) {
+    if kaye::media::PLAYS_VIDEOS {
         let silent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sounds/silent.mp4");
         assert_eq!(error(&silent), "There's no sound in this file.");
     }

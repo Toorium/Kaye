@@ -380,8 +380,8 @@ fn lighting(app: &mut KayeApp, ui: &mut Ui) {
 
 fn animation(app: &mut KayeApp, ui: &mut Ui) {
     // Named by their keys, which can be changed in the Keymap.
-    let grab = app.settings.keys.get(Action::Grab);
-    let rotate = app.settings.keys.get(Action::Rotate);
+    let grab = app.settings.keys.get(Action::Grab).label();
+    let rotate = app.settings.keys.get(Action::Rotate).label();
     let s = &mut app.settings.animation;
     heading(ui, "Keyframes");
     toggle(ui, "Auto Key", &mut s.auto_key);
@@ -448,7 +448,7 @@ fn navigation(app: &mut KayeApp, ui: &mut Ui) {
     slider(ui, "Orbit Sensitivity", &mut s.orbit_speed, 0.1..=3.0, "");
     slider(ui, "Pan Sensitivity", &mut s.pan_speed, 0.1..=3.0, "");
     toggle(ui, "Orbit Around Selection", &mut s.orbit_around_selection);
-    toggle(ui, "Alt + Left Mouse Orbits", &mut s.alt_left_orbit);
+    toggle(ui, if cfg!(target_os = "macos") { "Option + Left Mouse Orbits" } else { "Alt + Left Mouse Orbits" }, &mut s.alt_left_orbit);
     heading(ui, "Zoom");
     slider(ui, "Zoom Sensitivity", &mut s.zoom_speed, 0.1..=3.0, "");
     toggle(ui, "Invert Zoom", &mut s.invert_zoom);
@@ -475,7 +475,7 @@ fn keymap(app: &mut KayeApp, ui: &mut Ui) {
     let mut section = "";
     for action in Action::ALL.iter().copied() {
         let combo = app.settings.keys.get(action);
-        let text = combo.to_string();
+        let text = combo.label();
         if !filter.is_empty() && !action.label().to_lowercase().contains(&filter) && !text.to_lowercase().contains(&filter) {
             continue;
         }
@@ -632,6 +632,8 @@ fn system(app: &mut KayeApp, ui: &mut Ui) {
     }
     if let Some(setup) = setup {
         let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("kaye.exe"));
+        #[cfg(target_os = "macos")]
+        let exe = crate::mac::lasting_program(exe);
         let port = app.settings.system.ai_port;
         let (text, note) = match setup {
             Setup::ClaudeCode => (crate::mcp::claude_code_setup(&exe, port), "Copied. Paste it into a terminal and run it, then start Claude Code."),

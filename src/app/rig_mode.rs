@@ -364,7 +364,7 @@ pub fn workspace(app: &mut KayeApp, ui: &mut Ui) {
         });
     });
     let rows = rows(&app.scene);
-    let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+    let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
     ScrollArea::vertical().auto_shrink(false).id_salt("rig_workspace").show_rows(ui, ROW_HEIGHT, rows.len(), |ui, range| {
         for &(depth, row) in &rows[range] {
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
