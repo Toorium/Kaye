@@ -39,7 +39,7 @@ fn kept_curves_follow_every_change_to_the_keys() {
     assert_eq!(track.curves(smoothing).points()[ROT_X], fresh(&track), "after a typed value");
     track.keys[1].frame = 12;
     assert_eq!(track.curves(smoothing).points()[ROT_X], fresh(&track), "after a direct change");
-    track.set_handle(1, ROT_X, true, [2.0, 9.0], false, smoothing, None);
+    track.set_handle(1, ROT_X, true, [2.0, 9.0], None, smoothing, None);
     assert_eq!(track.curves(smoothing).points()[ROT_X], fresh(&track), "after dragging a handle");
 }
 
@@ -111,7 +111,7 @@ fn the_drawn_curve_is_exactly_what_plays() {
     track.set_key(45, Xf::new(Quat::from_rotation_z(0.3), Vec3::ZERO));
     track.keys[1].easing = Easing { style: EaseStyle::Elastic, direction: EaseDirection::Out, ..Easing::default() };
     track.keys[2].easing = Easing { style: EaseStyle::Linear, ..Easing::default() };
-    track.set_handle(0, ROT_X, true, [3.0, 40.0], true, Smoothing::Continuous, None);
+    track.set_handle(0, ROT_X, true, [3.0, 40.0], Some(5.0), Smoothing::Continuous, None);
 
     let curves = track.curves(Smoothing::Continuous);
     for i in -20..=500 {
@@ -173,7 +173,7 @@ fn dragging_a_handle_changes_how_motion_speeds_up() {
     assert!(slope(&track, ROT_X, 0.1, smoothing).abs() < 1.0, "clamped curves start at rest");
 
     // Pull the right handle up, so it leaves fast.
-    track.set_handle(0, ROT_X, true, [5.0, 40.0], true, smoothing, None);
+    track.set_handle(0, ROT_X, true, [5.0, 40.0], Some(5.0), smoothing, None);
     assert!(slope(&track, ROT_X, 0.2, smoothing) > 4.0, "started at {}", slope(&track, ROT_X, 0.2, smoothing));
     let curves = track.curves(smoothing);
     assert!((curves.at(0.0).unwrap()[ROT_X]).abs() < 1e-3, "the key itself doesn't move");
@@ -187,22 +187,51 @@ fn dragging_a_handle_changes_how_motion_speeds_up() {
 fn aligned_handles_stay_smooth_and_broken_ones_make_a_corner() {
     let smoothing = Smoothing::None;
     let mut track = track_of(&[(0, 0.0), (10, 45.0), (20, 90.0)]);
-    track.set_handle(1, ROT_X, true, [4.0, 30.0], true, smoothing, None);
+    track.set_handle(1, ROT_X, true, [4.0, 30.0], Some(5.0), smoothing, None);
     let (before, after) = (slope(&track, ROT_X, 9.9, smoothing), slope(&track, ROT_X, 10.1, smoothing));
     assert!((before - after).abs() < 2.0, "aligned should be smooth: {before} then {after}");
 
-    track.set_handle(1, ROT_X, true, [4.0, -10.0], false, smoothing, None);
+    track.set_handle(1, ROT_X, true, [4.0, -10.0], None, smoothing, None);
     let (before, after) = (slope(&track, ROT_X, 9.9, smoothing), slope(&track, ROT_X, 10.1, smoothing));
     assert!(before > 0.0 && after < 0.0, "free handles can make a corner: {before} then {after}");
     assert_eq!(track.handle_mode(1, ROT_X), Some(false));
 }
 
 #[test]
+fn an_aligned_partner_keeps_its_length_however_steep_the_handle_gets() {
+    let smoothing = Smoothing::Continuous;
+    let plain = track_of(&[(0, 0.0), (10, 45.0), (20, 90.0)]);
+    // On this graph, one frame is drawn as long as 5 degrees.
+    let drawn = |handle: [f32; 2]| handle[0].hypot(handle[1] / 5.0);
+    let before = plain.curves(smoothing).points()[ROT_X][1];
+    for rise in [before.right[1], 25.0, 50.0, -50.0] {
+        for run in [before.right[0], 1.0, 0.0, -4.0] {
+            let mut track = plain.clone();
+            track.set_handle(1, ROT_X, true, [run, rise], Some(5.0), smoothing, None);
+            let set = track.keys[1].handles[ROT_X].unwrap();
+            assert!((drawn(set.left) - drawn(before.left)).abs() < 0.05, "pulled to {run}, {rise}: {:?} became {:?}", before.left, set.left);
+            assert!(set.left[0] < 0.0 && set.left[1] * rise < 0.0, "it should point the other way: {:?}", set.left);
+        }
+    }
+}
+
+#[test]
+fn shaping_one_key_leaves_the_curve_at_its_neighbors() {
+    let smoothing = Smoothing::Continuous;
+    let mut track = track_of(&[(0, 0.0), (10, 10.0), (20, 20.0), (30, 30.0), (40, 40.0)]);
+    let before = [slope(&track, ROT_X, 10.0, smoothing), slope(&track, ROT_X, 30.0, smoothing)];
+    // Nearly straight up, which used to flatten the keys on both sides.
+    track.set_handle(2, ROT_X, true, [0.0, 6.0], Some(1.0), smoothing, None);
+    let after = [slope(&track, ROT_X, 10.0, smoothing), slope(&track, ROT_X, 30.0, smoothing)];
+    assert!(before.iter().zip(after).all(|(b, a)| (a - b).abs() < 0.3), "{before:?} became {after:?}");
+}
+
+#[test]
 fn a_handle_can_never_make_time_run_backward() {
     let smoothing = Smoothing::Continuous;
     let mut track = track_of(&[(0, 0.0), (10, 45.0)]);
-    track.set_handle(0, ROT_X, true, [500.0, 900.0], false, smoothing, None);
-    track.set_handle(1, ROT_X, false, [-500.0, -900.0], false, smoothing, None);
+    track.set_handle(0, ROT_X, true, [500.0, 900.0], None, smoothing, None);
+    track.set_handle(1, ROT_X, false, [-500.0, -900.0], None, smoothing, None);
     let curves = track.curves(smoothing);
     let mut last = curves.at(0.0).unwrap()[ROT_X];
     for i in 1..=100 {
@@ -211,9 +240,9 @@ fn a_handle_can_never_make_time_run_backward() {
         last = now;
     }
     // A handle dragged across its key stays on its own side.
-    track.set_handle(0, ROT_X, true, [-5.0, 10.0], false, smoothing, None);
+    track.set_handle(0, ROT_X, true, [-5.0, 10.0], None, smoothing, None);
     assert!(track.keys[0].handles[ROT_X].unwrap().right[0] > 0.0);
-    track.set_handle(1, ROT_X, false, [5.0, 10.0], false, smoothing, None);
+    track.set_handle(1, ROT_X, false, [5.0, 10.0], None, smoothing, None);
     assert!(track.keys[1].handles[ROT_X].unwrap().left[0] < 0.0);
 }
 
@@ -264,7 +293,7 @@ fn undo_puts_a_curve_edit_back() {
     let before = animation.clone();
     let track = animation.tracks.get_mut(&0).unwrap();
     track.set_channel(1, ROT_X, 20.0);
-    track.set_handle(0, ROT_X, true, [3.0, 9.0], true, Smoothing::None, None);
+    track.set_handle(0, ROT_X, true, [3.0, 9.0], Some(5.0), Smoothing::None, None);
     history.push_edit("Edit curve", Vec::new(), before.clone(), animation.clone());
 
     history.undo(&mut scene, &mut animation).unwrap();

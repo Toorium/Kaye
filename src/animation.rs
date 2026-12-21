@@ -305,6 +305,13 @@ fn handle_slope(handle: [f32; 2]) -> f32 {
     handle[1] / run
 }
 
+/// How a handle set by hand looks to the automatic keys beside it, as the slope of an automatic
+/// one that goes as far up or down. A short steep handle only bends the curve close to its key,
+/// so going by its own slope would have its neighbors make up for far more than it does.
+fn pull(handle: [f32; 2], gap: f32) -> f32 {
+    handle_slope([handle[0].abs().max(gap * SMOOTH_HANDLE).copysign(handle[0]), handle[1]])
+}
+
 /// Handles set by hand for one channel of one key, as offsets from the key in
 /// frames and value.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -351,17 +358,13 @@ fn channel_slopes(times: &[f32], values: &[f32], handles: &[HandleType], custom:
     }
     let gaps: Vec<f32> = times.windows(2).map(|w| w[1] - w[0]).collect();
     let secants: Vec<f32> = (0..n - 1).map(|i| (values[i + 1] - values[i]) / gaps[i]).collect();
-    let reach = match smoothing {
-        Smoothing::None => AUTO_HANDLE,
-        Smoothing::Continuous => SMOOTH_HANDLE,
-    };
 
     // Keys whose slope is already fixed, which smoothing has to work around.
     let mut locked = vec![false; n];
     let mut slopes = vec![(0.0, 0.0); n];
     for i in 0..n {
         if let Some(set) = custom[i] {
-            slopes[i] = (handle_slope(set.left), handle_slope(set.right));
+            slopes[i] = (pull(set.left, i.checked_sub(1).map_or(0.0, |p| gaps[p])), pull(set.right, gaps.get(i).copied().unwrap_or(0.0)));
             locked[i] = true;
             continue;
         }
@@ -395,19 +398,67 @@ fn channel_slopes(times: &[f32], values: &[f32], handles: &[HandleType], custom:
         }
     }
 
+    // How steep a cubic's end can get next to the average slope of its span. Up to 3 it never
+    // goes past its keys, and that's how a fast move settles. With both ends that steep it
+    // would stall halfway though, so there's less room the more the other end keeps moving.
+    let room = |span: usize, other: usize| {
+        let onward = match (locked[other], other > span) {
+            (true, true) => slopes[other].0,
+            (true, false) => slopes[other].1,
+            (false, true) => secants[other],
+            (false, false) => secants[other - 1],
+        };
+        3.0 - (onward / secants[span]).clamp(0.0, 1.0)
+    };
+    // Clamped keys only go the way their neighbors do, and not steeply enough to pass them.
+    let limits: Vec<(f32, f32)> = (0..n)
+        .map(|i| {
+            if handles[i] != HandleType::AutoClamped || locked[i] {
+                return (f32::NEG_INFINITY, f32::INFINITY);
+            }
+            let (before, after) = (secants[i - 1].abs(), secants[i].abs());
+            let most = match smoothing {
+                Smoothing::None => before.min(after) / AUTO_HANDLE,
+                Smoothing::Continuous => (before * room(i - 1, i - 1)).min(after * room(i, i + 1)),
+            };
+            if secants[i] > 0.0 { (0.0, most) } else { (-most, 0.0) }
+        })
+        .collect();
     if smoothing == Smoothing::Continuous {
         solve_smooth_runs(&gaps, &secants, &locked, &mut slopes);
+        settle_limits(&gaps, &secants, &locked, &limits, &mut slopes);
+        return slopes;
     }
-
-    // Clamped handles can't reach past the value of the neighboring key.
-    for i in 1..n - 1 {
-        if handles[i] == HandleType::AutoClamped && !locked[i] {
-            let limit = (secants[i - 1].abs().min(secants[i].abs())) / reach;
-            let s = slopes[i].0.clamp(-limit, limit);
-            slopes[i] = (s, s);
-        }
+    for i in (1..n - 1).filter(|i| !locked[*i]) {
+        let s = slopes[i].0.max(limits[i].0).min(limits[i].1);
+        slopes[i] = (s, s);
     }
     slopes
+}
+
+/// Brings slopes that are past their limits back inside. The keys around one were solved for
+/// the steeper slope and swing the wrong way to make up for it, which shows as a bounce nobody
+/// added, so they're worked out again along with it.
+fn settle_limits(gaps: &[f32], secants: &[f32], locked: &[bool], limits: &[(f32, f32)], slopes: &mut [(f32, f32)]) {
+    let free: Vec<usize> = (1..locked.len() - 1).filter(|i| !locked[*i]).collect();
+    if free.iter().all(|&i| (limits[i].0..=limits[i].1).contains(&slopes[i].0)) {
+        return;
+    }
+    // Each round at least halves what's left to correct, and it's usually done in ten.
+    for _ in 0..32 {
+        let mut moved = false;
+        for &i in &free {
+            let (h0, h1) = (gaps[i - 1], gaps[i]);
+            let around = h1 * slopes[i - 1].1 + h0 * slopes[i + 1].0;
+            let smooth = (3.0 * (h1 * secants[i - 1] + h0 * secants[i]) - around) / (2.0 * (h0 + h1));
+            let s = smooth.max(limits[i].0).min(limits[i].1);
+            moved |= (s - slopes[i].0).abs() > s.abs() * 1e-5;
+            slopes[i] = (s, s);
+        }
+        if !moved {
+            break;
+        }
+    }
 }
 
 /// Solves each run of free keys between locked ones so acceleration is continuous
@@ -1086,27 +1137,22 @@ impl Track {
         }
     }
 
-    /// Sets one handle, keeping it on its own side of the key. An aligned key swings
-    /// the other handle to the same slope, keeping that handle's length in time.
-    pub fn set_handle(&mut self, index: usize, channel: usize, right: bool, offset: [f32; 2], aligned: bool, smoothing: Smoothing, wrap: Option<Wrap>) {
+    /// Sets one handle, keeping it on its own side of the key. An aligned key swings the other
+    /// handle round to the same slope, and it stays as long as it's drawn. For that, `aligned`
+    /// is how much value is drawn as long as one frame.
+    pub fn set_handle(&mut self, index: usize, channel: usize, right: bool, offset: [f32; 2], aligned: Option<f32>, smoothing: Smoothing, wrap: Option<Wrap>) {
         let point = self.curves_looped(smoothing, wrap).points()[channel][index];
         let run = if right { offset[0].max(0.01) } else { offset[0].min(-0.01) };
         let moved = [run, offset[1]];
-        let mut set = Handles { left: point.left, right: point.right, aligned };
-        if right {
-            set.right = moved;
-        } else {
-            set.left = moved;
-        }
-        if aligned {
+        let mut other = if right { point.left } else { point.right };
+        if let Some(frame) = aligned.map(|frame| frame.max(1e-6)) {
+            // Kept as long in time instead, it would shoot off as the slope nears vertical.
             let slope = handle_slope(moved);
-            if right {
-                set.left[1] = set.left[0] * slope;
-            } else {
-                set.right[1] = set.right[0] * slope;
-            }
+            let run = (other[0].hypot(other[1] / frame) / (slope / frame).hypot(1.0)).copysign(-run);
+            other = [run, run * slope];
         }
-        self.keys[index].handles[channel] = Some(set);
+        let (left, right) = if right { (other, moved) } else { (moved, other) };
+        self.keys[index].handles[channel] = Some(Handles { left, right, aligned: aligned.is_some() });
     }
 
     /// Turns a key's automatic handles into ones that stay put, so they can be edited.

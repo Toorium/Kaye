@@ -19,6 +19,9 @@ pub const INSPECTOR_WIDTH: f32 = 204.0;
 const VALUE_TICK_SPACING: f32 = 30.0;
 const HANDLE_RADIUS: f32 = 3.5;
 const CURVE_COLUMN: f32 = 2.0;
+/// How far the mouse goes before a press on a key or handle starts moving it. Without this,
+/// a plain click could change a curve.
+const DRAG_START: f32 = 4.0;
 /// Curves leave this much room above and below when fitted.
 const FIT_MARGIN: f32 = 0.12;
 const MIN_SPAN: f32 = 0.05;
@@ -55,6 +58,9 @@ enum GraphDrag {
     },
     Handle {
         point: Point,
+        start: Pos2,
+        /// From the mouse to the handle's middle, so it isn't pulled over to the mouse.
+        grab: Vec2,
         before: Animation,
     },
     Box {
@@ -73,6 +79,8 @@ pub struct GraphState {
     /// The point the inspector shows.
     pub active: Option<Point>,
     drag: Option<GraphDrag>,
+    /// The mouse has gone far enough since the press for it to be a drag.
+    moving: bool,
     /// The bones the view was last set up for, active one first.
     bones: Vec<BoneId>,
     /// The curves as last drawn, see `kept.rs`.
@@ -94,6 +102,7 @@ impl Default for GraphState {
             selected: HashSet::new(),
             active: None,
             drag: None,
+            moving: false,
             bones: Vec::new(),
             kept: Kept::default(),
         }
@@ -119,6 +128,11 @@ impl Plot {
 
     fn value_at(&self, y: f32) -> f32 {
         self.low + (self.rect.bottom() - y) / self.rect.height() * (self.high - self.low)
+    }
+
+    /// How much value is drawn as long as one frame is.
+    fn value_per_frame(&self, layout: &Layout2) -> f32 {
+        (layout.x(1.0) - layout.x(0.0)) * (self.high - self.low) / self.rect.height()
     }
 }
 
@@ -211,16 +225,18 @@ fn markers(app: &KayeApp, layout: &Layout2, plot: &Plot) -> Vec<Marker> {
     out
 }
 
-/// What's under the mouse. Handles go first, since they sit on top.
-fn hit(app: &KayeApp, layout: &Layout2, plot: &Plot, pos: Pos2) -> Option<Point> {
+/// What's under the mouse, and how far off its middle. Handles go first, except where one or
+/// the mouse is on the key itself. Keys a frame or two apart have their handles that close, and
+/// going for the key would bend its curve instead of moving it.
+fn hit(app: &KayeApp, layout: &Layout2, plot: &Plot, pos: Pos2) -> Option<(Point, Vec2)> {
     let all = markers(app, layout, plot);
+    let clear = |m: &&Marker| [m.pos, pos].iter().all(|p| p.distance(m.key) > app.settings.animation.key_size);
     let closest = |handles: bool| {
         all.iter()
-            .filter(|m| (m.point.grip != Grip::Key) == handles)
-            .map(|m| (m.point, (m.pos - pos).length()))
-            .filter(|(_, d)| *d <= KEY_PICK)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(point, _)| point)
+            .filter(|m| (m.point.grip != Grip::Key) == handles && (!handles || clear(m)))
+            .map(|m| (m.point, m.pos - pos))
+            .filter(|(_, off)| off.length() <= KEY_PICK)
+            .min_by(|a, b| a.1.length().total_cmp(&b.1.length()))
     };
     closest(true).or_else(|| closest(false))
 }
@@ -333,7 +349,7 @@ pub fn cancel_drag(app: &mut KayeApp) -> bool {
 /// The keys a right click means, selecting the point it landed on.
 pub(super) fn keys_at(app: &mut KayeApp, layout: &Layout2, pos: Pos2) -> Vec<KeyId> {
     let plot = Plot::new(app, layout);
-    let Some(point) = hit(app, layout, &plot, pos) else {
+    let Some((point, _)) = hit(app, layout, &plot, pos) else {
         return Vec::new();
     };
     let graph = &mut app.timeline.graph;
@@ -387,11 +403,15 @@ pub(super) fn input(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: 
     let Some(mouse) = mouse else {
         return;
     };
-    match &app.timeline.graph.drag {
-        Some(GraphDrag::Keys { .. }) => drag_keys(app, layout, &plot, mouse, modifiers.shift),
-        Some(GraphDrag::Handle { .. }) => drag_handle(app, layout, &plot, mouse, modifiers.alt),
+    let graph = &mut app.timeline.graph;
+    if let Some(GraphDrag::Keys { start, .. } | GraphDrag::Handle { start, .. }) = &graph.drag {
+        graph.moving |= start.distance(mouse) >= DRAG_START;
+    }
+    match &graph.drag {
+        Some(GraphDrag::Keys { .. }) if graph.moving => drag_keys(app, layout, &plot, mouse, modifiers.shift),
+        Some(GraphDrag::Handle { .. }) if graph.moving => drag_handle(app, layout, &plot, mouse, modifiers.alt),
         Some(GraphDrag::Box { .. }) => drag_box(app, layout, &plot, mouse),
-        None => {}
+        _ => {}
     }
     if released {
         release(app);
@@ -399,8 +419,8 @@ pub(super) fn input(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: 
 }
 
 fn press(app: &mut KayeApp, layout: &Layout2, plot: &Plot, pos: Pos2, shift: bool) {
-    let found = hit(app, layout, plot, pos);
-    let Some(point) = found else {
+    app.timeline.graph.moving = false;
+    let Some((point, grab)) = hit(app, layout, plot, pos) else {
         let base = if shift { app.timeline.graph.selected.clone() } else { HashSet::new() };
         let graph = &mut app.timeline.graph;
         graph.selected = base.clone();
@@ -416,7 +436,7 @@ fn press(app: &mut KayeApp, layout: &Layout2, plot: &Plot, pos: Pos2, shift: boo
     if point.grip != Grip::Key {
         graph.selected.insert(point);
         graph.active = Some(point);
-        graph.drag = Some(GraphDrag::Handle { point, before });
+        graph.drag = Some(GraphDrag::Handle { point, start: pos, grab, before });
         return;
     }
     if shift && graph.selected.remove(&point) {
@@ -490,10 +510,10 @@ fn drag_keys(app: &mut KayeApp, layout: &Layout2, plot: &Plot, mouse: Pos2, lock
 }
 
 fn drag_handle(app: &mut KayeApp, layout: &Layout2, plot: &Plot, mouse: Pos2, break_handle: bool) {
-    let Some(GraphDrag::Handle { point, before }) = &app.timeline.graph.drag else {
+    let Some(GraphDrag::Handle { point, grab, before, .. }) = &app.timeline.graph.drag else {
         return;
     };
-    let point = *point;
+    let (point, at) = (*point, mouse + *grab);
     let mut next = before.clone();
     let rig = app.scene.bones[point.bone].rig;
     let (wrap, twin) = (before.wrap_of(rig), before.loop_twin(rig, point.bone, point.frame));
@@ -501,9 +521,10 @@ fn drag_handle(app: &mut KayeApp, layout: &Layout2, plot: &Plot, mouse: Pos2, br
     if let Some(track) = next.tracks.get_mut(&point.bone) {
         if let Some(index) = track.index(point.frame) {
             let value = track.key_channels()[index][point.channel];
-            let offset = [layout.frame_at(mouse.x) - point.frame as f32, plot.value_at(mouse.y) - value];
+            let offset = [layout.frame_at(at.x) - point.frame as f32, plot.value_at(at.y) - value];
             // Alt breaks a handle free of its partner, and it stays free after that.
             let aligned = !break_handle && track.handle_mode(index, point.channel).unwrap_or(true);
+            let aligned = aligned.then(|| plot.value_per_frame(layout));
             for index in [Some(index), twin.and_then(|f| track.index(f))].into_iter().flatten() {
                 track.set_handle(index, point.channel, point.grip == Grip::Right, offset, aligned, app.animation.smoothing, wrap);
             }
@@ -733,7 +754,7 @@ pub(super) fn side_panels(app: &mut KayeApp, ui: &mut Ui, rect: Rect, layout: &L
     ui.painter().vline(inspector.left(), inspector.y_range(), Stroke::new(1.0, theme::border()));
     if !app.timeline.graph.bones.is_empty() {
         channel_list(app, ui, layout);
-        inspect(app, ui, inspector);
+        inspect(app, ui, inspector, layout);
     }
 }
 
@@ -842,7 +863,7 @@ fn number(ui: &mut Ui, value: &mut f32, width: f32, speed: f64) -> bool {
 }
 
 /// The typed side of everything draggable on the plot.
-fn inspect(app: &mut KayeApp, ui: &mut Ui, area: Rect) {
+fn inspect(app: &mut KayeApp, ui: &mut Ui, area: Rect, layout: &Layout2) {
     let inner = area.shrink2(vec2(8.0, 6.0));
     let active = app.timeline.graph.active.and_then(|point| {
         let track = app.animation.tracks.get(&point.bone)?;
@@ -953,7 +974,7 @@ fn inspect(app: &mut KayeApp, ui: &mut Ui, area: Rect) {
     }
     if let Some((right_side, handle)) = new_handle {
         let offset = [handle[0] - point.frame as f32, handle[1] - shown.value];
-        let aligned = mode.unwrap_or(true);
+        let aligned = mode.unwrap_or(true).then(|| Plot::new(app, layout).value_per_frame(layout));
         let rig = app.scene.bones[bone].rig;
         let (wrap, twin) = (app.animation.wrap_of(rig), app.animation.loop_twin(rig, bone, point.frame));
         app.touch_keys("Edit handle", |a| {
