@@ -1,0 +1,739 @@
+//! Modifiers, as the Modifiers tab has them: adding one to a bone, setting everything its
+//! card has, switching IK and FK, taking it off, and baking it into keys.
+
+use serde_json::{Value, json};
+
+use super::{Args, Kind, Outcome, Spec, bone_names, count, find_bone, find_bones, find_rig, flag, focus, frame, go, list, number, plain, pretty, round, schema, text, within};
+use crate::modifiers::{self, IkEnd, LOCK_KIND, MAX_LEAN, MAX_OBJECTS, Modifier, ModifierKind, RAGDOLL_KIND, SPRING_KIND};
+use crate::plugins::Workspace;
+use crate::posing;
+use crate::scene::{BoneId, BoneLink, RigId, Scene};
+
+const KINDS: [(&str, u8); 9] = [
+    ("ik", 0),
+    ("foot_lock", LOCK_KIND),
+    ("unparent", 1),
+    ("look_at", 2),
+    ("copy_bone", 3),
+    ("limit_rotation", 4),
+    ("inherit_rotation", 5),
+    ("ragdoll", RAGDOLL_KIND),
+    ("spring", SPRING_KIND),
+];
+
+/// What each kind's card has, beyond enabled, which every one has.
+fn takes(kind: u8) -> &'static [&'static str] {
+    match kind {
+        0 => &["influence", "mode", "chain", "end", "match_rotation", "pole", "twist", "lean", "bend_limit", "target_follows", "pole_follows", "snap_target"],
+        LOCK_KIND => &["mode", "match_rotation", "pole", "twist", "lean", "target_follows", "pole_follows"],
+        1 => &["influence", "mode", "position", "rotation", "follow", "hold_here"],
+        2 => &["influence", "target_follows"],
+        3 => &["source", "position", "rotation", "amount"],
+        4 => &["x", "y", "z"],
+        5 => &["influence"],
+        RAGDOLL_KIND => &["influence", "gravity", "affects_body", "objects"],
+        _ => &["influence", "stiffness", "damping", "gravity"],
+    }
+}
+
+const SETTINGS: [&str; 26] = [
+    "enabled", "influence", "mode", "chain", "end", "match_rotation", "pole", "twist", "lean", "bend_limit", "target_follows", "pole_follows", "snap_target", "position", "rotation", "follow", "hold_here", "source", "amount", "x", "y", "z", "gravity", "affects_body", "objects", "stiffness",
+];
+const MORE_SETTINGS: [&str; 1] = ["damping"];
+
+fn kind_names() -> String {
+    list(KINDS.iter().map(|(name, _)| *name))
+}
+
+fn kind_of(name: &str) -> Result<u8, String> {
+    let kind = match plain(name).as_str() {
+        "ik" | "inversekinematics" => 0,
+        "footlock" | "lock" => LOCK_KIND,
+        "unparent" => 1,
+        "lookat" => 2,
+        "copybone" | "copy" => 3,
+        "limitrotation" | "limit" => 4,
+        "inheritrotation" | "inherit" => 5,
+        "ragdoll" => RAGDOLL_KIND,
+        "spring" => SPRING_KIND,
+        _ => return Err(format!("There's no modifier called \"{name}\". The kinds are: {}.", kind_names())),
+    };
+    Ok(kind)
+}
+
+fn kind_name(kind: u8) -> &'static str {
+    KINDS.iter().find(|(_, k)| *k == kind).map_or("modifier", |(name, _)| name)
+}
+
+/// What Kaye calls a kind, as its card says.
+fn label(kind: u8) -> &'static str {
+    match kind {
+        0 => "Inverse Kinematics",
+        LOCK_KIND => "Foot Lock",
+        1 => "Unparent",
+        2 => "Look At",
+        3 => "Copy Bone",
+        4 => "Limit Rotation",
+        5 => "Inherit Rotation",
+        RAGDOLL_KIND => "Ragdoll",
+        _ => "Spring",
+    }
+}
+
+pub(super) fn specs() -> Vec<Spec> {
+    let rig = json!({ "type": "string", "description": super::RIG });
+    let bone = json!({ "type": "string", "description": "The bone the modifier is on, as list_bones gives it. A target stands for the bone it drives." });
+    let kind = json!({ "type": "string", "enum": KINDS.iter().map(|(name, _)| *name).collect::<Vec<_>>() });
+    let settings = |rig: &Value, bone: &Value, kind: &Value| {
+        json!({
+            "rig": rig,
+            "bone": bone,
+            "kind": kind,
+            "enabled": { "type": "boolean", "description": "Any kind. Off hides its effect, as the eye on its card does, without taking it off." },
+            "influence": { "type": "number", "description": "ik, unparent, look_at, inherit_rotation, ragdoll and spring: how strongly it acts, from 0 to 1. It's animated, and keyed unless key is false." },
+            "mode": { "type": "string", "enum": ["ik", "fk", "unparent", "parent", "locked", "free"], "description": "Switches a limb with nothing moving, keyed unless key is false: ik or fk for ik, unparent or parent for unparent, locked or free for foot_lock." },
+            "chain": { "type": "integer", "description": "ik: how many bones bend." },
+            "end": { "type": "string", "enum": ["joint", "tip"], "description": "ik: which point of the bone goes to the target. tip is for one-bone limbs such as R6's." },
+            "match_rotation": { "type": "boolean", "description": "ik and foot_lock: the bone takes the target's rotation, so a planted foot stays flat." },
+            "pole": { "type": "boolean", "description": "ik and foot_lock: adds or takes away a pole, which the knee or elbow points toward." },
+            "twist": { "type": "number", "description": "ik and foot_lock: turns the bend about the limb, in degrees from -180 to 180. With a pole, it's the pole angle." },
+            "lean": { "type": "number", "description": "ik and foot_lock: how hard a one-bone limb leans as its end comes closer, from 0 to 2." },
+            "bend_limit": { "description": "ik: the most a joint in the chain folds, in degrees from 10 to 180, or false for no limit." },
+            "target_follows": { "type": "string", "description": "ik, foot_lock and look_at: a bone of the rig for the target to move with, or \"world\". It stays where it is now." },
+            "pole_follows": { "type": "string", "description": "ik and foot_lock: a bone of the rig for the pole to move with, or \"world\"." },
+            "snap_target": { "type": "boolean", "description": "ik: true moves the target onto the end of the limb, for switching to IK without a jump." },
+            "position": { "type": "boolean", "description": "unparent: lets go of the parent's position. copy_bone: copies the source's position." },
+            "rotation": { "type": "boolean", "description": "unparent: lets go of the parent's rotation. copy_bone: copies the source's rotation." },
+            "follow": { "type": "string", "description": "unparent: a bone of the rig to follow in place of the parent, or \"world\" to stay still in the world." },
+            "hold_here": { "type": "boolean", "description": "unparent: true holds the bone wherever it would be right now." },
+            "source": { "type": "string", "description": "copy_bone: the bone to copy, or \"none\"." },
+            "amount": { "type": "number", "description": "copy_bone: how strongly it copies, from 0 to 1." },
+            "x": { "description": "limit_rotation: [min, max] in degrees for turns about X, or false to leave X free." },
+            "y": { "description": "limit_rotation: [min, max] in degrees for turns about Y, or false." },
+            "z": { "description": "limit_rotation: [min, max] in degrees for turns about Z, or false." },
+            "gravity": { "type": "number", "description": "ragdoll and spring: in studs per second squared, from 0 to 500. Roblox's is 196.2." },
+            "affects_body": { "type": "boolean", "description": "ragdoll: the whole rig falls, and not only this limb." },
+            "objects": { "type": "array", "items": { "type": "string" }, "description": "ragdoll: up to 8 rigs and shapes it lands on besides the floor, in place of the ones it had." },
+            "stiffness": { "type": "number", "description": "spring: how hard it's pulled back to its keys, from 0 (loose) to 1." },
+            "damping": { "type": "number", "description": "spring: how soon it settles, from 0 (swings on) to 1." },
+            "frame": { "type": "integer", "description": super::FRAME },
+            "key": { "type": "boolean", "description": "Whether to key an influence or a switch of mode on the frame. True unless set to false." },
+        })
+    };
+    vec![
+        Spec {
+            name: "add_modifier",
+            title: "Add modifier",
+            description: "Add a modifier to a bone, as the Modifiers tab does, and set anything it takes right away. ik bends a limb to reach a target named after the bone, such as \"LeftWrist IK\": pose and key the target with set_pose. foot_lock holds the end of a limb where it is while the body moves. unparent frees a bone from its parent, look_at keeps it aimed at a target, copy_bone copies another bone, limit_rotation keeps turns in a range, inherit_rotation keeps a head looking the same way, ragdoll hands a limb or the body to gravity, and spring has a bone and the chain below it swing behind, for hair and capes.",
+            kind: Kind::Change,
+            schema: schema(settings(&rig, &bone, &kind), &["bone", "kind"]),
+        },
+        Spec {
+            name: "set_modifier",
+            title: "Set modifier",
+            description: "Change a bone's modifier of a kind, as its card in the Modifiers tab does. Each setting says which kinds have it, and get_modifiers shows what they're set to.",
+            kind: Kind::Change,
+            schema: schema(settings(&rig, &bone, &kind), &["bone", "kind"]),
+        },
+        Spec {
+            name: "get_modifiers",
+            title: "Get modifiers",
+            description: "Read the modifiers on a rig's bones, with everything each one is set to, such as an IK's target, chain and pole, and whether it's switched on. Leave bones out for the whole rig.",
+            kind: Kind::Look,
+            schema: schema(json!({ "rig": rig, "bones": { "type": "array", "items": { "type": "string" }, "description": super::BONES } }), &[]),
+        },
+        Spec {
+            name: "remove_modifier",
+            title: "Remove modifier",
+            description: "Take a bone's modifier of a kind off, with its target and pole. The keys stay as they are.",
+            kind: Kind::Change,
+            schema: schema(json!({ "rig": rig, "bone": bone, "kind": kind }), &["bone", "kind"]),
+        },
+        Spec {
+            name: "bake_modifiers",
+            title: "Bake modifiers",
+            description: "Turn what modifiers do into plain keys on every frame of the rig's animation, then take them off, as Bake to Keys does. Leave bones out for the whole rig, and kinds out for every kind.",
+            kind: Kind::Change,
+            schema: schema(
+                json!({
+                    "rig": rig,
+                    "bones": { "type": "array", "items": { "type": "string" }, "description": "The bones the modifiers are on." },
+                    "kinds": { "type": "array", "items": kind },
+                }),
+                &[],
+            ),
+        },
+    ]
+}
+
+pub(super) fn run(name: &str, args: &Args, ws: &mut Workspace) -> Option<Result<Outcome, String>> {
+    let text = match name {
+        "add_modifier" => add_modifier(ws, args),
+        "set_modifier" => set_modifier(ws, args),
+        "get_modifiers" => get_modifiers(ws, args),
+        "remove_modifier" => remove_modifier(ws, args),
+        "bake_modifiers" => bake_modifiers(ws, args),
+        _ => return None,
+    };
+    Some(text.map(Outcome::Done))
+}
+
+/// The bone and kind named. A target or pole stands for the bone it drives, as clicking one
+/// shows that bone's modifiers.
+fn bone_and_kind(ws: &Workspace, args: &Args) -> Result<(RigId, BoneId, u8), String> {
+    let rig = find_rig(ws, args)?;
+    let bone = find_bone(ws, rig, &text(args, "bone")?.unwrap_or_default())?;
+    let bone = modifiers::owner_of(&ws.scene, bone);
+    let kind = kind_of(&text(args, "kind")?.unwrap_or_default())?;
+    if !ws.scene.bones[bone].kind.is_joint() {
+        return Err(format!("{} is an {}, and modifiers go on joints.", ws.scene.bones[bone].name, ws.scene.bones[bone].kind.label()));
+    }
+    Ok((rig, bone, kind))
+}
+
+fn index_of(scene: &Scene, bone: BoneId, kind: u8) -> Option<usize> {
+    scene.modifiers.iter().position(|m| m.bone == bone && m.kind.index() == kind)
+}
+
+fn find_modifier(ws: &Workspace, bone: BoneId, kind: u8) -> Result<usize, String> {
+    index_of(&ws.scene, bone, kind).ok_or_else(|| {
+        let has: Vec<&str> = ws.scene.modifiers.iter().filter(|m| m.bone == bone).map(|m| label(m.kind.index())).collect();
+        let name = &ws.scene.bones[bone].name;
+        if has.is_empty() { format!("{name} has no modifiers.") } else { format!("{name} has no {}, only {}.", label(kind), list(has.into_iter())) }
+    })
+}
+
+/// Says so when a setting isn't one this kind has.
+fn check_settings(kind: u8, args: &Args) -> Result<(), String> {
+    let has = takes(kind);
+    for key in SETTINGS.iter().chain(MORE_SETTINGS.iter()) {
+        if *key != "enabled" && args.get(*key).is_some_and(|v| !v.is_null()) && !has.contains(key) {
+            return Err(format!("{} doesn't take {key}. It takes enabled, {}.", label(kind), has.join(", ")));
+        }
+    }
+    Ok(())
+}
+
+fn has_settings(args: &Args) -> bool {
+    SETTINGS.iter().chain(MORE_SETTINGS.iter()).any(|k| args.get(*k).is_some_and(|v| !v.is_null()))
+}
+
+fn add_modifier(ws: &mut Workspace, args: &Args) -> Result<String, String> {
+    let (rig, bone, kind) = bone_and_kind(ws, args)?;
+    check_settings(kind, args)?;
+    let name = ws.scene.bones[bone].name.clone();
+    if index_of(&ws.scene, bone, kind).is_some() {
+        return Err(format!("{name} has {} already. Change it with set_modifier.", label(kind)));
+    }
+    focus(ws, rig);
+    go(ws, frame(args, "frame")?);
+    let key = flag(args, "key")?.unwrap_or(true);
+    let scene = &mut ws.scene;
+    match kind {
+        0 => {
+            modifiers::add_ik(scene, bone);
+        }
+        LOCK_KIND => {
+            if !modifiers::can_lock(scene, bone) {
+                return Err(format!("{name} has no end of a limb to hold."));
+            }
+            let keyed = key.then_some(ws.frame);
+            posing::set_locks(&mut ws.scene, &mut ws.animation, &[bone], true, keyed);
+        }
+        1 => modifiers::add_unparent(scene, bone),
+        2 => {
+            modifiers::add_look_at(scene, bone);
+        }
+        3 => modifiers::add_copy(scene, bone),
+        4 => modifiers::add_limit(scene, bone),
+        5 => modifiers::add_inherit(scene, bone),
+        RAGDOLL_KIND => modifiers::add_ragdoll(scene, bone),
+        _ => modifiers::add_spring(scene, bone),
+    }
+    let index = find_modifier(ws, bone, kind)?;
+    let label = ws.scene.modifiers[index].label();
+    let mut text = format!("Added {label} to {name}");
+    if kind == LOCK_KIND {
+        text.push_str(&format!(", locked where it is on frame {}", ws.frame));
+    }
+    let said = if has_settings(args) { apply(ws, index, args)? } else { Vec::new() };
+    if !said.is_empty() {
+        text.push_str(&format!(", {}", said.join(", ")));
+    }
+    text.push('.');
+    match ws.scene.modifiers[index].kind {
+        ModifierKind::Ik(ik) if !ik.lock => text.push_str(&format!(" Pose and key \"{}\" to move the limb.", ws.scene.bones[ik.target].name)),
+        ModifierKind::LookAt(look) => text.push_str(&format!(" Move and key \"{}\" to aim it.", ws.scene.bones[look.target].name)),
+        ModifierKind::Copy(copy) if copy.source.is_none() => text.push_str(" Give it a source with set_modifier."),
+        _ => {}
+    }
+    Ok(text)
+}
+
+fn set_modifier(ws: &mut Workspace, args: &Args) -> Result<String, String> {
+    let (rig, bone, kind) = bone_and_kind(ws, args)?;
+    let index = find_modifier(ws, bone, kind)?;
+    check_settings(kind, args)?;
+    if !has_settings(args) {
+        return Err(format!("set_modifier needs something to change. {} takes enabled, {}.", label(kind), takes(kind).join(", ")));
+    }
+    focus(ws, rig);
+    go(ws, frame(args, "frame")?);
+    let said = apply(ws, index, args)?;
+    Ok(format!("{}'s {}: {}.", ws.scene.bones[bone].name, ws.scene.modifiers[index].label(), said.join(", ")))
+}
+
+/// A bone of the modifier's rig to follow, or `None` for the world. Anything that hangs from
+/// `from` would chase its own tail, so it can't be one.
+fn follow_bone(ws: &Workspace, args: &Args, key: &str, from: BoneId) -> Result<Option<Option<BoneId>>, String> {
+    let Some(name) = text(args, key)? else {
+        return Ok(None);
+    };
+    if name.is_empty() || ["world", "none", "nothing"].iter().any(|w| name.eq_ignore_ascii_case(w)) {
+        return Ok(Some(None));
+    }
+    let scene = &ws.scene;
+    let rig = scene.bones[from].rig;
+    let bone = find_bone(ws, rig, &name)?;
+    if !scene.bones[bone].kind.is_joint() {
+        return Err(format!("{key} has to be a joint, and {} is an {}.", scene.bones[bone].name, scene.bones[bone].kind.label()));
+    }
+    if hangs_from(scene, bone, from) {
+        return Err(format!("{} moves with {}, so following it would chase its own tail. Pick a bone it hangs from, or \"world\".", scene.bones[bone].name, scene.bones[from].name));
+    }
+    Ok(Some(Some(bone)))
+}
+
+fn hangs_from(scene: &Scene, mut at: BoneId, bone: BoneId) -> bool {
+    for _ in 0..=scene.bones.len() {
+        if at == bone {
+            return true;
+        }
+        match scene.bones[at].parent {
+            Some(parent) => at = parent,
+            None => return false,
+        }
+    }
+    false
+}
+
+fn with<T>(ws: &mut Workspace, index: usize, change: impl FnOnce(&mut ModifierKind) -> T) -> T {
+    change(&mut ws.scene.modifiers[index].kind)
+}
+
+/// A limit for one axis: [min, max], or false for none.
+fn axis_limit(args: &Args, key: &str) -> Result<Option<Option<(f32, f32)>>, String> {
+    let wrong = || format!("{key} should be [min, max] in degrees, from -360 to 360, or false.");
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(false)) => Ok(Some(None)),
+        Some(Value::Array(pair)) if pair.len() == 2 => {
+            let (low, high) = (pair[0].as_f64().ok_or_else(wrong)? as f32, pair[1].as_f64().ok_or_else(wrong)? as f32);
+            if !(-360.0..=360.0).contains(&low) || !(-360.0..=360.0).contains(&high) {
+                return Err(wrong());
+            }
+            if low > high {
+                return Err(format!("{key}'s min, {low}, is past its max, {high}."));
+            }
+            Ok(Some(Some((low, high))))
+        }
+        Some(_) => Err(wrong()),
+    }
+}
+
+/// Makes every setting given, in an order where each leaves the next where it should be,
+/// and says what changed.
+fn apply(ws: &mut Workspace, index: usize, args: &Args) -> Result<Vec<String>, String> {
+    let modifier = ws.scene.modifiers[index];
+    let bone = modifier.bone;
+    let key = flag(args, "key")?.unwrap_or(true);
+    let mut said = Vec::new();
+    if let Some(enabled) = flag(args, "enabled")? {
+        ws.scene.modifiers[index].enabled = enabled;
+        said.push(if enabled { "shown".to_string() } else { "hidden".to_string() });
+    }
+    match modifier.kind {
+        ModifierKind::Ik(ik) => {
+            if let Some(end) = text(args, "end")? {
+                let end = match plain(&end).as_str() {
+                    "joint" => IkEnd::Joint,
+                    "tip" => IkEnd::Tip,
+                    _ => return Err("end is joint or tip.".to_string()),
+                };
+                let longest = modifiers::longest_chain(&ws.scene, bone, end);
+                with(ws, index, |k| {
+                    if let ModifierKind::Ik(ik) = k {
+                        ik.end = end;
+                        ik.chain = ik.chain.min(longest);
+                    }
+                });
+                modifiers::snap_target(&mut ws.scene, index);
+                said.push(format!("ending at its {}", end.label().to_lowercase()));
+            }
+            if let Some(chain) = number(args, "chain")? {
+                let end = if let ModifierKind::Ik(ik) = ws.scene.modifiers[index].kind { ik.end } else { ik.end };
+                let longest = modifiers::longest_chain(&ws.scene, bone, end);
+                if chain.fract() != 0.0 || chain < 1.0 || chain as usize > longest {
+                    return Err(format!("chain goes from 1 to {longest} bones here."));
+                }
+                with(ws, index, |k| {
+                    if let ModifierKind::Ik(ik) = k {
+                        ik.chain = chain as usize;
+                    }
+                });
+                said.push(format!("bending {}", count(chain as usize, "bone")));
+            }
+            if let Some(matched) = flag(args, "match_rotation")? {
+                with(ws, index, |k| {
+                    if let ModifierKind::Ik(ik) = k {
+                        ik.match_rotation = matched;
+                    }
+                });
+                said.push(if matched { "matching the target's rotation" } else { "keeping its own rotation" }.to_string());
+            }
+            if let Some(pole) = flag(args, "pole")? {
+                let has = matches!(ws.scene.modifiers[index].kind, ModifierKind::Ik(ik) if ik.pole.is_some());
+                if pole && !has {
+                    modifiers::add_pole(&mut ws.scene, index);
+                } else if !pole && has {
+                    if let Some(gone) = modifiers::remove_pole(&mut ws.scene, index) {
+                        ws.animation.forget_gone(&ws.scene, gone);
+                    }
+                }
+                said.push(match ws.scene.modifiers[index].kind {
+                    ModifierKind::Ik(ik) if ik.pole.is_some() => format!("with the pole \"{}\"", ws.scene.bones[ik.pole.unwrap_or(bone)].name),
+                    _ => "with no pole".to_string(),
+                });
+            }
+            if let Some(twist) = within(args, "twist", -180.0, 180.0)? {
+                with(ws, index, |k| {
+                    if let ModifierKind::Ik(ik) = k {
+                        ik.twist = twist;
+                    }
+                });
+                said.push(format!("twisted {}\u{b0}", round(twist)));
+            }
+            if let Some(lean) = within(args, "lean", 0.0, MAX_LEAN)? {
+                with(ws, index, |k| {
+                    if let ModifierKind::Ik(ik) = k {
+                        ik.lean = lean;
+                    }
+                });
+                said.push(format!("leaning {}", round(lean)));
+            }
+            let limit = match args.get("bend_limit") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(on)) => Some(on.then_some(150.0)),
+                Some(_) => Some(Some(within(args, "bend_limit", 10.0, 180.0)?.unwrap_or(150.0))),
+            };
+            if let Some(limit) = limit {
+                with(ws, index, |k| {
+                    if let ModifierKind::Ik(ik) = k {
+                        ik.limit = limit;
+                    }
+                });
+                said.push(limit.map_or_else(|| "with no bend limit".to_string(), |l| format!("folding at most {}\u{b0}", round(l))));
+            }
+            let ModifierKind::Ik(now) = ws.scene.modifiers[index].kind else { unreachable!("it's still IK") };
+            let root = modifiers::chain_of(&ws.scene, bone, &now).first().copied().unwrap_or(bone);
+            if let Some(follow) = follow_bone(ws, args, "target_follows", root)? {
+                modifiers::set_follow(&mut ws.scene, now.target, follow);
+                said.push(format!("its target following {}", follow.map_or("the world".to_string(), |b| ws.scene.bones[b].name.clone())));
+            }
+            if let Some(follow) = follow_bone(ws, args, "pole_follows", root)? {
+                let pole = now.pole.ok_or("It has no pole to follow anything. Give it one with pole: true.")?;
+                modifiers::set_follow(&mut ws.scene, pole, follow);
+                said.push(format!("its pole following {}", follow.map_or("the world".to_string(), |b| ws.scene.bones[b].name.clone())));
+            }
+            if flag(args, "snap_target")? == Some(true) {
+                modifiers::snap_target(&mut ws.scene, index);
+                said.push("its target snapped to the bone".to_string());
+            }
+            if let Some(mode) = text(args, "mode")? {
+                let on = match (plain(&mode).as_str(), ik.lock) {
+                    ("ik", false) | ("locked" | "lock", true) => true,
+                    ("fk", false) | ("free" | "unlocked", true) => false,
+                    (_, false) => return Err("An ik's mode is ik or fk.".to_string()),
+                    (_, true) => return Err("A foot_lock's mode is locked or free.".to_string()),
+                };
+                let keyed = key.then_some(ws.frame);
+                if ik.lock {
+                    posing::set_locks(&mut ws.scene, &mut ws.animation, &[bone], on, keyed);
+                    said.push(if on { "locked" } else { "free" }.to_string());
+                } else {
+                    if modifiers::is_on(&ws.scene, index) != on {
+                        posing::switch_ik(&mut ws.scene, &mut ws.animation, index, on, keyed);
+                    }
+                    said.push(format!("switched to {}", if on { "IK" } else { "FK" }));
+                }
+            }
+        }
+        ModifierKind::Unparent(_) => {
+            for (key, name) in [("position", "position"), ("rotation", "rotation")] {
+                if let Some(on) = flag(args, key)? {
+                    with(ws, index, |k| {
+                        if let ModifierKind::Unparent(u) = k {
+                            if key == "position" { u.position = on } else { u.rotation = on }
+                        }
+                    });
+                    said.push(format!("{} its parent's {name}", if on { "letting go of" } else { "keeping" }));
+                }
+            }
+            if let Some(anchor) = follow_bone(ws, args, "follow", bone)? {
+                modifiers::set_anchor(&mut ws.scene, index, anchor);
+                said.push(format!("following {}", anchor.map_or("the world".to_string(), |b| ws.scene.bones[b].name.clone())));
+            }
+            if flag(args, "hold_here")? == Some(true) {
+                modifiers::hold_here(&mut ws.scene, index);
+                said.push("held where it is".to_string());
+            }
+            if let Some(mode) = text(args, "mode")? {
+                let on = match plain(&mode).as_str() {
+                    "unparent" | "unparented" => true,
+                    "parent" | "parented" => false,
+                    _ => return Err("An unparent's mode is unparent or parent.".to_string()),
+                };
+                if modifiers::is_on(&ws.scene, index) != on {
+                    posing::switch_unparent(&mut ws.scene, &mut ws.animation, index, on, key.then_some(ws.frame));
+                }
+                said.push(if on { "unparented" } else { "parented" }.to_string());
+            }
+        }
+        ModifierKind::LookAt(look) => {
+            if let Some(follow) = follow_bone(ws, args, "target_follows", bone)? {
+                modifiers::set_follow(&mut ws.scene, look.target, follow);
+                said.push(format!("its target following {}", follow.map_or("the world".to_string(), |b| ws.scene.bones[b].name.clone())));
+            }
+        }
+        ModifierKind::Copy(_) => {
+            if let Some(source) = follow_bone(ws, args, "source", bone)? {
+                modifiers::set_copy_source(&mut ws.scene, index, source);
+                said.push(format!("copying {}", source.map_or("nothing".to_string(), |b| ws.scene.bones[b].name.clone())));
+            }
+            for key in ["position", "rotation"] {
+                if let Some(on) = flag(args, key)? {
+                    with(ws, index, |k| {
+                        if let ModifierKind::Copy(c) = k {
+                            if key == "position" { c.position = on } else { c.rotation = on }
+                        }
+                    });
+                    said.push(format!("{} {key}", if on { "copying" } else { "not copying" }));
+                }
+            }
+            if let Some(amount) = within(args, "amount", 0.0, 1.0)? {
+                with(ws, index, |k| {
+                    if let ModifierKind::Copy(c) = k {
+                        c.amount = amount;
+                    }
+                });
+                said.push(format!("copying {}%", (amount * 100.0).round()));
+            }
+        }
+        ModifierKind::Limit(_) => {
+            for (axis, key) in ["x", "y", "z"].into_iter().enumerate() {
+                if let Some(limit) = axis_limit(args, key)? {
+                    with(ws, index, |k| {
+                        if let ModifierKind::Limit(l) = k {
+                            l.axes[axis] = limit.is_some();
+                            if let Some((low, high)) = limit {
+                                (l.min[axis], l.max[axis]) = (low, high);
+                            }
+                        }
+                    });
+                    said.push(limit.map_or_else(|| format!("{} free", key.to_uppercase()), |(low, high)| format!("{} from {}\u{b0} to {}\u{b0}", key.to_uppercase(), round(low), round(high))));
+                }
+            }
+        }
+        ModifierKind::Inherit(_) => {}
+        ModifierKind::Ragdoll(_) => {
+            if let Some(gravity) = within(args, "gravity", 0.0, 500.0)? {
+                with(ws, index, |k| {
+                    if let ModifierKind::Ragdoll(r) = k {
+                        r.gravity = gravity;
+                    }
+                });
+                said.push(format!("gravity {}", round(gravity)));
+            }
+            if let Some(whole) = flag(args, "affects_body")? {
+                with(ws, index, |k| {
+                    if let ModifierKind::Ragdoll(r) = k {
+                        r.affects_body = whole;
+                    }
+                });
+                said.push(if whole { "the whole body falling" } else { "only this limb falling" }.to_string());
+            }
+            if let Some(names) = super::names(args, "objects")? {
+                let own = ws.scene.bones[bone].rig;
+                let live = super::objects::live_objects(&ws.scene);
+                let mut rigs = Vec::new();
+                for name in &names {
+                    let rig = live.iter().copied().find(|r| ws.scene.rigs[*r].name.eq_ignore_ascii_case(name.trim())).ok_or_else(|| format!("There's no rig or shape called \"{name}\"."))?;
+                    if rig == own {
+                        return Err("A ragdoll can't land on its own rig.".to_string());
+                    }
+                    if !rigs.contains(&rig) {
+                        rigs.push(rig);
+                    }
+                }
+                if rigs.len() > MAX_OBJECTS {
+                    return Err(format!("A ragdoll lands on at most {MAX_OBJECTS} objects."));
+                }
+                with(ws, index, |k| {
+                    if let ModifierKind::Ragdoll(r) = k {
+                        r.objects = std::array::from_fn(|i| rigs.get(i).copied());
+                    }
+                });
+                said.push(if names.is_empty() { "landing only on the floor".to_string() } else { format!("landing on {}", list(names.iter().map(String::as_str))) });
+            }
+        }
+        ModifierKind::Spring(_) => {
+            for (key, most) in [("stiffness", 1.0), ("damping", 1.0), ("gravity", 500.0)] {
+                if let Some(value) = within(args, key, 0.0, most)? {
+                    with(ws, index, |k| {
+                        if let ModifierKind::Spring(s) = k {
+                            match key {
+                                "stiffness" => s.stiffness = value,
+                                "damping" => s.damping = value,
+                                _ => s.gravity = value,
+                            }
+                        }
+                    });
+                    said.push(format!("{key} {}", round(value)));
+                }
+            }
+        }
+    }
+    if let Some(influence) = within(args, "influence", 0.0, 1.0)? {
+        let carrier = ws.scene.modifiers[index].influence_bone().ok_or("It has no influence.")?;
+        ws.scene.bones[carrier].value = influence;
+        ws.scene.evaluate();
+        if key {
+            ws.set_key(carrier);
+        }
+        let keyed = if key { format!(", keyed on frame {}", ws.frame) } else { String::new() };
+        said.push(format!("influence {}{keyed}", round(influence)));
+    }
+    ws.scene.evaluate();
+    Ok(said)
+}
+
+fn follows(scene: &Scene, control: BoneId) -> Value {
+    match scene.bones[control].link {
+        BoneLink::Free { follow: Some(follow), .. } => json!(scene.bones[follow].name),
+        _ => json!("world"),
+    }
+}
+
+fn describe(scene: &Scene, index: usize) -> Value {
+    let modifier: Modifier = scene.modifiers[index];
+    let name = |b: BoneId| json!(scene.bones[b].name);
+    let mut entry = json!({
+        "bone": scene.bones[modifier.bone].name,
+        "kind": kind_name(modifier.kind.index()),
+        "enabled": modifier.enabled,
+    });
+    if let Some(carrier) = modifier.influence_bone().filter(|_| !matches!(modifier.kind, ModifierKind::Ik(ik) if ik.lock)) {
+        entry["influence"] = json!(round(scene.bones[carrier].value));
+    }
+    let on = modifiers::is_on(scene, index);
+    let fields = match modifier.kind {
+        ModifierKind::Ik(ik) => {
+            let mut fields = json!({
+                "mode": if ik.lock { if on { "locked" } else { "free" } } else if on { "ik" } else { "fk" },
+                "target": name(ik.target),
+                "target_follows": follows(scene, ik.target),
+                "match_rotation": ik.match_rotation,
+                "twist": round(ik.twist),
+                "lean": round(ik.lean),
+            });
+            if !ik.lock {
+                fields["chain"] = json!(ik.chain);
+                fields["longest_chain"] = json!(modifiers::longest_chain(scene, modifier.bone, ik.end));
+                fields["end"] = json!(ik.end.label().to_lowercase());
+                fields["bend_limit"] = ik.limit.map_or(json!(false), |l| json!(round(l)));
+            }
+            if let Some(pole) = ik.pole {
+                fields["pole"] = name(pole);
+                fields["pole_follows"] = follows(scene, pole);
+            }
+            fields
+        }
+        ModifierKind::Unparent(u) => json!({
+            "mode": if on { "unparent" } else { "parent" },
+            "position": u.position,
+            "rotation": u.rotation,
+            "follow": u.anchor.map_or(json!("world"), name),
+        }),
+        ModifierKind::LookAt(look) => json!({ "target": name(look.target), "target_follows": follows(scene, look.target) }),
+        ModifierKind::Copy(copy) => json!({
+            "source": copy.source.map_or(json!("none"), name),
+            "position": copy.position,
+            "rotation": copy.rotation,
+            "amount": round(copy.amount),
+        }),
+        ModifierKind::Limit(limit) => {
+            let axis = |i: usize| if limit.axes[i] { json!([round(limit.min[i]), round(limit.max[i])]) } else { json!(false) };
+            json!({ "x": axis(0), "y": axis(1), "z": axis(2) })
+        }
+        ModifierKind::Inherit(_) => json!({}),
+        ModifierKind::Ragdoll(r) => json!({
+            "gravity": round(r.gravity),
+            "affects_body": r.affects_body,
+            "objects": r.objects.iter().flatten().map(|o| scene.rigs[*o].name.clone()).collect::<Vec<_>>(),
+        }),
+        ModifierKind::Spring(s) => json!({ "stiffness": round(s.stiffness), "damping": round(s.damping), "gravity": round(s.gravity) }),
+    };
+    if let (Value::Object(entry), Value::Object(fields)) = (&mut entry, fields) {
+        entry.extend(fields);
+    }
+    entry
+}
+
+fn get_modifiers(ws: &mut Workspace, args: &Args) -> Result<String, String> {
+    let rig = find_rig(ws, args)?;
+    let bones = find_bones(ws, rig, args, || ws.scene.live_bones(rig))?;
+    let bones: Vec<BoneId> = bones.into_iter().map(|b| modifiers::owner_of(&ws.scene, b)).collect();
+    let scene = &ws.scene;
+    let found: Vec<Value> = (0..scene.modifiers.len()).filter(|i| bones.contains(&scene.modifiers[*i].bone) && !scene.bones[scene.modifiers[*i].bone].removed).map(|i| describe(scene, i)).collect();
+    pretty(&json!({ "rig": scene.rigs[rig].name, "modifiers": found }))
+}
+
+fn remove_modifier(ws: &mut Workspace, args: &Args) -> Result<String, String> {
+    let (rig, bone, kind) = bone_and_kind(ws, args)?;
+    let index = find_modifier(ws, bone, kind)?;
+    focus(ws, rig);
+    let label = ws.scene.modifiers[index].label();
+    for gone in modifiers::remove(&mut ws.scene, index) {
+        ws.animation.forget_gone(&ws.scene, gone);
+    }
+    ws.show();
+    Ok(format!("Took {label} off {}.", ws.scene.bones[bone].name))
+}
+
+fn bake_modifiers(ws: &mut Workspace, args: &Args) -> Result<String, String> {
+    let rig = find_rig(ws, args)?;
+    let named = match super::names(args, "bones")? {
+        Some(names) => Some(names.iter().map(|n| find_bone(ws, rig, n).map(|b| modifiers::owner_of(&ws.scene, b))).collect::<Result<Vec<_>, _>>()?),
+        None => None,
+    };
+    let kinds = match super::names(args, "kinds")? {
+        Some(names) => Some(names.iter().map(|n| kind_of(n)).collect::<Result<Vec<_>, _>>()?),
+        None => None,
+    };
+    let scene = &ws.scene;
+    let indices: Vec<usize> = (0..scene.modifiers.len())
+        .filter(|i| {
+            let m = &scene.modifiers[*i];
+            scene.bones[m.bone].rig == rig && !scene.bones[m.bone].removed && named.as_ref().is_none_or(|n| n.contains(&m.bone)) && kinds.as_ref().is_none_or(|k| k.contains(&m.kind.index()))
+        })
+        .collect();
+    if indices.is_empty() {
+        return Err(format!("{} has no modifiers like that to bake.", scene.rigs[rig].name));
+    }
+    let ends: Vec<BoneId> = indices.iter().map(|i| scene.modifiers[*i].bone).collect();
+    let what = format!("{} on {}", count(indices.len(), "modifier"), bone_names(ws, &ends));
+    focus(ws, rig);
+    ws.bake(&indices);
+    let (start, end) = ws.animation.range_of(rig);
+    Ok(format!("Baked {what} into keys on every frame from {start} to {end}, and took them off."))
+}

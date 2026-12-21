@@ -504,7 +504,8 @@ pub struct RigState {
     removed: Vec<bool>,
     links: Vec<BoneLink>,
     /// What can be changed about each spawned shape.
-    shapes: Vec<(PartId, Vec3, [f32; 3], f32, Material, bool)>,
+    shapes: Vec<(PartId, Vec3, [f32; 3], f32, Material, bool, String)>,
+    rig_names: Vec<String>,
     parts_removed: Vec<bool>,
     rigs_removed: Vec<bool>,
     placements: Vec<Xf>,
@@ -870,6 +871,30 @@ impl Scene {
         id
     }
 
+    /// Adds Studio's Baseplate, as a shape: the size, color and grid of Studio's Baseplate
+    /// template, with its top on the floor, as in a new Studio place. It starts locked, so
+    /// clicks pass through it to clear the selection.
+    pub fn add_baseplate(&mut self, floor: f32) -> BoneId {
+        let size = Vec3::new(2048.0, 16.0, 2048.0);
+        let at = Xf::new(Quat::IDENTITY, Vec3::new(0.0, floor - size.y * 0.5, 0.0));
+        let grid = Decal {
+            texture: crate::materials::BASEPLATE_TEXTURE.to_string(),
+            face: Face::Top,
+            color: [0.0; 3],
+            transparency: 0.8,
+            tiling: Some(Tiling { studs_u: 8.0, studs_v: 8.0, offset_u: 0.0, offset_v: 0.0 }),
+        };
+        let bone = self.add_shape(PartShape::Block, at, size);
+        let rig = self.bones[bone].rig;
+        let part = self.bones[bone].part.expect("a shape has a part");
+        self.rigs[rig].name = "Baseplate".to_string();
+        self.bones[bone].name = "Baseplate".to_string();
+        let p = &mut self.parts[part];
+        (p.name, p.color, p.locked) = ("Baseplate".to_string(), [91.0 / 255.0; 3], true);
+        p.decals = vec![grid];
+        bone
+    }
+
     /// Adds a folder to the Workspace, inside `parent` when there is one, named so it doesn't
     /// clash with another beside it.
     pub fn add_folder(&mut self, parent: Option<FolderId>) -> FolderId {
@@ -950,9 +975,10 @@ impl Scene {
                 .filter_map(|b| b.part)
                 .map(|id| {
                     let part = &self.parts[id];
-                    (id, part.size, part.color, part.transparency, part.material, part.locked)
+                    (id, part.size, part.color, part.transparency, part.material, part.locked, part.name.clone())
                 })
                 .collect(),
+            rig_names: self.rigs.iter().map(|r| r.name.clone()).collect(),
             parts_removed: self.parts.iter().map(|p| p.removed).collect(),
             rigs_removed: self.rigs.iter().map(|r| r.removed).collect(),
             placements: self.rigs.iter().map(|r| r.placement).collect(),
@@ -980,13 +1006,14 @@ impl Scene {
                 bone.link = *link;
             }
         }
-        for (id, size, color, transparency, material, locked) in &state.shapes {
+        for (id, size, color, transparency, material, locked, name) in &state.shapes {
             let part = &mut self.parts[*id];
             part.size = *size;
             part.color = *color;
             part.transparency = *transparency;
             part.material = *material;
             part.locked = *locked;
+            part.name.clone_from(name);
         }
         for (part, removed) in self.parts.iter_mut().zip(&state.parts_removed) {
             part.removed = *removed;
@@ -994,6 +1021,9 @@ impl Scene {
         self.folders = state.folders.clone();
         for (id, rig) in self.rigs.iter_mut().enumerate() {
             rig.removed = state.rigs_removed.get(id).copied().unwrap_or(true);
+            if let Some(name) = state.rig_names.get(id) {
+                rig.name.clone_from(name);
+            }
             if let Some(placement) = state.placements.get(id) {
                 rig.placement = *placement;
             }
@@ -1215,12 +1245,17 @@ impl Scene {
 }
 
 /// `base`, or `base` with the lowest number from 2 up that isn't taken.
-fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(crate) fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     let names = std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base} {n}")));
     names.into_iter().find(|name| !taken(name)).unwrap_or_default()
 }
 
 pub const MIN_BONE_LENGTH: f32 = 0.2;
+/// How big a shape spawned from the Objects tab is on each side, in studs.
+pub const SHAPE_SIZE: f32 = 2.0;
+/// A new camera's field of view, in degrees, as Studio's.
+pub const DEFAULT_FOV: f32 = 70.0;
+pub const MAX_FOV: f32 = 120.0;
 /// Roblox's Medium stone grey.
 const DEFAULT_PART_COLOR: [f32; 3] = [0.64, 0.64, 0.65];
 

@@ -10,11 +10,13 @@ use eframe::egui_wgpu;
 use egui::{Align, Button, Layout, RichText};
 use glam::Vec3;
 
-use super::{KayeApp, theme, viewport};
-use crate::camera::OrbitCamera;
+use super::{KayeApp, Selection, theme, viewport};
+use crate::camera::{OrbitCamera, ThroughView};
 use crate::export::Pack;
 use crate::mcp::listener::{Call, Listener, Reply};
-use crate::mcp::tools::{self, Kind, Outcome, Picture, View};
+use crate::mcp::tools::{self, Framing, Kind, Outcome, Pick, Picture, View, ViewChange, Window};
+use crate::scene::MAX_FOV;
+use crate::settings::Shading;
 use crate::posing;
 use crate::project;
 use crate::render::ViewportRenderer;
@@ -140,13 +142,17 @@ fn run(app: &mut KayeApp, ctx: &egui::Context, render_state: Option<&egui_wgpu::
     let tool = |ws: &mut crate::plugins::Workspace| tools::run(&call.tool, &call.args, ws, project.as_deref());
     let result = match spec.kind {
         Kind::Change => app.run_workspace(&label, tool),
-        Kind::Look | Kind::Write => app.peek_workspace(tool),
+        Kind::Look | Kind::Write | Kind::Window => app.peek_workspace(tool),
     };
     match result {
         Err(message) => call.reply(Reply::error(message)),
         Ok(Outcome::Done(text)) => call.reply(Reply::text(text)),
         Ok(Outcome::Save(path)) => write(app, ctx, call, Job::Save(path)),
         Ok(Outcome::Export(export)) => write(app, ctx, call, Job::Export(export)),
+        Ok(Outcome::Window(window)) => {
+            let reply = window_call(app, ctx, window);
+            call.reply(reply);
+        }
         Ok(Outcome::Picture(picture)) => {
             let reply = match take_picture(app, render_state, &picture) {
                 Ok((text, png)) => Reply::picture(text, png),
@@ -155,6 +161,140 @@ fn run(app: &mut KayeApp, ctx: &egui::Context, render_state: Option<&egui_wgpu::
             call.reply(reply);
         }
     }
+}
+
+fn reply_of(result: Result<String, String>) -> Reply {
+    match result {
+        Ok(text) => Reply::text(text),
+        Err(message) => Reply::error(message),
+    }
+}
+
+/// Does what only the window can, for a tool that works on Kaye rather than the work.
+fn window_call(app: &mut KayeApp, ctx: &egui::Context, window: Window) -> Reply {
+    match window {
+        Window::Settings(section) => reply_of(tools::read_settings(&app.settings, section.as_deref())),
+        // Kaye picks the change up next frame, as it does the owner's, and keeps it.
+        Window::ChangeSettings(changes) => reply_of(tools::change_settings(&mut app.settings, &changes)),
+        Window::Select(picks) => Reply::text(select(app, &picks)),
+        Window::View(change) => Reply::text(view(app, &change)),
+        Window::Undo { steps, redo } => undo(app, steps, redo),
+        Window::Import(path) => {
+            let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+            app.import_paths(ctx, vec![path]);
+            Reply::text(format!("Bringing in {name}. It takes a moment, so call get_scene to see it."))
+        }
+    }
+}
+
+fn select(app: &mut KayeApp, picks: &[Pick]) -> String {
+    let selection = |pick: &Pick| match *pick {
+        Pick::Bone(b) => Selection::Bone(b),
+        Pick::Rig(r) => Selection::Rig(r),
+        Pick::Folder(f) => Selection::Folder(f),
+    };
+    let Some((first, rest)) = picks.split_first() else {
+        app.select(Selection::None);
+        return "Selected nothing.".to_string();
+    };
+    app.select(selection(first));
+    for pick in rest {
+        app.toggle(selection(pick));
+    }
+    app.scroll_to_selection = true;
+    let scene = &app.scene;
+    let names: Vec<&str> = picks
+        .iter()
+        .map(|pick| match *pick {
+            Pick::Bone(b) => scene.bones[b].name.as_str(),
+            Pick::Rig(r) => scene.rigs[r].name.as_str(),
+            Pick::Folder(f) => scene.folders[f].name.as_str(),
+        })
+        .collect();
+    format!("Selected {}.", names.join(", "))
+}
+
+fn view(app: &mut KayeApp, change: &ViewChange) -> String {
+    let mut said = Vec::new();
+    if let Some(camera) = change.camera {
+        app.camera_view.camera = Some(camera);
+    }
+    if let Some(preset) = change.preset {
+        app.camera_view.through = false;
+        app.camera.set_preset(preset);
+        said.push(format!("turned to the {} view", preset.label().to_lowercase()));
+    }
+    if let Some(ortho) = change.orthographic {
+        app.camera.ortho = ortho;
+        said.push(if ortho { "orthographic" } else { "in perspective" }.to_string());
+    }
+    if let Some(shaded) = change.shaded {
+        app.settings.viewport.shading = if shaded { Shading::Shaded } else { Shading::Studio };
+        said.push(if shaded { "shaded" } else { "in the Studio look" }.to_string());
+    }
+    for (on, flag, what) in [(change.show_parts, &mut app.view.show_parts, "parts"), (change.show_bones, &mut app.view.show_bones, "bones")] {
+        if let Some(on) = on {
+            *flag = on;
+            said.push(format!("{} {what}", if on { "showing" } else { "hiding" }));
+        }
+    }
+    if let Some(on) = change.show_grid {
+        app.settings.viewport.show_grid = on;
+        said.push(format!("{} the grid", if on { "showing" } else { "hiding" }));
+    }
+    let camera = app.active_camera();
+    let camera_name = camera.map(|c| app.scene.bones[c].name.clone()).unwrap_or_default();
+    if let Some(on) = change.camera_view {
+        app.camera_view.through = on && camera.is_some();
+        said.push(match (on, camera) {
+            (true, Some(_)) => format!("looking through {camera_name}"),
+            (true, None) => "with no camera to look through".to_string(),
+            (false, _) => "not looking through a camera".to_string(),
+        });
+    }
+    if let Some(on) = change.camera_preview {
+        app.camera_view.preview = on && camera.is_some();
+        said.push(match (on, camera) {
+            (true, Some(_)) => format!("previewing {camera_name}"),
+            (true, None) => "with no camera to preview".to_string(),
+            (false, _) => "with no camera preview".to_string(),
+        });
+    }
+    match change.framing {
+        Some(Framing::All) => {
+            app.camera_view.through = false;
+            app.frame_all();
+            said.push("framing everything".to_string());
+        }
+        Some(Framing::Selection) => {
+            app.camera_view.through = false;
+            app.frame_selection();
+            said.push("framing the selection".to_string());
+        }
+        None => {}
+    }
+    if said.is_empty() {
+        return "The view is as it was.".to_string();
+    }
+    format!("The view is {}.", said.join(", "))
+}
+
+fn undo(app: &mut KayeApp, steps: usize, redo: bool) -> Reply {
+    let mut done = Vec::new();
+    for _ in 0..steps {
+        let can = if redo { app.history.can_redo() } else { app.history.can_undo() };
+        if !can {
+            break;
+        }
+        let label = if redo { app.redo() } else { app.undo() };
+        done.push(label.unwrap_or_else(|| "a step".to_string()));
+    }
+    let verb = if redo { "redo" } else { "undo" };
+    if done.is_empty() {
+        return Reply::error(format!("There's nothing to {verb}."));
+    }
+    let short = if done.len() < steps { format!(" That was all there was to {verb}.") } else { String::new() };
+    Reply::text(format!("{}: {}.{short}", if redo { "Redid" } else { "Undid" }, done.join(", ")))
 }
 
 /// Writes a file, once the owner has said a file that's there may be replaced. A file an AI
@@ -254,7 +394,12 @@ fn export(app: &mut KayeApp, export: &tools::Export) -> Reply {
 /// The picture's size in pixels, square unless it's the owner's own view.
 fn picture_size(app: &KayeApp, picture: &Picture) -> [u32; 2] {
     let side = picture.size as f32;
-    let aspect = if picture.view == View::Current && app.viewport_rect.is_positive() { app.viewport_rect.aspect_ratio() } else { 1.0 };
+    let aspect = match picture.view {
+        View::Current if app.viewport_rect.is_positive() => app.viewport_rect.aspect_ratio(),
+        // Just the camera's frame, so its field of view is the picture's.
+        View::Camera(_) => app.camera_view.shape.ratio(),
+        _ => 1.0,
+    };
     let (width, height) = if aspect >= 1.0 { (side, side / aspect) } else { (side * aspect, side) };
     [width.round().max(1.0) as u32, height.round().max(1.0) as u32]
 }
@@ -265,6 +410,11 @@ fn picture_camera(app: &KayeApp, picture: &Picture) -> OrbitCamera {
     camera.smooth_views = false;
     let (yaw, pitch) = match picture.view {
         View::Current => return camera,
+        View::Camera(lens) => {
+            let bone = &app.scene.bones[lens];
+            camera.through = Some(ThroughView { frame: bone.frame, fov: bone.value.clamp(1.0, MAX_FOV).to_radians() });
+            return camera;
+        }
         View::Preset(preset) => preset.angles(),
         View::ThreeQuarter => {
             let start = OrbitCamera::default();
@@ -313,6 +463,7 @@ fn take_picture(app: &mut KayeApp, render_state: Option<&egui_wgpu::RenderState>
         View::Preset(preset) => format!("{} view", preset.label()),
         View::ThreeQuarter => "Three-quarter view".to_string(),
         View::Current => "The owner's view".to_string(),
+        View::Camera(lens) => return Ok((format!("Through {} on frame {}.", app.scene.bones[lens].name, picture.frame), png)),
     };
     Ok((format!("{view} of {} on frame {}.", app.scene.rigs[picture.rig].name, picture.frame), png))
 }

@@ -210,6 +210,7 @@ fn tool(spec: &tools::Spec) -> Tool {
         Kind::Look => ToolAnnotations::new().read_only(true).open_world(false),
         Kind::Change => ToolAnnotations::new().read_only(false).destructive(false).open_world(false),
         Kind::Write => ToolAnnotations::new().read_only(false).destructive(true).open_world(false),
+        Kind::Window => ToolAnnotations::new().read_only(false).destructive(false).open_world(false),
     };
     Tool::new(spec.name, spec.description, Arc::new(schema)).with_title(spec.title).with_annotations(annotations)
 }

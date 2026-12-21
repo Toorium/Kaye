@@ -110,7 +110,7 @@ async fn drive(exe: &Path, port: u16, folder: &Path, window: &mut Child) -> usiz
     let client = info.serve(transport).await.expect("the bridge didn't answer");
 
     let tools = client.list_all_tools().await.map(|t| t.into_iter().map(|t| t.name.to_string()).collect::<Vec<_>>()).unwrap_or_default();
-    report.check("the bridge lists all 18 tools", tools.len() == 18, &format!("{tools:?}"));
+    report.check("the bridge lists all 42 tools", tools.len() == 42, &format!("{tools:?}"));
 
     // The window takes a moment to open and bring in the rig.
     let started = Instant::now();
@@ -119,7 +119,7 @@ async fn drive(exe: &Path, port: u16, folder: &Path, window: &mut Child) -> usiz
         let answer = call(&client, "get_scene", json!({})).await;
         first.get_or_insert_with(|| answer.text.clone());
         let value: Value = serde_json::from_str(&answer.text).unwrap_or(Value::Null);
-        if let Some(rig) = value["rigs"].get(0).and_then(|r| r["name"].as_str()) {
+        if let Some(rig) = value["objects"].get(0).and_then(|r| r["name"].as_str()) {
             break rig.to_string();
         }
         if started.elapsed() > Duration::from_secs(120) {
@@ -129,7 +129,7 @@ async fn drive(exe: &Path, port: u16, folder: &Path, window: &mut Child) -> usiz
         tokio::time::sleep(Duration::from_millis(500)).await;
     };
     let first = first.unwrap_or_default();
-    report.check("before the window listens, a call says Kaye isn't open", first.contains("isn't open") || first.contains("\"rigs\""), &first);
+    report.check("before the window listens, a call says Kaye isn't open", first.contains("isn't open") || first.contains("\"objects\""), &first);
     println!("     rig: {rig}");
 
     // One call is one undo step: Ctrl+Z in the window takes all of it back.
@@ -174,7 +174,7 @@ async fn drive(exe: &Path, port: u16, folder: &Path, window: &mut Child) -> usiz
     report.check("set_range", answer.ok && answer.text.contains("to 40 at 30 fps, looping"), &answer.text);
     let value = scene(&client).await;
     // insert_key went to frame 0.
-    report.check("get_scene shows the new range, and frame 0", value["rigs"][0]["end"] == 40 && value["rigs"][0]["looping"] == true && value["frame"] == 0, &value.to_string());
+    report.check("get_scene shows the new range, and frame 0", value["objects"][0]["end"] == 40 && value["objects"][0]["looping"] == true && value["frame"] == 0, &value.to_string());
 
     // Mirroring.
     let answer = call(&client, "mirror_pose", json!({ "bones": ["LeftShoulder"], "frame": 10 })).await;
@@ -184,13 +184,13 @@ async fn drive(exe: &Path, port: u16, folder: &Path, window: &mut Child) -> usiz
     report.check("the right shoulder took a turn and a key", turned > 30.0 && right.as_ref().is_some_and(|p| p["keyed"] == true), &format!("{right:?}"));
 
     // Animations.
-    let first_animation = scene(&client).await["rigs"][0]["playing"].as_str().unwrap_or_default().to_string();
+    let first_animation = scene(&client).await["objects"][0]["playing"].as_str().unwrap_or_default().to_string();
     let answer = call(&client, "add_animation", json!({ "name": "Wave" })).await;
     report.check("add_animation", answer.ok && answer.text.contains("\"Wave\""), &answer.text);
     let answer = call(&client, "rename_animation", json!({ "name": "Wave Hello" })).await;
     report.check("rename_animation", answer.ok && answer.text.contains("Wave Hello"), &answer.text);
     let value = scene(&client).await;
-    report.check("get_scene shows the new animation playing", value["rigs"][0]["playing"] == "Wave Hello", &value.to_string());
+    report.check("get_scene shows the new animation playing", value["objects"][0]["playing"] == "Wave Hello", &value.to_string());
     let answer = call(&client, "switch_animation", json!({ "animation": first_animation })).await;
     report.check("switch_animation goes back", answer.ok, &answer.text);
     let shoulder = pose_of(&client, "LeftShoulder", Some(10)).await;
@@ -199,14 +199,14 @@ async fn drive(exe: &Path, port: u16, folder: &Path, window: &mut Child) -> usiz
     report.check("a wrong animation says which there are", !answer.ok && answer.text.contains("Wave Hello"), &answer.text);
 
     // IK.
-    let answer = call(&client, "add_ik", json!({ "bone": "LeftWrist" })).await;
-    report.check("add_ik", answer.ok && answer.text.contains("LeftWrist IK"), &answer.text);
-    let answer = call(&client, "add_ik", json!({ "bone": "LeftWrist" })).await;
-    report.check("add_ik again says it has IK already", !answer.ok && answer.text.contains("already"), &answer.text);
+    let answer = call(&client, "add_modifier", json!({ "bone": "LeftWrist", "kind": "ik" })).await;
+    report.check("add_modifier ik", answer.ok && answer.text.contains("LeftWrist IK"), &answer.text);
+    let answer = call(&client, "add_modifier", json!({ "bone": "LeftWrist", "kind": "ik" })).await;
+    report.check("add_modifier again says it has IK already", !answer.ok && answer.text.contains("already"), &answer.text);
     let answer = call(&client, "set_pose", json!({ "frame": 20, "poses": [{ "bone": "LeftWrist IK", "y": 1.5 }] })).await;
     report.check("posing the IK target", answer.ok, &answer.text);
-    let answer = call(&client, "bake_ik", json!({})).await;
-    report.check("bake_ik", answer.ok && answer.text.contains("LeftWrist"), &answer.text);
+    let answer = call(&client, "bake_modifiers", json!({})).await;
+    report.check("bake_modifiers", answer.ok && answer.text.contains("LeftWrist"), &answer.text);
     let bones = call(&client, "list_bones", json!({})).await;
     report.check("the IK target is gone after baking", bones.ok && !bones.text.contains("LeftWrist IK"), &bones.text);
     let listed: Value = serde_json::from_str(&bones.text).unwrap_or(Value::Null);
@@ -227,6 +227,37 @@ async fn drive(exe: &Path, port: u16, folder: &Path, window: &mut Child) -> usiz
     report.check("view_picture gives the owner's wide view, 600 across", answer.ok && size.is_some_and(|(w, h)| w == 600 && h < w), &answer.text);
     let value = scene(&client).await;
     report.check("taking pictures leaves Kaye's frame alone", value["frame"] == frame && frame == 20, &value.to_string());
+
+    // The workspace: a part, a camera that moves, and what the window does.
+    let answer = call(&client, "add_object", json!({ "kind": "block", "name": "Crate", "position": [6, 1, 0], "color": "#c08040" })).await;
+    report.check("add_object spawns a part", answer.ok && answer.text.contains("Crate"), &answer.text);
+    let answer = call(&client, "set_object", json!({ "object": "Crate", "position": [6, 3, 0], "rotation": [0, 30, 0] })).await;
+    report.check("set_object moves it", answer.ok, &answer.text);
+    let answer = call(&client, "add_object", json!({ "kind": "camera", "name": "Shot", "position": [0, 4, 14], "look_at": [0, 3, 0], "fov": 50, "key": true, "frame": 0 })).await;
+    report.check("add_object spawns a keyed camera", answer.ok && answer.text.contains("keyed on frame 0"), &answer.text);
+    let answer = call(&client, "set_object", json!({ "object": "Shot", "position": [12, 4, 6], "look_at": [0, 3, 0], "fov": 35, "key": true, "frame": 40 })).await;
+    report.check("and keys it again further on", answer.ok, &answer.text);
+    let answer = call(&client, "view_picture", json!({ "camera": "Shot", "frame": 20 })).await;
+    let size = save_picture(folder, "through_camera.png", &answer);
+    report.check("view_picture through the camera, framed as it is", answer.ok && size.is_some_and(|(w, h)| w == 768 && h < w), &answer.text);
+    let answer = call(&client, "set_view", json!({ "camera": "Shot", "camera_preview": true, "view": "front" })).await;
+    report.check("set_view previews the camera", answer.ok && answer.text.contains("previewing Shot"), &answer.text);
+    let answer = call(&client, "select", json!({ "objects": ["Crate"] })).await;
+    report.check("select picks the part in the window", answer.ok && answer.text == "Selected Crate.", &answer.text);
+    let answer = call(&client, "change_settings", json!({ "changes": { "viewport": { "show_grid": false } } })).await;
+    report.check("change_settings", answer.ok && answer.text.contains("viewport.show_grid"), &answer.text);
+    let answer = call(&client, "get_settings", json!({ "section": "viewport" })).await;
+    report.check("get_settings reads the change back", answer.ok && answer.text.contains("\"show_grid\": false"), &answer.text);
+    let answer = call(&client, "change_settings", json!({ "changes": { "system": { "ai_port": 1 } } })).await;
+    report.check("change_settings leaves how it's connected alone", !answer.ok, &answer.text);
+    let answer = call(&client, "undo", json!({})).await;
+    report.check("undo takes back the camera's last key", answer.ok && answer.text.starts_with("Undid"), &answer.text);
+    let answer = call(&client, "redo", json!({})).await;
+    report.check("redo puts it back", answer.ok && answer.text.starts_with("Redid"), &answer.text);
+    let answer = call(&client, "delete_objects", json!({ "objects": ["Crate", "Shot"] })).await;
+    report.check("delete_objects", answer.ok, &answer.text);
+    let answer = call(&client, "change_settings", json!({ "changes": { "viewport": { "show_grid": true } } })).await;
+    report.check("change_settings back", answer.ok, &answer.text);
 
     // Files, and asking before replacing one.
     let project = folder.join("test.kaye");

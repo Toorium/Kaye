@@ -38,6 +38,10 @@ pub struct Workspace {
     pub frame: FrameNumber,
     /// Anything the command wanted to say.
     pub messages: Vec<String>,
+    /// Where the floor is, which things spawned land on.
+    pub floor: f32,
+    /// Where the 3D view looks from, which a new camera starts at.
+    pub camera: Xf,
 }
 
 /// A pose as six numbers: how far the joint has moved, in studs, then how it's turned, in
@@ -69,7 +73,7 @@ impl Workspace {
     }
 
     /// Poses everything for the frame the workspace is on.
-    fn show(&mut self) {
+    pub fn show(&mut self) {
         self.animation.apply(&mut self.scene, self.frame as f32);
     }
 

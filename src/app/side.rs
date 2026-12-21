@@ -12,7 +12,7 @@ use crate::export::Item;
 use crate::math::Xf;
 use crate::modifiers::{self, CopyBone, Ik, IkEnd, Limit, LookAt, Modifier, ModifierKind, Ragdoll, Spring, Unparent};
 use crate::onion::{self, OnionMode};
-use crate::scene::{BoneId, BoneKind, BoneLink, Drive, FolderId, PartId, PartShape, RigId, RigKind};
+use crate::scene::{BoneId, BoneKind, BoneLink, Drive, FolderId, MAX_FOV, PartId, PartShape, RigId, RigKind};
 use crate::settings::Action;
 
 const ROW_HEIGHT: f32 = 20.0;
@@ -20,7 +20,6 @@ const INDENT: f32 = 14.0;
 const CHANNEL_HEIGHT: f32 = 20.0;
 const LABEL_WIDTH: f32 = 74.0;
 /// Widest a field of view can go before a picture falls apart.
-const MAX_FOV: f32 = 120.0;
 
 pub fn panel(app: &mut KayeApp, ui: &mut Ui) {
     Panel::right("side")

@@ -53,17 +53,13 @@ use crate::posing::{self, KeyCopy, PoseCopy};
 use crate::project::{self, Project};
 use crate::render::ViewportRenderer;
 use crate::retarget;
-use crate::scene::{BoneId, BoneKind, FolderId, PartId, PartShape, RestPose, RigId, RigKind, RigState, Scene};
+use crate::scene::{BoneId, BoneKind, DEFAULT_FOV, FolderId, PartId, PartShape, RestPose, RigId, RigKind, RigState, SHAPE_SIZE, Scene};
 use crate::sequences;
 use crate::settings::{Action, GraphicsApi, ImageFit, Settings, Shading, StartupMarker};
 use crate::spring::spring_bones;
 
 /// How big the window opens, where the screen has the room.
 pub const WINDOW_SIZE: [f32; 2] = [1600.0, 900.0];
-/// Roblox's default for a new camera.
-const DEFAULT_FOV: f32 = 70.0;
-/// A new shape's size in studs, about as wide as a character.
-const SHAPE_SIZE: f32 = 2.0;
 /// How often changed work gets a backup.
 const BACKUP_EVERY: Duration = Duration::from_secs(300);
 /// Frames to wait before taking a file's picture, so the view has settled.
@@ -695,13 +691,15 @@ impl KayeApp {
         let mut workspace = Workspace {
             scene: std::mem::take(&mut self.scene),
             animation: std::mem::take(&mut self.animation),
-            selected,
+            selected: selected.clone(),
             rig: old_rig,
             frame: self.whole_frame(),
             messages: Vec::new(),
+            floor: self.view.show_grid_floor_y,
+            camera: self.camera.free_frame(),
         };
         let result = run(&mut workspace);
-        let Workspace { scene, animation, rig, frame, messages, .. } = workspace;
+        let Workspace { scene, animation, rig, frame, messages, selected: picked, .. } = workspace;
         self.scene = scene;
         self.animation = animation;
         for message in messages {
@@ -727,9 +725,15 @@ impl KayeApp {
         if !changes.is_empty() || after != before {
             self.history.push_all(label, changes, before, after);
         }
-        // The rig it worked on comes into focus, as clicking it would.
+        // The rig it worked on comes into focus, as clicking it would, and anything it picked
+        // is selected.
         if let Some(rig) = rig.filter(|r| Some(*r) != old_rig && self.scene.rigs.get(*r).is_some_and(|d| !d.removed)) {
             self.select(Selection::Rig(rig));
+        }
+        if picked != selected {
+            let picked: Vec<BoneId> = picked.into_iter().filter(|b| self.scene.bones.get(*b).is_some_and(|d| !d.removed)).collect();
+            self.select_bones(picked, false);
+            self.scroll_to_selection = true;
         }
         self.sync_animations();
         self.drop_removed_selection();
@@ -748,6 +752,8 @@ impl KayeApp {
             rig,
             frame,
             messages: Vec::new(),
+            floor: self.view.show_grid_floor_y,
+            camera: self.camera.free_frame(),
         };
         let answer = look(&mut workspace);
         self.scene = workspace.scene;
@@ -2013,31 +2019,10 @@ impl KayeApp {
         self.add_baseplate_in(self.selected_folder());
     }
 
-    /// The size, color and grid of Studio's Baseplate template, with its top as the floor,
-    /// under everything, as in a new Studio place. It starts locked, so clicks pass
-    /// through it to clear the selection.
+    /// Adds Studio's Baseplate as `add_baseplate` does, listed in `folder`.
     pub fn add_baseplate_in(&mut self, folder: Option<FolderId>) {
-        use crate::scene::{Decal, Face, Tiling};
-        let size = glam::Vec3::new(2048.0, 16.0, 2048.0);
-        let at = Xf::new(glam::Quat::IDENTITY, glam::Vec3::new(0.0, self.view.show_grid_floor_y - size.y * 0.5, 0.0));
-        let grid = Decal {
-            texture: crate::materials::BASEPLATE_TEXTURE.to_string(),
-            face: Face::Top,
-            color: [0.0; 3],
-            transparency: 0.8,
-            tiling: Some(Tiling { studs_u: 8.0, studs_v: 8.0, offset_u: 0.0, offset_v: 0.0 }),
-        };
-        self.spawn(folder, |scene| {
-            let bone = scene.add_shape(PartShape::Block, at, size);
-            let rig = scene.bones[bone].rig;
-            let part = scene.bones[bone].part.expect("a shape has a part");
-            scene.rigs[rig].name = "Baseplate".to_string();
-            scene.bones[bone].name = "Baseplate".to_string();
-            let p = &mut scene.parts[part];
-            (p.name, p.color, p.locked) = ("Baseplate".to_string(), [91.0 / 255.0; 3], true);
-            p.decals = vec![grid];
-            bone
-        });
+        let floor = self.view.show_grid_floor_y;
+        self.spawn(folder, |scene| scene.add_baseplate(floor));
     }
 
     /// Deletes a bone or anything else listed in the Workspace, along with its keys.
@@ -2860,20 +2845,24 @@ impl KayeApp {
         self.apply_poses("Reset pose", poses);
     }
 
-    pub fn undo(&mut self) {
+    /// Takes back the last step, and gives what it was called.
+    pub fn undo(&mut self) -> Option<String> {
         self.cancel_session();
         self.commit_open_edits();
         self.tag_new_steps();
-        self.history.undo(&mut self.scene, &mut self.animation);
+        let label = self.history.undo(&mut self.scene, &mut self.animation);
         self.after_history();
+        label
     }
 
-    pub fn redo(&mut self) {
+    /// Puts back the last step undo took back, and gives what it was called.
+    pub fn redo(&mut self) -> Option<String> {
         self.cancel_session();
         self.commit_open_edits();
         self.tag_new_steps();
-        self.history.redo(&mut self.scene, &mut self.animation);
+        let label = self.history.redo(&mut self.scene, &mut self.animation);
         self.after_history();
+        label
     }
 
     fn after_history(&mut self) {

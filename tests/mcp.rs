@@ -73,7 +73,7 @@ fn folder(name: &str) -> PathBuf {
 #[test]
 fn every_tool_has_a_schema_and_a_kind() {
     let specs = tools::specs();
-    assert_eq!(specs.len(), 18);
+    assert_eq!(specs.len(), 42);
     let mut names: Vec<&str> = specs.iter().map(|s| s.name).collect();
     names.sort_unstable();
     names.dedup();
@@ -87,7 +87,11 @@ fn every_tool_has_a_schema_and_a_kind() {
     assert_eq!(kind("get_scene"), Kind::Look);
     assert_eq!(kind("view_picture"), Kind::Look);
     assert_eq!(kind("set_pose"), Kind::Change);
-    assert_eq!(kind("bake_ik"), Kind::Change);
+    assert_eq!(kind("bake_modifiers"), Kind::Change);
+    assert_eq!(kind("add_object"), Kind::Change);
+    assert_eq!(kind("get_settings"), Kind::Look);
+    assert_eq!(kind("change_settings"), Kind::Window);
+    assert_eq!(kind("undo"), Kind::Window);
     assert_eq!(kind("save_project"), Kind::Write);
     assert_eq!(kind("export_rbxm"), Kind::Write);
 }
@@ -203,14 +207,14 @@ fn easing_changes_keys() {
 fn the_range_and_frame_rate_change() {
     let mut ws = workspace();
     let text = said(&mut ws, "set_range", json!({ "start": 0, "end": 40, "fps": 24, "looping": true }));
-    assert!(text.ends_with("runs from frame 0 to 40 at 24 fps, looping."), "{text}");
+    assert!(text.ends_with("runs from frame 0 to 40 at 24 fps, looping, at Action priority."), "{text}");
     assert_eq!((ws.animation.start, ws.animation.end, ws.animation.fps, ws.animation.looping), (0, 40, 24.0, true));
     let scene = json_of(&mut ws, "get_scene", json!({}));
-    assert_eq!(scene["rigs"][0]["end"], 40);
+    assert_eq!(scene["objects"][0]["end"], 40);
     assert_eq!(scene["fps"], 24.0);
     assert!(refused(&mut ws, "set_range", json!({ "start": 50 })).contains("end"), "a start past the end");
     assert!(refused(&mut ws, "set_range", json!({ "fps": 0 })).contains("240"));
-    assert_eq!(refused(&mut ws, "set_range", json!({})), "set_range needs at least one of start, end, fps and looping.");
+    assert_eq!(refused(&mut ws, "set_range", json!({})), "set_range needs at least one of start, end, fps, looping and priority.");
     assert_eq!((ws.animation.start, ws.animation.end), (0, 40), "nothing changed");
     assert_eq!(said(&mut ws, "go_to_frame", json!({ "frame": 60 })), "On frame 60, outside the animation, which runs from 0 to 40.");
     assert_eq!(ws.frame, 60);
@@ -220,15 +224,15 @@ fn the_range_and_frame_rate_change() {
 fn animations_are_added_renamed_and_switched() {
     let mut ws = workspace();
     said(&mut ws, "set_pose", json!({ "frame": 5, "poses": [{ "bone": "Neck", "ry": 30 }] }));
-    let first = json_of(&mut ws, "get_scene", json!({}))["rigs"][0]["playing"].as_str().unwrap().to_string();
+    let first = json_of(&mut ws, "get_scene", json!({}))["objects"][0]["playing"].as_str().unwrap().to_string();
     let text = said(&mut ws, "add_animation", json!({ "name": "Wave" }));
     assert!(text.starts_with("Added \"Wave\" to "), "{text}");
     assert_eq!(said(&mut ws, "rename_animation", json!({ "name": "Wave Hello" })), "Renamed \"Wave\" to \"Wave Hello\".");
     let text = said(&mut ws, "rename_animation", json!({ "name": first }));
     assert!(text.contains("since another of"), "a name that's taken changes: {text}");
     let scene = json_of(&mut ws, "get_scene", json!({}));
-    assert_eq!(scene["rigs"][0]["animations"].as_array().unwrap().len(), 2);
-    let playing = scene["rigs"][0]["playing"].as_str().unwrap().to_string();
+    assert_eq!(scene["objects"][0]["animations"].as_array().unwrap().len(), 2);
+    let playing = scene["objects"][0]["playing"].as_str().unwrap().to_string();
     assert!(close(&pose(&mut ws, "Neck", 5)["ry"], 0.0), "the new animation has no keys");
     said(&mut ws, "switch_animation", json!({ "animation": first }));
     assert!(close(&pose(&mut ws, "Neck", 5)["ry"], 30.0), "the first animation's keys are back");
@@ -254,19 +258,19 @@ fn mirroring_copies_an_arm_across() {
 fn ik_is_added_posed_and_baked() {
     let mut ws = workspace();
     said(&mut ws, "set_range", json!({ "end": 10 }));
-    let text = said(&mut ws, "add_ik", json!({ "bone": "LeftWrist" }));
-    assert_eq!(text, "Added IK ending at LeftWrist. Pose and key \"LeftWrist IK\" to move the limb.");
-    assert_eq!(refused(&mut ws, "add_ik", json!({ "bone": "LeftWrist" })), "LeftWrist has IK already.");
+    let text = said(&mut ws, "add_modifier", json!({ "bone": "LeftWrist", "kind": "ik" }));
+    assert_eq!(text, "Added Inverse Kinematics to LeftWrist. Pose and key \"LeftWrist IK\" to move the limb.");
+    assert_eq!(refused(&mut ws, "add_modifier", json!({ "bone": "LeftWrist", "kind": "ik" })), "LeftWrist has Inverse Kinematics already. Change it with set_modifier.");
     let bones = said(&mut ws, "list_bones", json!({}));
     assert!(bones.contains("LeftWrist IK") && bones.contains("Inverse Kinematics"), "{bones}");
     said(&mut ws, "set_pose", json!({ "frame": 10, "poses": [{ "bone": "LeftWrist IK", "y": 1.0 }] }));
-    let text = said(&mut ws, "bake_ik", json!({}));
-    assert_eq!(text, "Baked the IK ending at LeftWrist into keys on every frame from 0 to 10, and took the IK off.");
+    let text = said(&mut ws, "bake_modifiers", json!({}));
+    assert_eq!(text, "Baked 1 modifier on LeftWrist into keys on every frame from 0 to 10, and took them off.");
     assert!(ws.scene.modifiers.is_empty());
     let elbow = bone(&ws, "LeftElbow");
     assert!((0..=10).all(|f| ws.animation.key_at(elbow, f).is_some()), "the limb is keyed on every frame");
     assert!(!said(&mut ws, "list_bones", json!({})).contains("LeftWrist IK"), "the target is gone");
-    assert!(refused(&mut ws, "bake_ik", json!({})).ends_with("has no IK to bake."));
+    assert!(refused(&mut ws, "bake_modifiers", json!({})).ends_with("has no modifiers like that to bake."));
 }
 
 #[test]
@@ -286,7 +290,7 @@ fn bones_say_which_way_their_axes_point() {
 fn get_scene_describes_the_rig() {
     let mut ws = workspace();
     let scene = json_of(&mut ws, "get_scene", json!({}));
-    let rig = &scene["rigs"][0];
+    let rig = &scene["objects"][0];
     assert_eq!(scene["frame"], 0);
     assert_eq!(scene["focus"], rig["name"]);
     assert!(rig["joints"].as_u64().unwrap() >= 15, "{rig}");

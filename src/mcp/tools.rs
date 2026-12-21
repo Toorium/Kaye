@@ -2,20 +2,30 @@
 //! lists them from here and the window runs them, see `mcp`. Anything a tool is told that
 //! doesn't fit, such as a bone the rig hasn't got, comes back as a plain message saying
 //! what would fit, before anything has changed.
+//!
+//! Between them they can do what someone at the window can: pose and key, spawn and move
+//! objects, add and set modifiers, change Preferences and the view. Posing and keys live
+//! here, and the rest in the modules below.
+
+mod animations;
+mod modifier;
+mod objects;
+mod window;
 
 use std::path::{Path, PathBuf};
 
-use glam::Vec3;
+use glam::{EulerRot, Quat, Vec3};
 use serde_json::{Map, Value, json};
 
-use crate::animation::{EaseDirection, EaseStyle, FrameNumber, LAST_FRAME};
+use crate::animation::{EaseDirection, EaseStyle, FrameNumber, KeyKind, LAST_FRAME, Priority, angles_near};
 use crate::camera::ViewPreset;
 use crate::export::{self, Pack};
-use crate::modifiers::ModifierKind;
 use crate::plugins::{POSE_NAMES, Workspace, numbers_pose, pose_numbers};
 use crate::posing;
 use crate::project;
 use crate::scene::{BoneId, RigId, Scene};
+
+pub use window::{Framing, Pick, ViewChange, Window, change_settings, read_settings};
 
 pub type Args = Map<String, Value>;
 
@@ -28,6 +38,9 @@ pub enum Kind {
     Change,
     /// Writes a file. The owner is asked before one is replaced.
     Write,
+    /// Changes Kaye rather than the work, such as Preferences, the view or what's selected,
+    /// so it's no undo step of its own. The window does it, see `Window`.
+    Window,
 }
 
 pub struct Spec {
@@ -48,6 +61,8 @@ pub enum Outcome {
     Save(PathBuf),
     Export(Export),
     Picture(Picture),
+    /// Something only the window can do, already checked.
+    Window(Window),
 }
 
 #[derive(Debug)]
@@ -65,6 +80,8 @@ pub enum View {
     ThreeQuarter,
     /// The owner's own view.
     Current,
+    /// Through a camera in the scene, as Camera View shows it.
+    Camera(BoneId),
 }
 
 #[derive(Debug)]
@@ -81,13 +98,15 @@ const SMALLEST_PICTURE: f64 = 256.0;
 const BIGGEST_PICTURE: f64 = 1536.0;
 
 /// Shown to the AI app once, when it connects.
-pub const INSTRUCTIONS: &str = "Kaye is an animation tool for Roblox rigs, made to work like Blender. These tools work in the Kaye window open on this computer, which its owner is watching. Each change is one undo step there, so the owner can take back anything with Ctrl+Z. Start with get_scene, then list_bones for the rig. A pose is measured from rest, in each joint's own axes: x, y and z move it in studs, and rx, ry and rz turn it in degrees, X first. list_bones says which way each axis points on the character. Look at your work with view_picture.";
+pub const INSTRUCTIONS: &str = "Kaye is an animation tool for Roblox rigs, made to work like Blender. These tools work in the Kaye window open on this computer, which its owner is watching, and can do what they can: pose and key rigs, spawn, move and change shapes, cameras and folders, add and set modifiers such as IK, Foot Lock and Spring, manage animations and keys, and change Preferences and the view. Each change to the work is one undo step there, so the owner can take back anything with Ctrl+Z, and undo can too. Start with get_scene, then list_bones for a rig. A pose is measured from rest, in each joint's own axes: x, y and z move it in studs, and rx, ry and rz turn it in degrees, X first. list_bones says which way each axis points on the character. Positions in the world are in studs, with Y up and the floor at the height get_scene gives. A shape or camera is animated by keying where it is, which way it faces and a camera's field of view on frames, with set_object. Look at your work with view_picture, which can look through a camera too.";
 
 const RIG: &str = "The rig's name, as get_scene lists it. Leave it out for the rig in focus in Kaye. Naming a rig puts it in focus.";
 const BONES: &str = "Bone names, as list_bones gives them. A part's name, such as LeftUpperArm, stands for the joint that moves it.";
 const FRAME: &str = "The frame, a whole number. Kaye goes there first, as clicking the timeline would. Leave it out for the frame showing.";
 const KEY: &str = "Whether to key what changed on the frame. True unless set to false.";
 const STYLES: [&str; 13] = ["Bezier", "Linear", "Constant", "Sine", "Quad", "Cubic", "Quart", "Quint", "Expo", "Circ", "Back", "Elastic", "Bounce"];
+const KEY_TYPES: [&str; 3] = ["Key", "Extreme", "Breakdown"];
+const PRIORITIES: [&str; 7] = ["Core", "Idle", "Movement", "Action", "Action2", "Action3", "Action4"];
 
 fn schema(properties: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": properties, "required": required })
@@ -95,6 +114,18 @@ fn schema(properties: Value, required: &[&str]) -> Value {
 
 /// Every tool, in the order an AI app lists them.
 pub fn specs() -> Vec<Spec> {
+    let mut specs = core_specs();
+    // Files and pictures come last, after everything that changes the work.
+    let files = specs.split_off(specs.iter().position(|s| s.name == "save_project").unwrap_or(specs.len()));
+    specs.extend(animations::specs());
+    specs.extend(objects::specs());
+    specs.extend(modifier::specs());
+    specs.extend(window::specs());
+    specs.extend(files);
+    specs
+}
+
+fn core_specs() -> Vec<Spec> {
     let rig = json!({ "type": "string", "description": RIG });
     let bones = json!({ "type": "array", "items": { "type": "string" }, "description": BONES });
     let frame = json!({ "type": "integer", "description": FRAME });
@@ -104,7 +135,7 @@ pub fn specs() -> Vec<Spec> {
         Spec {
             name: "get_scene",
             title: "Get scene",
-            description: "See what's open in Kaye: each rig with its kind, joints and animations, which animation it plays and that one's range, plus the frame showing, the frame rate, the rig in focus and the project file. Start here.",
+            description: "See what's open in Kaye: every rig, shape and camera in the Workspace with its kind and folder, each rig's joints and animations, which animation it plays and that one's range, plus the folders, the frame showing, the frame rate, the floor's height, the rig in focus and the project file. Start here.",
             kind: Kind::Look,
             schema: schema(json!({}), &[]),
         },
@@ -170,7 +201,7 @@ pub fn specs() -> Vec<Spec> {
         Spec {
             name: "set_easing",
             title: "Set easing",
-            description: "Change how keys move on to the next key. Bezier is Kaye's smooth default, Linear moves evenly and Constant holds until the next key. Sine, Quad, Cubic, Quart, Quint, Expo, Circ, Back, Elastic and Bounce also take a direction, as in Roblox. Leave frame out to change every key of the bones, and bones out for the whole rig.",
+            description: "Change how keys move on to the next key, and what type they are. Bezier is Kaye's smooth default, Linear moves evenly and Constant holds until the next key. Sine, Quad, Cubic, Quart, Quint, Expo, Circ, Back, Elastic and Bounce also take a direction, as in Roblox. key_type marks keys as Key, Extreme or Breakdown on the timeline, as R does there. Leave frame out to change every key of the bones, and bones out for the whole rig.",
             kind: Kind::Change,
             schema: schema(
                 json!({
@@ -179,8 +210,9 @@ pub fn specs() -> Vec<Spec> {
                     "frame": { "type": "integer", "description": "Only the keys on this frame. Leave it out for all of the bones' keys." },
                     "style": { "type": "string", "enum": STYLES },
                     "direction": { "type": "string", "enum": ["In", "Out", "InOut"], "description": "Leave it out to keep each key's own." },
+                    "key_type": { "type": "string", "enum": KEY_TYPES },
                 }),
-                &["style"],
+                &[],
             ),
         },
         Spec {
@@ -193,7 +225,7 @@ pub fn specs() -> Vec<Spec> {
         Spec {
             name: "set_range",
             title: "Set range",
-            description: "Set the start and end frames of the animation a rig plays, the frame rate, and whether it loops. Anything left out stays as it is.",
+            description: "Set the start and end frames of the animation a rig plays, the frame rate, whether it loops, and its Roblox priority. Anything left out stays as it is.",
             kind: Kind::Change,
             schema: schema(
                 json!({
@@ -202,6 +234,7 @@ pub fn specs() -> Vec<Spec> {
                     "end": { "type": "integer" },
                     "fps": { "type": "number", "description": "Frames a second, from 1 to 240." },
                     "looping": { "type": "boolean" },
+                    "priority": { "type": "string", "enum": PRIORITIES, "description": "The AnimationPriority it exports with." },
                 }),
                 &[],
             ),
@@ -235,20 +268,6 @@ pub fn specs() -> Vec<Spec> {
             schema: schema(json!({ "rig": rig, "bones": bones, "frame": frame, "key": key }), &[]),
         },
         Spec {
-            name: "add_ik",
-            title: "Add IK",
-            description: "Add IK to the limb ending at a bone, such as LeftWrist or RightAnkle, as the Modifiers tab does. This adds a target named after the bone, such as \"LeftWrist IK\": pose and key the target with set_pose to move the limb. list_bones says which way the target's axes point.",
-            kind: Kind::Change,
-            schema: schema(json!({ "rig": rig, "bone": { "type": "string", "description": BONES } }), &["bone"]),
-        },
-        Spec {
-            name: "bake_ik",
-            title: "Bake IK",
-            description: "Turn IK into plain keys on every frame of the rig's animation, then take the IK off, as Bake to Keys does. Name the bones the IK ends at, or leave bones out for all of the rig's IK.",
-            kind: Kind::Change,
-            schema: schema(json!({ "rig": rig, "bones": bones }), &[]),
-        },
-        Spec {
             name: "save_project",
             title: "Save project",
             description: "Save the project to its file, or to path, a full path ending in .kaye. Saving to another path makes that the project's file, as Save As does. Kaye asks its owner before replacing a file that was already there, once for each file.",
@@ -272,13 +291,14 @@ pub fn specs() -> Vec<Spec> {
         Spec {
             name: "view_picture",
             title: "View picture",
-            description: "Take a picture of a rig in the 3D view, to see a pose. view is front, back, left, right, top, bottom or three_quarter (the default), all turned with the rig, or current for the owner's own view. Kaye's own view and frame don't move.",
+            description: "Take a picture of a rig in the 3D view, to see a pose. view is front, back, left, right, top, bottom or three_quarter (the default), all turned with the rig, or current for the owner's own view. Name a camera to take it through that camera instead, with its field of view and frame, to see a shot as it'll look. Kaye's own view and frame don't move.",
             kind: Kind::Look,
             schema: schema(
                 json!({
                     "rig": rig,
                     "frame": { "type": "integer", "description": "The frame to show. Leave it out for the frame showing." },
                     "view": { "type": "string", "enum": ["three_quarter", "front", "back", "left", "right", "top", "bottom", "current"] },
+                    "camera": { "type": "string", "description": "A camera to take the picture through, in place of rig and view." },
                     "size": { "type": "integer", "description": "The longer side in pixels, from 256 to 1536. 768 unless set." },
                 }),
                 &[],
@@ -312,12 +332,14 @@ pub fn run(name: &str, args: &Args, ws: &mut Workspace, project: Option<&Path>) 
         "rename_animation" => done(rename_animation(ws, args)),
         "switch_animation" => done(switch_animation(ws, args)),
         "mirror_pose" => done(mirror_pose(ws, args)),
-        "add_ik" => done(add_ik(ws, args)),
-        "bake_ik" => done(bake_ik(ws, args)),
         "save_project" => save_project(args, project).map(Outcome::Save),
         "export_rbxm" => export_rbxm(ws, args).map(Outcome::Export),
         "view_picture" => view_picture(ws, args).map(Outcome::Picture),
-        _ => Err(format!("Kaye has no tool called {name}.")),
+        _ => animations::run(name, args, ws)
+            .or_else(|| objects::run(name, args, ws))
+            .or_else(|| modifier::run(name, args, ws))
+            .or_else(|| window::run(name, args, ws))
+            .unwrap_or_else(|| Err(format!("Kaye has no tool called {name}."))),
     }
 }
 
@@ -409,12 +431,91 @@ fn point(v: Vec3) -> Value {
     json!([round(v.x), round(v.y), round(v.z)])
 }
 
+/// Three numbers, such as a position, as [x, y, z].
+fn vector(args: &Args, key: &str) -> Result<Option<Vec3>, String> {
+    let wrong = || format!("{key} should be three numbers, [x, y, z].");
+    let numbers: Vec<f32> = match args.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(items)) => items.iter().map(|v| v.as_f64().filter(|n| n.is_finite()).map(|n| n as f32).ok_or_else(wrong)).collect::<Result<_, _>>()?,
+        Some(Value::Object(xyz)) => ["x", "y", "z"].iter().map(|k| xyz.get(*k).and_then(Value::as_f64).filter(|n| n.is_finite()).map(|n| n as f32).ok_or_else(wrong)).collect::<Result<_, _>>()?,
+        Some(_) => return Err(wrong()),
+    };
+    match numbers.as_slice() {
+        [x, y, z] => Ok(Some(Vec3::new(*x, *y, *z))),
+        _ => Err(wrong()),
+    }
+}
+
+/// A number, which has to be from `low` to `high`.
+fn within(args: &Args, key: &str, low: f32, high: f32) -> Result<Option<f32>, String> {
+    match number(args, key)? {
+        Some(value) if !(low..=high).contains(&value) => Err(format!("{key} {value} is out of range. It goes from {low} to {high}.")),
+        value => Ok(value),
+    }
+}
+
+/// A color as [r, g, b] from 0 to 255, or as "#rrggbb".
+fn color(args: &Args, key: &str) -> Result<Option<[f32; 3]>, String> {
+    let wrong = || format!("{key} should be [r, g, b] from 0 to 255, or \"#rrggbb\".");
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(hex)) => {
+            let hex = hex.trim().trim_start_matches('#');
+            let channel = |i: usize| hex.get(i..i + 2).and_then(|c| u8::from_str_radix(c, 16).ok()).map(|c| f32::from(c) / 255.0);
+            match (hex.len(), channel(0), channel(2), channel(4)) {
+                (6, Some(r), Some(g), Some(b)) => Ok(Some([r, g, b])),
+                _ => Err(wrong()),
+            }
+        }
+        Some(Value::Array(items)) if items.len() == 3 => {
+            let mut rgb = [0.0; 3];
+            for (out, item) in rgb.iter_mut().zip(items) {
+                let value = item.as_f64().filter(|v| (0.0..=255.0).contains(v)).ok_or_else(wrong)?;
+                *out = value as f32 / 255.0;
+            }
+            Ok(Some(rgb))
+        }
+        Some(_) => Err(wrong()),
+    }
+}
+
+/// A color from 0 to 255, as `color` takes it.
+fn rgb(color: [f32; 3]) -> Value {
+    json!(color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8))
+}
+
+/// A turn as degrees about X, then Y, then Z.
+fn degrees(rot: Quat) -> Value {
+    let angles = angles_near(rot, [0.0; 3]);
+    json!([round(angles[0]), round(angles[1]), round(angles[2])])
+}
+
+fn turn(degrees: Vec3) -> Quat {
+    Quat::from_euler(EulerRot::XYZ, degrees.x.to_radians(), degrees.y.to_radians(), degrees.z.to_radians()).normalize()
+}
+
+/// Turned so that its front, -Z as for a camera, faces `toward`.
+fn facing(from: Vec3, toward: Vec3) -> Result<Quat, String> {
+    let forward = (toward - from).try_normalize().ok_or("look_at is where it already is, so there's no way to face it.")?;
+    let right = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+    let up = right.cross(forward);
+    Ok(Quat::from_mat3(&glam::Mat3::from_cols(right, up, -forward)).normalize())
+}
+
+/// What a tool was told that it doesn't need, which it says rather than ignore.
+fn not_for(args: &Args, keys: &[&str], what: &str) -> Result<(), String> {
+    match keys.iter().find(|k| args.get(**k).is_some_and(|v| !v.is_null())) {
+        Some(key) => Err(format!("{what} doesn't take {key}.")),
+        None => Ok(()),
+    }
+}
+
 fn pretty(value: &Value) -> Result<String, String> {
     serde_json::to_string_pretty(value).map_err(|e| e.to_string())
 }
 
 fn nothing_open() -> String {
-    "Nothing is open in Kaye yet. Its owner can bring in a rig with File > Import, or by dropping a file on the window.".to_string()
+    "Nothing is open in Kaye yet. Bring in a rig with import_file, or spawn shapes with add_object.".to_string()
 }
 
 fn live_rigs(scene: &Scene) -> Vec<RigId> {
@@ -512,20 +613,27 @@ fn go(ws: &mut Workspace, frame: Option<FrameNumber>) {
 
 fn get_scene(ws: &Workspace, project: Option<&Path>) -> Result<String, String> {
     let (scene, animation) = (&ws.scene, &ws.animation);
-    let rigs: Vec<Value> = live_rigs(scene)
+    let rigs: Vec<Value> = objects::live_objects(scene)
         .into_iter()
         .map(|rig| {
-            let (start, end) = animation.range_of(rig);
-            json!({
-                "name": scene.rigs[rig].name,
-                "kind": scene.rigs[rig].kind.label(),
-                "joints": scene.joints(rig).len(),
-                "animations": animation.clips_of(rig).into_iter().map(|c| animation.clips[c].name.clone()).collect::<Vec<_>>(),
-                "playing": animation.active_clip(rig).map(|c| animation.clips[c].name.clone()),
-                "start": start,
-                "end": end,
-                "looping": animation.loops(rig),
-            })
+            let details = &scene.rigs[rig];
+            let mut entry = json!({ "name": details.name, "kind": details.kind.label() });
+            if !details.kind.is_single() {
+                let (start, end) = animation.range_of(rig);
+                entry["joints"] = json!(scene.joints(rig).len());
+                entry["animations"] = json!(animation.clips_of(rig).into_iter().map(|c| animation.clips[c].name.clone()).collect::<Vec<_>>());
+                entry["playing"] = json!(animation.active_clip(rig).map(|c| animation.clips[c].name.clone()));
+                entry["start"] = json!(start);
+                entry["end"] = json!(end);
+                entry["looping"] = json!(animation.loops(rig));
+            }
+            if let Some(folder) = scene.rig_folder(rig) {
+                entry["folder"] = json!(scene.folders[folder].name);
+            }
+            if !details.visible {
+                entry["visible"] = json!(false);
+            }
+            entry
         })
         .collect();
     let focus = ws.rig.filter(|r| scene.rigs.get(*r).is_some_and(|d| !d.removed)).map(|r| scene.rigs[r].name.clone());
@@ -533,13 +641,28 @@ fn get_scene(ws: &Workspace, project: Option<&Path>) -> Result<String, String> {
         "project": project.map(|p| p.display().to_string()),
         "frame": ws.frame,
         "fps": animation.fps,
+        "floor": round(ws.floor),
         "focus": focus,
-        "rigs": rigs,
+        "objects": rigs,
     });
-    if live_rigs(scene).is_empty() {
+    let folders: Vec<Value> = (0..scene.folders.len())
+        .filter(|f| scene.folder_is_live(*f))
+        .map(|f| match scene.folders[f].parent {
+            Some(parent) => json!({ "name": scene.folders[f].name, "folder": scene.folders[parent].name }),
+            None => json!({ "name": scene.folders[f].name }),
+        })
+        .collect();
+    if !folders.is_empty() {
+        answer["folders"] = json!(folders);
+    }
+    if rigs_are_empty(scene) {
         answer["note"] = json!(nothing_open());
     }
     pretty(&answer)
+}
+
+fn rigs_are_empty(scene: &Scene) -> bool {
+    live_rigs(scene).is_empty()
 }
 
 /// Which way an axis points on the character: right, left, up, down, forward or back, or
@@ -718,10 +841,23 @@ fn ease_direction(name: &str) -> Result<EaseDirection, String> {
     }
 }
 
+fn key_type(name: &str) -> Result<KeyKind, String> {
+    match plain(name).as_str() {
+        "key" | "keyframe" => Ok(KeyKind::Key),
+        "extreme" => Ok(KeyKind::Extreme),
+        "breakdown" => Ok(KeyKind::Breakdown),
+        _ => Err(format!("There's no key type called \"{name}\". The types are: {}.", KEY_TYPES.join(", "))),
+    }
+}
+
 fn set_easing(ws: &mut Workspace, args: &Args) -> Result<String, String> {
     let rig = find_rig(ws, args)?;
-    let style = ease_style(&text(args, "style")?.unwrap_or_default())?;
+    let style = text(args, "style")?.map(|s| ease_style(&s)).transpose()?;
     let direction = text(args, "direction")?.map(|d| ease_direction(&d)).transpose()?;
+    let kind = text(args, "key_type")?.map(|k| key_type(&k)).transpose()?;
+    if style.is_none() && kind.is_none() {
+        return Err(if direction.is_some() { "set_easing needs a style to go with direction.".to_string() } else { "set_easing needs style or key_type.".to_string() });
+    }
     let at = frame(args, "frame")?;
     let bones = find_bones(ws, rig, args, || ws.scene.live_bones(rig))?;
     let keys: Vec<(BoneId, FrameNumber)> = bones
@@ -737,12 +873,27 @@ fn set_easing(ws: &mut Workspace, args: &Args) -> Result<String, String> {
         });
     }
     focus(ws, rig);
-    ws.set_easing(&keys, style, direction);
-    let what = match direction.filter(|_| style.has_direction()) {
-        Some(direction) => format!("{} {}", style.label(), direction.label()),
-        None => style.label().to_string(),
-    };
-    Ok(format!("Set {} to {what}.", count(keys.len(), "key")))
+    let mut what = Vec::new();
+    if let Some(style) = style {
+        ws.set_easing(&keys, style, direction);
+        what.push(match direction.filter(|_| style.has_direction()) {
+            Some(direction) => format!("{} {}", style.label(), direction.label()),
+            None => style.label().to_string(),
+        });
+    }
+    if let Some(kind) = kind {
+        for (bone, frame) in &keys {
+            if let Some(key) = ws.animation.tracks.get_mut(bone).and_then(|t| t.keys.iter_mut().find(|k| k.frame == *frame)) {
+                key.kind = kind;
+            }
+        }
+        what.push(format!("the {} type", kind.label()));
+    }
+    Ok(format!("Set {} to {}.", count(keys.len(), "key"), what.join(" and ")))
+}
+
+fn priority(name: &str) -> Result<Priority, String> {
+    Priority::ALL.into_iter().find(|p| plain(p.label()) == plain(name)).ok_or_else(|| format!("There's no priority called \"{name}\". The priorities are: {}.", PRIORITIES.join(", ")))
 }
 
 fn go_to_frame(ws: &mut Workspace, args: &Args) -> Result<String, String> {
@@ -756,18 +907,22 @@ fn go_to_frame(ws: &mut Workspace, args: &Args) -> Result<String, String> {
 fn set_range(ws: &mut Workspace, args: &Args) -> Result<String, String> {
     let rig = find_rig(ws, args)?;
     let (start, end, fps, looping) = (frame(args, "start")?, frame(args, "end")?, number(args, "fps")?, flag(args, "looping")?);
-    if start.is_none() && end.is_none() && fps.is_none() && looping.is_none() {
-        return Err("set_range needs at least one of start, end, fps and looping.".to_string());
+    let priority = text(args, "priority")?.map(|p| priority(&p)).transpose()?;
+    if start.is_none() && end.is_none() && fps.is_none() && looping.is_none() && priority.is_none() {
+        return Err("set_range needs at least one of start, end, fps, looping and priority.".to_string());
     }
     if ws.scene.rigs[rig].kind.is_single() {
         return Err(format!("{} plays along with the range of the rig in focus. Name a character's rig instead.", ws.scene.rigs[rig].name));
     }
     focus(ws, rig);
     ws.set_range(start, end, fps, looping)?;
+    if let Some(priority) = priority {
+        ws.animation.set_priority(priority);
+    }
     let a = &ws.animation;
     let name = a.active_clip(rig).map_or_else(String::new, |c| format!(" \"{}\"", a.clips[c].name));
     let plays = if a.looping { "looping" } else { "playing once" };
-    Ok(format!("{}'s animation{name} runs from frame {} to {} at {} fps, {plays}.", ws.scene.rigs[rig].name, a.start, a.end, a.fps))
+    Ok(format!("{}'s animation{name} runs from frame {} to {} at {} fps, {plays}, at {} priority.", ws.scene.rigs[rig].name, a.start, a.end, a.fps, a.priority().label()))
 }
 
 fn add_animation(ws: &mut Workspace, args: &Args) -> Result<String, String> {
@@ -820,46 +975,6 @@ fn mirror_pose(ws: &mut Workspace, args: &Args) -> Result<String, String> {
     Ok(format!("Mirrored onto {}{keyed}.", bone_names(ws, &changed)))
 }
 
-fn add_ik(ws: &mut Workspace, args: &Args) -> Result<String, String> {
-    let rig = find_rig(ws, args)?;
-    let bone = find_bone(ws, rig, &text(args, "bone")?.unwrap_or_default())?;
-    let kind = ws.scene.bones[bone].kind;
-    if !kind.is_joint() {
-        return Err(format!("{} is an {}, not a joint.", ws.scene.bones[bone].name, kind.label()));
-    }
-    focus(ws, rig);
-    let name = ws.scene.bones[bone].name.clone();
-    let target = ws.add_ik(bone).ok_or_else(|| format!("{name} has IK already."))?;
-    Ok(format!("Added IK ending at {name}. Pose and key \"{}\" to move the limb.", ws.scene.bones[target].name))
-}
-
-fn bake_ik(ws: &mut Workspace, args: &Args) -> Result<String, String> {
-    let rig = find_rig(ws, args)?;
-    let named = match names(args, "bones")? {
-        Some(names) => Some(names.iter().map(|n| find_bone(ws, rig, n)).collect::<Result<Vec<_>, _>>()?),
-        None => None,
-    };
-    let scene = &ws.scene;
-    let indices: Vec<usize> = (0..scene.modifiers.len())
-        .filter(|i| {
-            let m = &scene.modifiers[*i];
-            matches!(m.kind, ModifierKind::Ik(_)) && scene.bones[m.bone].rig == rig && named.as_ref().is_none_or(|n| n.contains(&m.bone))
-        })
-        .collect();
-    if indices.is_empty() {
-        return Err(match named {
-            Some(_) => "Those bones have no IK to bake.".to_string(),
-            None => format!("{} has no IK to bake.", scene.rigs[rig].name),
-        });
-    }
-    let ends: Vec<BoneId> = indices.iter().map(|i| scene.modifiers[*i].bone).collect();
-    let ends = bone_names(ws, &ends);
-    focus(ws, rig);
-    ws.bake(&indices);
-    let (start, end) = ws.animation.range_of(rig);
-    Ok(format!("Baked the IK ending at {ends} into keys on every frame from {start} to {end}, and took the IK off."))
-}
-
 /// A full path whose folder is there.
 fn full_path(text: &str, extension: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(text);
@@ -899,8 +1014,15 @@ fn export_rbxm(ws: &Workspace, args: &Args) -> Result<Export, String> {
 }
 
 fn view_picture(ws: &Workspace, args: &Args) -> Result<Picture, String> {
-    let rig = find_rig(ws, args)?;
     let at = frame(args, "frame")?.unwrap_or(ws.frame);
+    let size = real(args, "size")?.map_or(PICTURE_SIZE, |s| s.round().clamp(SMALLEST_PICTURE, BIGGEST_PICTURE) as u32);
+    if let Some(name) = text(args, "camera")? {
+        not_for(args, &["view"], "A picture through a camera")?;
+        let camera = window::find_camera(ws, &name)?;
+        let rig = ws.scene.bones[camera].rig;
+        return Ok(Picture { rig, frame: at, view: View::Camera(camera), size });
+    }
+    let rig = find_rig(ws, args)?;
     let view = match text(args, "view")?.map(|v| plain(&v)).as_deref() {
         None | Some("threequarter" | "3/4") => View::ThreeQuarter,
         Some("front") => View::Preset(ViewPreset::Front),
@@ -910,8 +1032,8 @@ fn view_picture(ws: &Workspace, args: &Args) -> Result<Picture, String> {
         Some("top") => View::Preset(ViewPreset::Top),
         Some("bottom") => View::Preset(ViewPreset::Bottom),
         Some("current") => View::Current,
+        Some("camera") => return Err("Name the camera with camera to take a picture through it.".to_string()),
         Some(_) => return Err("view is front, back, left, right, top, bottom, three_quarter or current.".to_string()),
     };
-    let size = real(args, "size")?.map_or(PICTURE_SIZE, |s| s.round().clamp(SMALLEST_PICTURE, BIGGEST_PICTURE) as u32);
     Ok(Picture { rig, frame: at, view, size })
 }
