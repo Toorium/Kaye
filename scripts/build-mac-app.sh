@@ -33,6 +33,9 @@ image=$(mktemp -d)
 cp -R "$app" "$image/"
 ln -s /Applications "$image/Applications"
 rm -f "dist/Kaye-$version.dmg"
-hdiutil create -volname Kaye -srcfolder "$image" -format UDZO "dist/Kaye-$version.dmg"
+# Left to work out the size itself, hdiutil can make it too small and say the disk is full.
+size=$(($(du -sm "$image" | cut -f 1) + 20))
+hdiutil create -volname Kaye -srcfolder "$image" -fs HFS+ -size "${size}m" -format UDZO "dist/Kaye-$version.dmg"
 rm -rf "$image"
+hdiutil verify -quiet "dist/Kaye-$version.dmg"
 echo "Built dist/Kaye-$version.dmg"

@@ -73,7 +73,8 @@ fn free_rotation_only_depends_on_where_the_mouse_is() {
     for mouse in [egui::pos2(100.0, 50.0), egui::pos2(900.0, 650.0), egui::pos2(300.0, 600.0), end] {
         session.update(&mut scene, &camera, view(), mouse);
     }
-    assert!(scene.bones[bone].frame.rot.angle_between(direct) < 1e-4);
+    // One step of rounding is already an angle of 0.0007.
+    assert!(scene.bones[bone].frame.rot.angle_between(direct) < 1e-3);
 }
 
 #[test]

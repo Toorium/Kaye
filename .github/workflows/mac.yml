@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable --no-self-update && rustup default stable
-      - uses: actions/cache@v5
+      - uses: actions/cache/restore@v5
         with:
           path: |
             ~/.cargo/registry
@@ -58,12 +58,20 @@ jobs:
         run: |
           set -o pipefail
           cargo build --features devtools --bin kaye --example mcp_client
-          target/debug/examples/mcp_client target/debug/kaye window 2>&1 | tee window.log
+          target/debug/examples/mcp_client "$PWD/target/debug/kaye" "$PWD/window" 2>&1 | tee window.log
       - name: Say what the window got wrong
         if: ${{ failure() && steps.window.outcome == 'failure' }}
         run: |
           cat window.log window/window.log 2> /dev/null | grep -v ^PASS | head -c 3500 |
             sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0} END {print ""}' | sed 's/^/::error title=Window::/'
+      # Kept even when something failed, so the next try doesn't start over.
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.system }}-${{ hashFiles('Cargo.lock') }}
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -80,13 +88,20 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable --no-self-update && rustup default stable
-      - uses: actions/cache@v5
+      - uses: actions/cache/restore@v5
         with:
           path: |
             ~/.cargo/registry
             target
           key: app-${{ hashFiles('Cargo.lock') }}
       - run: sh scripts/build-mac-app.sh
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: app-${{ hashFiles('Cargo.lock') }}
       - name: Open a project from Finder, then quit
         run: sh scripts/check-mac-app.sh
       - uses: actions/upload-artifact@v6
