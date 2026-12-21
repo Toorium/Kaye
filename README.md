@@ -6,7 +6,7 @@
     <a href="https://github.com/Toorium/Kaye/releases/latest"><img src="https://img.shields.io/github/v/release/Toorium/Kaye?label=release&color=F36B70" alt="Latest release"></a>
     <a href="https://github.com/Toorium/Kaye/releases"><img src="https://img.shields.io/github/downloads/Toorium/Kaye/total?color=F36B70" alt="Downloads"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Kaye%20License-lightgrey" alt="License"></a>
-    <img src="https://img.shields.io/badge/platform-Windows-0078D6" alt="Windows">
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078D6" alt="Windows and macOS">
   </p>
   <p>
     <a href="https://github.com/Toorium/Kaye/releases/latest"><b>Download</b></a>
@@ -174,6 +174,8 @@ With vsync on, which is the default, Kaye stops at your screen's refresh rate, s
 
 ## Download
 
+### Windows
+
 Get `Kaye-<version>.msi` from the [latest release](https://github.com/Toorium/Kaye/releases/latest) and run it. Nothing needs building. It installs for your Windows account only, in `%LOCALAPPDATA%\Programs\Kaye`, so it doesn't ask for administrator rights.
 
 Kaye isn't code signed yet, so Windows may say it protected your PC. Click **More info**, then **Run anyway**.
@@ -182,19 +184,27 @@ If you'd rather not install anything, `kaye.exe` on the same page is the whole p
 
 From 0.1.1 on, Kaye checks for a new version when it starts. Click **Update** and it closes, downloads only the files that changed, and opens again. Your projects, settings and backups aren't touched.
 
+### Mac
+
+Get `Kaye-<version>.dmg` from the [latest release](https://github.com/Toorium/Kaye/releases/latest), open it, and drag Kaye onto Applications. The same app runs on Apple and Intel Macs.
+
+Kaye isn't signed with Apple yet, so macOS blocks it the first time. Try to open it once, close the warning, then go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
+
+The Mac version is new, so please [report](https://github.com/Toorium/Kaye/issues) anything that's off. It doesn't check for updates yet, so newer versions have to be downloaded here.
+
 ### Requirements
 
 | | Recommended |
 | --- | --- |
-| System | Windows 10 or 11, 64-bit |
-| Processor | Intel Core i3 or better |
-| Graphics | Integrated graphics or better, with Direct3D 12, Vulkan or OpenGL |
+| System | Windows 10 or 11, 64-bit, or macOS 11 or later |
+| Processor | Intel Core i3 or better, or any Apple chip |
+| Graphics | Integrated graphics or better, with Direct3D 12, Vulkan, OpenGL or Metal |
 | Memory | 4 GB |
 | Disk | About 60 MB, plus a cache for downloaded meshes and textures |
 
 ## Getting started
 
-1. Open Kaye. It asks for a Roblox Open Cloud API key and walks you through making one, which takes about a minute. Without a key, rigs still open, but their parts show as plain grey boxes. The key stays on your computer, in Windows Credential Manager.
+1. Open Kaye. It asks for a Roblox Open Cloud API key and walks you through making one, which takes about a minute. Without a key, rigs still open, but their parts show as plain grey boxes. The key stays on your computer, in Windows Credential Manager or your Mac's Keychain.
 2. In Studio, right-click your rig and pick **Save to File** to get a `.rbxm`.
 3. Drag that file onto Kaye's window, or use the Import button.
 4. Animate. Auto Key is on, so posing a bone keys it on the current frame.
@@ -228,7 +238,7 @@ On a Mac, Kaye needs macOS 11 or later and Xcode's command line tools (`xcode-se
 sh scripts/build-mac-app.sh
 ```
 
-Publish a release, after raising the version in `Cargo.toml` and committing:
+Publish a release, after raising the version in `Cargo.toml`, pushing the commit, and waiting for its Mac workflow to pass:
 
 ```bash
 powershell -ExecutionPolicy Bypass -File scripts\publish-update.ps1 -Notes "What's new"
@@ -238,7 +248,7 @@ powershell -ExecutionPolicy Bypass -File scripts\publish-update.ps1 -Notes "What
 
 Kaye is early. Releases are test builds, and things will break. If something does, an [issue](https://github.com/Toorium/Kaye/issues) with the `.rbxm` you used helps the most.
 
-- Releases are Windows only for now. The Mac version can be built from source, but it's new and hardly tested. Linux has never been tried.
+- The Mac version is new and hasn't been used by many people yet. Linux has never been tried.
 - Exported animations haven't all been checked in Studio yet, and a camera's animated field of view doesn't export.
 - Decals only show on plain blocks, and ragdolls don't collide with themselves.
 
