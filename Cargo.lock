@@ -1597,7 +1597,7 @@ dependencies = [
 
 [[package]]
 name = "kaye"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.23.1",
  "bytemuck",
@@ -1632,7 +1632,7 @@ dependencies = [
 
 [[package]]
 name = "kaye-setup"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "crc32fast",
  "flate2",

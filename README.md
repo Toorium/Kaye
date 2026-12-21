@@ -92,7 +92,7 @@ Blender can animate anything, which is why it takes a 300 MB download, a long li
 - `.kaye` project files, and a backup of your work every 5 minutes
 - Studio and Shaded lighting, themes where every color can be changed, and rebindable keys
 - Luau plugins from a Plugins menu
-- AI apps such as Claude Code, Claude Desktop, ChatGPT and Codex can pose, key, export and take pictures in Kaye through MCP, while you watch. It's off until you turn it on in Preferences
+- AI apps such as Claude Code, Claude Desktop, ChatGPT and Codex can work in Kaye through MCP while you watch: pose and key rigs, spawn and move parts, animate cameras, add modifiers, retime animations, change settings and take pictures, each change one Ctrl+Z. It's off until you turn it on in Preferences
 - Fullscreen with F11
 - Tells you when a new version is out, and updates itself
 
