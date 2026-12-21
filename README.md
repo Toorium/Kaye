@@ -222,6 +222,12 @@ Build the installer, which needs [WiX 3](https://github.com/wixtoolset/wix3/rele
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
+On a Mac, Kaye needs macOS 11 or later and Xcode's command line tools (`xcode-select --install`) instead of Visual Studio. This builds `Kaye.app` for Apple and Intel Macs in one, and a `.dmg`, both in `dist/`:
+
+```bash
+sh scripts/build-mac-app.sh
+```
+
 Publish a release, after raising the version in `Cargo.toml` and committing:
 
 ```bash
@@ -232,7 +238,7 @@ powershell -ExecutionPolicy Bypass -File scripts\publish-update.ps1 -Notes "What
 
 Kaye is early. Releases are test builds, and things will break. If something does, an [issue](https://github.com/Toorium/Kaye/issues) with the `.rbxm` you used helps the most.
 
-- Windows only for now. Mac and Linux builds have never been tried.
+- Releases are Windows only for now. The Mac version can be built from source, but it's new and hardly tested. Linux has never been tried.
 - Exported animations haven't all been checked in Studio yet, and a camera's animated field of view doesn't export.
 - Decals only show on plain blocks, and ragdolls don't collide with themselves.
 

@@ -1,0 +1,93 @@
+# Tests Kaye on Apple and Intel Macs, and builds Kaye.app and its .dmg, which are left on the
+# run's page to download. It publishes nothing.
+name: Mac
+
+on:
+  push:
+    paths-ignore: ['**.md', latest.json, 'backups/**', 'docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  MACOSX_DEPLOYMENT_TARGET: '11.0'
+
+jobs:
+  test:
+    name: Test on ${{ matrix.chip }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { chip: Apple chip, system: macos-latest }
+          - { chip: Intel, system: macos-26-intel }
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    env:
+      # Nobody debugs these builds, and they're smaller and quicker to make without it.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.system }}-${{ hashFiles('Cargo.lock') }}
+      - name: Test
+        run: |
+          set -o pipefail
+          cargo test --features devtools --no-fail-fast 2>&1 | tee test.log
+      # Failures show on the run's page, where anyone can read them without the full log.
+      - name: Say what failed
+        if: failure()
+        run: grep -E "^(error|warning: unused)|panicked at|^test .* FAILED" -A 4 test.log | head -c 3500 | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0} END {print ""}' | sed 's/^/::error title=Tests::/'
+      - name: Drive a real window
+        run: |
+          set -o pipefail
+          cargo build --features devtools --bin kaye --example mcp_client
+          target/debug/examples/mcp_client target/debug/kaye window 2>&1 | tee window.log
+      - name: Say what the window got wrong
+        if: failure()
+        run: "[ ! -f window.log ] || { cat window.log; [ ! -f window/window.log ] || cat window/window.log; } | grep -v ^PASS | head -c 3500 | sed -e 's/%/%25/g' | awk '{printf \"%s%%0A\", $0} END {print \"\"}' | sed 's/^/::error title=Window::/'"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Window on ${{ matrix.chip }}
+          path: |
+            window/*.png
+            window/*.log
+          if-no-files-found: ignore
+
+  app:
+    name: Kaye.app
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: app-${{ hashFiles('Cargo.lock') }}
+      - run: sh scripts/build-mac-app.sh
+      - name: Open a project from Finder, then quit
+        run: sh scripts/check-mac-app.sh
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Kaye for Mac
+          path: |
+            dist/*.dmg
+            dist/check/*.png
+          if-no-files-found: ignore
