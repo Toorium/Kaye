@@ -349,6 +349,81 @@ fn clamped_curves_stay_flat_on_peaks_and_never_overshoot() {
     }
 }
 
+/// How far each span of a curve strays past its two keys, and the furthest it ever backs up on
+/// its way from one to the other.
+fn strays(track: &Track, smoothing: Smoothing) -> (f32, f32) {
+    let (mut past, mut back) = (0.0f32, 0.0f32);
+    for pair in track.keys.windows(2) {
+        let (from, to) = (pair[0].pose.pos.y, pair[1].pose.pos.y);
+        let way = if to < from { -1.0 } else { 1.0 };
+        let mut furthest = 0.0f32;
+        for i in 0..=100 {
+            let frame = pair[0].frame as f32 + (pair[1].frame - pair[0].frame) as f32 * i as f32 / 100.0;
+            let along = (height(track, frame, smoothing) - from) * way;
+            past = past.max(-along).max(along - (to - from).abs());
+            back = back.max(furthest - along);
+            furthest = furthest.max(along);
+        }
+    }
+    (past, back)
+}
+
+#[test]
+fn a_fast_move_never_bounces_the_keys_before_it() {
+    // A real one. The jump on the last frame used to push the curve backward at frame 16.
+    let turn = [(0, -41.92), (3, -43.91), (6, -62.01), (9, -81.47), (11, -77.32), (14, -52.68), (16, -39.41), (19, 1.23), (20, 103.42)];
+    let track = smooth_track(&turn, HandleType::AutoClamped);
+    for smoothing in [Smoothing::None, Smoothing::Continuous] {
+        let (past, back) = strays(&track, smoothing);
+        assert!(past < 0.01 && back < 0.01, "{smoothing:?} went {past} past its keys and {back} backward");
+        assert!(speed(&track, 16.0, smoothing) > 3.0, "{smoothing:?} should flow through instead of stopping");
+    }
+}
+
+#[test]
+fn clamped_curves_never_bounce_or_stall_whatever_the_keys() {
+    let mut seed = 7u32;
+    let mut random = |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) % n
+    };
+    for round in 0..400 {
+        let (mut frame, mut y) = (0, 0.0f32);
+        let keys: Vec<(i32, f32)> = (0..3 + random(10))
+            .map(|_| {
+                let key = (frame, y);
+                frame += [1, 1, 2, 3, 5, 8, 12, 30][random(8) as usize];
+                y += [0.0, 1.0, 1.0, 1.0, -1.0][random(5) as usize] * 10f32.powf(random(300) as f32 / 100.0 - 1.0);
+                key
+            })
+            .collect();
+        let track = smooth_track(&keys, HandleType::AutoClamped);
+        let size = keys.iter().map(|k| k.1.abs()).fold(1.0, f32::max);
+        for smoothing in [Smoothing::None, Smoothing::Continuous] {
+            let (past, back) = strays(&track, smoothing);
+            assert!(past < size * 1e-4 && back < size * 1e-4, "round {round}, {smoothing:?}: {past} past and {back} backward for {keys:?}");
+        }
+    }
+
+    // Slow between two fast moves, which used to stop dead halfway.
+    let track = smooth_track(&[(0, 0.0), (10, 10.0), (20, 11.0), (30, 21.0)], HandleType::AutoClamped);
+    let halfway = speed(&track, 15.0, Smoothing::Continuous);
+    assert!(halfway > 0.04, "slowed to {halfway}, with 0.1 needed on average");
+    // Settling after a fast move stays as snappy as a clamped curve can be.
+    let track = smooth_track(&[(0, 0.0), (4, 40.0), (24, 60.0)], HandleType::AutoClamped);
+    let leaving = speed(&track, 4.1, Smoothing::Continuous);
+    assert!(leaving > 2.8, "left at {leaving}, with 1 needed on average");
+}
+
+#[test]
+fn a_clamped_key_beside_a_handle_set_by_hand_doesnt_bounce_back() {
+    let mut track = smooth_track(&[(0, 0.0), (10, 5.0), (20, 6.0), (30, 12.0)], HandleType::AutoClamped);
+    track.set_handle(1, 1, true, [3.0, 30.0], None, Smoothing::Continuous, None);
+    assert!(speed(&track, 19.95, Smoothing::Continuous) < 0.1, "comes down onto the next key");
+    let lowest = (200..=300).map(|i| height(&track, i as f32 * 0.1, Smoothing::Continuous)).fold(f32::MAX, f32::min);
+    assert!(lowest > 5.99, "dipped to {lowest} after it");
+}
+
 #[test]
 fn unclamped_auto_is_allowed_to_overshoot_and_vector_is_straight() {
     let keys = [(0, 0.0), (10, 5.0), (20, 1.0), (30, 0.0)];
