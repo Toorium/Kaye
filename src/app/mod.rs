@@ -653,7 +653,7 @@ impl KayeApp {
         self.pause();
         self.settle_edits();
         let before = (self.scene.rig_state(), self.animation.clone());
-        let old_poses: Vec<Xf> = self.scene.bones.iter().map(|b| b.pose).collect();
+        let old_poses = self.poses();
         let selected = self.key_targets();
         let old_rig = self.focused_rig();
         let mut workspace = Workspace {
@@ -683,12 +683,7 @@ impl KayeApp {
             return result;
         }
         self.frame = frame as f32;
-        let changes: Vec<PoseChange> = old_poses
-            .into_iter()
-            .enumerate()
-            .filter(|(bone, pose)| !self.scene.bones[*bone].pose.approx_eq(*pose))
-            .map(|(bone, pose)| PoseChange { bone, before: pose, after: self.scene.bones[bone].pose })
-            .collect();
+        let changes = self.poses_since(old_poses, &before.1);
         let after = (self.scene.rig_state(), self.animation.clone());
         if !changes.is_empty() || after != before {
             self.history.push_all(label, changes, before, after);
@@ -1100,13 +1095,29 @@ impl KayeApp {
     pub fn edit_rig(&mut self, label: &str, edit: impl FnOnce(&mut Scene, &mut Animation)) {
         self.commit_open_edits();
         let before = (self.scene.rig_state(), self.animation.clone());
+        let poses = self.poses();
         edit(&mut self.scene, &mut self.animation);
         self.show_frame();
         let after = (self.scene.rig_state(), self.animation.clone());
         if after != before {
-            self.history.push_rig(label, before, after);
+            // Baking leaves a bone that had no keys in the pose of its new ones.
+            let changes = self.poses_since(poses, &before.1);
+            self.history.push_all(label, changes, before, after);
         }
         self.drop_removed_selection();
+    }
+
+    fn poses(&self) -> Vec<Xf> {
+        self.scene.bones.iter().map(|b| b.pose).collect()
+    }
+
+    /// What a step that started from these poses and keys did to the poses. A bone that got its
+    /// first keys or lost its last goes in either way: with no keys it stays however another
+    /// frame had it, so undo has to say how it was.
+    fn poses_since(&self, poses: Vec<Xf>, keys: &Animation) -> Vec<PoseChange> {
+        let changes = poses.into_iter().enumerate().map(|(bone, before)| PoseChange { bone, before, after: self.scene.bones[bone].pose });
+        let keyed = |animation: &Animation, bone: BoneId| animation.tracks.get(&bone).is_some_and(|t| !t.keys.is_empty());
+        changes.filter(|c| !c.after.approx_eq(c.before) || keyed(keys, c.bone) != keyed(&self.animation, c.bone)).collect()
     }
 
     /// Changes the references and sounds on the timeline, as one undo step.
@@ -1132,12 +1143,10 @@ impl KayeApp {
         self.pause();
         self.commit_open_edits();
         let before = (self.scene.rig_state(), self.animation.clone());
-        let poses: Vec<Xf> = self.scene.bones.iter().map(|b| b.pose).collect();
+        let poses = self.poses();
         let keyed = self.settings.animation.auto_key.then(|| self.whole_frame());
         edit(&mut self.scene, &mut self.animation, keyed);
-        let now = &self.scene.bones;
-        let changes = poses.into_iter().enumerate().map(|(bone, before)| PoseChange { bone, before, after: now[bone].pose });
-        let changes = changes.filter(|c| !c.after.approx_eq(c.before)).collect();
+        let changes = self.poses_since(poses, &before.1);
         if keyed.is_some() {
             self.show_frame();
         }
@@ -1836,11 +1845,11 @@ impl KayeApp {
         self.commit_open_edits();
         self.animation.store_range();
         let before = (self.scene.rig_state(), self.animation.clone());
-        let old: Vec<Xf> = self.scene.bones.iter().map(|b| b.pose).collect();
+        let old = self.poses();
         change(&mut self.scene, &mut self.animation);
         self.sync_animations();
         self.show_frame();
-        let changes: Vec<PoseChange> = old.into_iter().enumerate().filter(|(bone, pose)| !self.scene.bones[*bone].pose.approx_eq(*pose)).map(|(bone, before)| PoseChange { bone, before, after: self.scene.bones[bone].pose }).collect();
+        let changes = self.poses_since(old, &before.1);
         let after = (self.scene.rig_state(), self.animation.clone());
         if changes.is_empty() && after == before {
             return;
@@ -3075,11 +3084,12 @@ impl KayeApp {
     /// Runs a change to the keys as one undo step, then updates the rig to match.
     pub fn edit_animation(&mut self, label: &str, edit: impl FnOnce(&mut Animation)) {
         self.commit_open_edits();
-        let before = self.animation.clone();
+        let (before, poses) = (self.animation.clone(), self.poses());
         edit(&mut self.animation);
         if self.animation != before {
-            self.history.push_edit(label, Vec::new(), before, self.animation.clone());
             self.show_frame();
+            let changes = self.poses_since(poses, &before);
+            self.history.push_edit(label, changes, before, self.animation.clone());
         }
         self.prune_selected_keys();
     }

@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::{Args, Kind, Outcome, Spec, bone_names, count, find_bone, find_bones, find_rig, flag, focus, frame, go, list, number, plain, pretty, round, schema, text, within};
-use crate::modifiers::{self, Ik, IkEnd, MAX_LEAN, MAX_OBJECTS, Modifier, ModifierKind, RAGDOLL_KIND, SHAKE_KIND, SPRING_KIND};
+use crate::modifiers::{self, Collides, Ik, IkEnd, MAX_LEAN, MAX_OBJECTS, Modifier, ModifierKind, RAGDOLL_KIND, SHAKE_KIND, SPRING_KIND};
 use crate::plugins::Workspace;
 use crate::posing;
 use crate::scene::{BoneId, BoneKind, BoneLink, RigId, Scene};
@@ -30,7 +30,7 @@ fn takes(kind: u8) -> &'static [&'static str] {
         3 => &["source", "position", "rotation", "amount"],
         4 => &["x", "y", "z"],
         5 => &["influence"],
-        RAGDOLL_KIND => &["influence", "gravity", "affects_body", "objects"],
+        RAGDOLL_KIND => &["influence", "gravity", "affects_body", "collides_with", "objects", "stiffness", "push", "push_direction", "push_lift"],
         SPRING_KIND => &["influence", "stiffness", "damping", "gravity"],
         _ => &["influence", "move", "turn", "speed", "roughness", "seed"],
     }
@@ -39,7 +39,7 @@ fn takes(kind: u8) -> &'static [&'static str] {
 const SETTINGS: [&str; 26] = [
     "enabled", "influence", "mode", "chain", "end", "match_rotation", "pole", "twist", "lean", "bend_limit", "target_follows", "pole_follows", "snap_target", "position", "rotation", "follow", "hold_here", "source", "amount", "x", "y", "z", "gravity", "affects_body", "objects", "stiffness",
 ];
-const MORE_SETTINGS: [&str; 9] = ["damping", "top", "top_follows", "planted", "move", "turn", "speed", "roughness", "seed"];
+const MORE_SETTINGS: [&str; 13] = ["damping", "top", "top_follows", "planted", "move", "turn", "speed", "roughness", "seed", "collides_with", "push", "push_direction", "push_lift"];
 
 fn kind_names() -> String {
     list(KINDS.iter().map(|(name, _)| *name))
@@ -91,6 +91,10 @@ pub(super) fn specs() -> Vec<Spec> {
         "speed": { "type": "number", "description": "shake: how many times a second it changes its mind, from 0.1 to 30." },
         "roughness": { "type": "number", "description": "shake: how much finer shaking there is on top, from 0 (smooth) to 1 (a rattle)." },
         "seed": { "type": "integer", "description": "shake: which shake it is, from 0 to 9999. Two with the same one shake the same." },
+        "collides_with": { "type": "string", "enum": ["everything", "floor", "chosen"], "description": "ragdoll: what it lands on besides itself and the floor. everything is every rig and shape, and chosen is only its objects." },
+        "push": { "type": "number", "description": "ragdoll: how fast it's sent flying as it's let loose, in studs per second from 0 to 200, for knockback." },
+        "push_direction": { "type": "number", "description": "ragdoll: which way the push goes, in degrees from -180 to 180. 0 is the way the rig faces, 90 its right and 180 back." },
+        "push_lift": { "type": "number", "description": "ragdoll: how far up from level the push goes, in degrees from -90 to 90." },
     });
     let settings = |rig: &Value, bone: &Value, kind: &Value| {
         let mut all = json!({
@@ -124,8 +128,8 @@ pub(super) fn specs() -> Vec<Spec> {
             "z": { "description": "limit_rotation: [min, max] in degrees for turns about Z, or false." },
             "gravity": { "type": "number", "description": "ragdoll and spring: in studs per second squared, from 0 to 500. Roblox's is 196.2." },
             "affects_body": { "type": "boolean", "description": "ragdoll: the whole rig falls, and not only this limb." },
-            "objects": { "type": "array", "items": { "type": "string" }, "description": "ragdoll: up to 8 rigs and shapes it lands on besides the floor, in place of the ones it had." },
-            "stiffness": { "type": "number", "description": "spring: how hard it's pulled back to its keys, from 0 (loose) to 1." },
+            "objects": { "type": "array", "items": { "type": "string" }, "description": "ragdoll: up to 8 rigs and shapes for it to land on, in place of the ones it had. Naming any sets collides_with to chosen." },
+            "stiffness": { "type": "number", "description": "spring: how hard it's pulled back to its keys, from 0 (loose) to 1. ragdoll: how hard its joints hold on to what the keys say, from 0 (limp) to 1." },
             "damping": { "type": "number", "description": "spring: how soon it settles, from 0 (swings on) to 1." },
             "frame": { "type": "integer", "description": super::FRAME },
             "key": { "type": "boolean", "description": "Whether to key an influence or a switch of mode on the frame. True unless set to false." },
@@ -593,13 +597,21 @@ fn apply(ws: &mut Workspace, mut index: usize, args: &Args) -> Result<Vec<String
         }
         ModifierKind::Inherit(_) => {}
         ModifierKind::Ragdoll(_) => {
-            if let Some(gravity) = within(args, "gravity", 0.0, 500.0)? {
-                with(ws, index, |k| {
-                    if let ModifierKind::Ragdoll(r) = k {
-                        r.gravity = gravity;
-                    }
-                });
-                said.push(format!("gravity {}", round(gravity)));
+            for (key, least, most) in [("gravity", 0.0, 500.0), ("stiffness", 0.0, 1.0), ("push", 0.0, 200.0), ("push_direction", -180.0, 180.0), ("push_lift", -90.0, 90.0)] {
+                if let Some(value) = within(args, key, least, most)? {
+                    with(ws, index, |k| {
+                        if let ModifierKind::Ragdoll(r) = k {
+                            match key {
+                                "gravity" => r.gravity = value,
+                                "stiffness" => r.stiffness = value,
+                                "push" => r.push = value,
+                                "push_direction" => r.push_direction = value,
+                                _ => r.push_lift = value,
+                            }
+                        }
+                    });
+                    said.push(format!("{} {}", key.replace('_', " "), round(value)));
+                }
             }
             if let Some(whole) = flag(args, "affects_body")? {
                 with(ws, index, |k| {
@@ -628,9 +640,21 @@ fn apply(ws: &mut Workspace, mut index: usize, args: &Args) -> Result<Vec<String
                 with(ws, index, |k| {
                     if let ModifierKind::Ragdoll(r) = k {
                         r.objects = std::array::from_fn(|i| rigs.get(i).copied());
+                        if !rigs.is_empty() {
+                            r.collides = Collides::Chosen;
+                        }
                     }
                 });
-                said.push(if names.is_empty() { "landing only on the floor".to_string() } else { format!("landing on {}", list(names.iter().map(String::as_str))) });
+                said.push(if names.is_empty() { "with no objects chosen".to_string() } else { format!("landing on {}", list(names.iter().map(String::as_str))) });
+            }
+            if let Some(what) = text(args, "collides_with")? {
+                let collides = Collides::ALL.into_iter().find(|c| c.label().eq_ignore_ascii_case(what.trim())).ok_or("collides_with is everything, floor or chosen.")?;
+                with(ws, index, |k| {
+                    if let ModifierKind::Ragdoll(r) = k {
+                        r.collides = collides;
+                    }
+                });
+                said.push(format!("colliding with {}", collides.label().to_lowercase()));
             }
         }
         ModifierKind::Spring(_) => {
@@ -747,6 +771,11 @@ fn describe(scene: &Scene, index: usize) -> Value {
         ModifierKind::Ragdoll(r) => json!({
             "gravity": round(r.gravity),
             "affects_body": r.affects_body,
+            "stiffness": round(r.stiffness),
+            "push": round(r.push),
+            "push_direction": round(r.push_direction),
+            "push_lift": round(r.push_lift),
+            "collides_with": r.collides.label().to_lowercase(),
             "objects": r.objects.iter().flatten().map(|o| scene.rigs[*o].name.clone()).collect::<Vec<_>>(),
         }),
         ModifierKind::Spring(s) => json!({ "stiffness": round(s.stiffness), "damping": round(s.damping), "gravity": round(s.gravity) }),

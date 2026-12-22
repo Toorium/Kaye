@@ -7,7 +7,7 @@ use kaye::animation::Animation;
 use kaye::dynamics::{self, PathOf, PathPoint};
 use kaye::import::import_file;
 use kaye::math::Xf;
-use kaye::modifiers::{self, ModifierKind};
+use kaye::modifiers::{self, Collides, ModifierKind};
 use kaye::posing;
 use kaye::scene::{BoneId, Drive, PartShape, Scene};
 
@@ -33,10 +33,6 @@ fn turned_z(angle: f32) -> Xf {
 fn baked(scene: &mut Scene, animation: &Animation) {
     let physics = dynamics::bake(scene, animation);
     scene.dynamics.set_baked(physics);
-}
-
-fn lowest(scene: &Scene) -> f32 {
-    scene.bounds(None).unwrap().0.y
 }
 
 // Inherit Rotation.
@@ -77,7 +73,7 @@ fn inherit_rotations_influence_can_be_keyed() {
     assert!(s.bones[neck].frame.rot.angle_between(still) < 1e-3);
 }
 
-// Ragdoll.
+// Ragdoll. How it falls is in `ragdoll.rs`.
 
 #[test]
 fn affects_body_off_on_a_torso_leaves_the_limbs_out() {
@@ -96,6 +92,9 @@ fn a_ragdoll_lands_on_an_object_on_its_list() {
         let shelf = s.add_shape(PartShape::Block, Xf::new(Quat::IDENTITY, center + Vec3::new(0.0, -1.0, 0.0)), Vec3::new(6.0, 1.0, 6.0));
         let rig = s.bones[shelf].rig;
         modifiers::add_ragdoll(&mut s, arm);
+        if let ModifierKind::Ragdoll(ragdoll) = &mut s.modifiers[0].kind {
+            ragdoll.collides = Collides::Chosen;
+        }
         if listed {
             modifiers::add_object(&mut s, 0, rig);
         }
@@ -210,49 +209,6 @@ fn a_keyed_influence_starts_the_fall_partway_through() {
     assert!(s.bones[arm].frame.rot.angle_between(keyed) < 1e-3, "it follows its keys until then");
     a.apply(&mut s, 40.0);
     assert!(s.bones[arm].frame.rot.angle_between(keyed) > 0.1, "then it falls");
-}
-
-fn assert_whole_body_lands(file: &str) {
-    let mut s = sample(file);
-    let floor = s.dynamics.floor;
-    let top = s.bounds(None).unwrap().1.y;
-    let joints = s.joints(0);
-    let first = joints[0];
-    let a = Animation { end: 150, fps: 30.0, ..Animation::default() };
-    modifiers::add_ragdoll(&mut s, first);
-    let index = s.modifiers.len() - 1;
-    if let ModifierKind::Ragdoll(ragdoll) = &mut s.modifiers[index].kind {
-        ragdoll.affects_body = true;
-    }
-    baked(&mut s, &a);
-    for frame in 0..=150 {
-        a.apply(&mut s, frame as f32);
-        assert!(lowest(&s) > floor - 0.3, "{file} sank through the floor on frame {frame}: {} under {floor}", lowest(&s));
-        for bone in &joints {
-            if let Some(parent) = s.bones[*bone].parent {
-                let stretch = s.bones[*bone].head().distance(s.bones[*bone].joint_base.pos);
-                assert!(stretch < 0.3, "{file}: {} pulled off {} by {stretch} on frame {frame}", s.bones[*bone].name, s.bones[parent].name);
-            }
-        }
-    }
-    let highest = s.bounds(None).unwrap().1.y;
-    assert!(highest < floor + (top - floor) * 0.6, "{file} should have collapsed: from {top} to {highest}");
-    // It settles, and doesn't keep buzzing about on the floor.
-    a.apply(&mut s, 149.0);
-    let before: Vec<Vec3> = s.bones.iter().map(|b| b.head()).collect();
-    a.apply(&mut s, 150.0);
-    let moved = s.bones.iter().zip(&before).map(|(b, was)| b.head().distance(*was)).fold(0.0, f32::max);
-    assert!(moved < 0.1, "{file} is still moving {moved} studs a frame");
-}
-
-#[test]
-fn a_whole_r6_body_collapses_onto_the_floor() {
-    assert_whole_body_lands("R6Rig.rbxm");
-}
-
-#[test]
-fn a_whole_r15_body_collapses_onto_the_floor() {
-    assert_whole_body_lands("R15Rig.rbxm");
 }
 
 #[test]

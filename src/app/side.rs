@@ -10,7 +10,7 @@ use super::{KayeApp, Named, PropsTab, RowKey, Selection, theme};
 use crate::animation::{CHANNEL_NAMES, angles_near};
 use crate::export::Item;
 use crate::math::Xf;
-use crate::modifiers::{self, CopyBone, Ik, IkEnd, Limit, LookAt, Modifier, ModifierKind, Ragdoll, Shake, Spring, Unparent};
+use crate::modifiers::{self, Collides, CopyBone, Ik, IkEnd, Limit, LookAt, Modifier, ModifierKind, Ragdoll, Shake, Spring, Unparent};
 use crate::onion::{self, OnionMode};
 use crate::scene::{BoneId, BoneKind, BoneLink, Drive, FolderId, MAX_FOV, PartId, PartShape, RigId, RigKind};
 use crate::settings::Action;
@@ -1411,7 +1411,7 @@ fn modifier_card(app: &mut KayeApp, ui: &mut Ui, index: usize) -> bool {
                 ModifierKind::Spring(spring) => spring_properties(app, ui, modifier.bone, spring),
                 ModifierKind::Shake(shake) => shake_properties(app, ui, modifier.bone, shake),
             });
-            let bakes = !matches!(modifier.kind, ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_));
+            let bakes = !matches!(modifier.kind, ModifierKind::Limit(_) | ModifierKind::Inherit(_));
             if bakes && ui.is_enabled() {
                 prop_row(ui, "", |ui| {
                     if wide_button(ui, "Bake to Keys").clicked() {
@@ -1672,14 +1672,20 @@ fn object_rows(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, objec
 }
 
 fn ragdoll_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, ragdoll: Ragdoll) {
-    prop_row(ui, "Gravity", |ui| {
-        let mut gravity = ragdoll.gravity;
-        ui.spacing_mut().slider_width = (ui.available_width() - 50.0).max(30.0);
-        theme::sunken(ui);
-        if ui.add(Slider::new(&mut gravity, 0.0..=500.0).clamping(SliderClamping::Edits).max_decimals(1)).changed() {
-            app.touch_rig("Change Ragdoll", |scene| with_ragdoll(scene, index, |r| r.gravity = gravity.max(0.0)));
+    type Row = (&'static str, f32, std::ops::RangeInclusive<f32>, &'static str, fn(&mut Ragdoll, f32));
+    fn rows(app: &mut KayeApp, ui: &mut Ui, index: usize, rows: &[Row]) {
+        for (label, mut value, range, suffix, set) in rows.iter().cloned() {
+            prop_row(ui, label, |ui| {
+                ui.spacing_mut().slider_width = (ui.available_width() - 50.0).max(30.0);
+                theme::sunken(ui);
+                let decimals = if *range.end() > 1.0 { 0 } else { 2 };
+                if ui.add(Slider::new(&mut value, range).suffix(suffix).clamping(SliderClamping::Edits).max_decimals(decimals)).changed() {
+                    app.touch_rig("Change Ragdoll", |scene| with_ragdoll(scene, index, |r| set(r, value)));
+                }
+            });
         }
-    });
+    }
+    rows(app, ui, index, &[("Gravity", ragdoll.gravity, 0.0..=500.0, "", |r, v| r.gravity = v), ("Stiffness", ragdoll.stiffness, 0.0..=1.0, "", |r, v| r.stiffness = v)]);
     value_row(app, ui, bone, "Influence", 0.0..=1.0, "");
     prop_row(ui, "", |ui| {
         let mut whole = ragdoll.affects_body;
@@ -1687,7 +1693,25 @@ fn ragdoll_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId
             app.touch_rig("Change Ragdoll", |scene| with_ragdoll(scene, index, |r| r.affects_body = whole));
         }
     });
-    object_rows(app, ui, index, bone, ragdoll.objects);
+    rows(app, ui, index, &[("Push", ragdoll.push, 0.0..=200.0, "", |r, v| r.push = v)]);
+    if ragdoll.push > 0.0 {
+        rows(app, ui, index, &[("Direction", ragdoll.push_direction, -180.0..=180.0, "\u{b0}", |r, v| r.push_direction = v), ("Lift", ragdoll.push_lift, -90.0..=90.0, "\u{b0}", |r, v| r.push_lift = v)]);
+    }
+    prop_row(ui, "Collides With", |ui| {
+        let mut picked = ragdoll.collides;
+        theme::sunken(ui);
+        chrome::dropdown(("collides", bone)).selected_text(picked.label()).truncate().width(ui.available_width()).show_ui(ui, |ui| {
+            for choice in Collides::ALL {
+                ui.selectable_value(&mut picked, choice, choice.label());
+            }
+        });
+        if picked != ragdoll.collides {
+            app.edit_rig("Change Ragdoll", |scene, _| with_ragdoll(scene, index, |r| r.collides = picked));
+        }
+    });
+    if ragdoll.collides == Collides::Chosen {
+        object_rows(app, ui, index, bone, ragdoll.objects);
+    }
 }
 
 fn spring_properties(app: &mut KayeApp, ui: &mut Ui, bone: BoneId, spring: Spring) {

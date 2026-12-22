@@ -305,6 +305,25 @@ fn a_shake_goes_on_a_limb_a_target_or_a_camera() {
 }
 
 #[test]
+fn a_ragdoll_is_pushed_held_and_told_what_to_land_on() {
+    let mut ws = workspace();
+    said(&mut ws, "add_object", json!({ "kind": "block", "name": "Step" }));
+    let text = said(&mut ws, "add_modifier", json!({ "bone": "Root", "kind": "ragdoll", "affects_body": true, "stiffness": 0.4, "push": 60, "push_direction": 90, "push_lift": 30, "collides_with": "floor" }));
+    assert!(["stiffness 0.4", "push 60", "push direction 90", "push lift 30", "colliding with floor"].iter().all(|part| text.contains(part)), "{text}");
+    let read = |ws: &mut Workspace| json_of(ws, "get_modifiers", json!({ "bones": ["Root"] }))["modifiers"][0].clone();
+    let ragdoll = read(&mut ws);
+    assert_eq!((ragdoll["push_direction"].as_f64(), ragdoll["collides_with"].as_str()), (Some(90.0), Some("floor")));
+    // Naming something to land on means only that.
+    let text = said(&mut ws, "set_modifier", json!({ "bone": "Root", "kind": "ragdoll", "objects": ["Step"] }));
+    assert!(text.contains("landing on Step"), "{text}");
+    assert_eq!(read(&mut ws)["collides_with"], "chosen");
+    assert!(refused(&mut ws, "set_modifier", json!({ "bone": "Root", "kind": "ragdoll", "collides_with": "walls" })).contains("everything, floor or chosen"));
+    assert!(refused(&mut ws, "set_modifier", json!({ "bone": "Root", "kind": "ragdoll", "push": 900 })).contains("push"));
+    let text = said(&mut ws, "bake_modifiers", json!({}));
+    assert!(text.starts_with("Baked 1 modifier"), "{text}");
+}
+
+#[test]
 fn preferences_change_when_everything_fits() {
     let mut settings = Settings::default();
     let text = tools::change_settings(&mut settings, &json!({ "viewport": { "show_grid": false, "shading": "Shaded" }, "lighting": { "sun_elevation": 30 } })).unwrap();

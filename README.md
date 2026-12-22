@@ -235,7 +235,7 @@ Kaye is early. Releases are test builds, and things will break. If something doe
 
 - Windows only for now. Mac and Linux builds have never been tried.
 - Exported animations haven't all been checked in Studio yet, and a camera's animated field of view doesn't export.
-- Decals only show on plain blocks, and ragdolls don't collide with themselves.
+- Decals only show on plain blocks, and a ragdoll of a rig with skin goes by its bones, not by how thick the skin is.
 
 ## Credits
 

@@ -211,9 +211,56 @@ pub struct Ragdoll {
     pub gravity: f32,
     /// The whole rig falls, and not only this limb.
     pub affects_body: bool,
-    /// The rigs and shapes it lands on, besides the floor.
+    /// The rigs and shapes it lands on, besides the floor, when it only lands on chosen ones.
     #[serde(default)]
     pub objects: [Option<RigId>; MAX_OBJECTS],
+    /// What it lands on. A project from before there was a choice had only the list.
+    #[serde(default = "only_chosen")]
+    pub collides: Collides,
+    /// How hard its joints hold on to what the keys say, from limp at 0 to stiff at 1.
+    #[serde(default)]
+    pub stiffness: f32,
+    /// How fast something sends it flying as it's let loose, in studs per second.
+    #[serde(default)]
+    pub push: f32,
+    /// Which way, in degrees from the way the rig faces: 90 is to its right and 180 back.
+    #[serde(default)]
+    pub push_direction: f32,
+    /// How far up from level that goes, in degrees.
+    #[serde(default)]
+    pub push_lift: f32,
+}
+
+/// What a Ragdoll lands on. The floor and its own body always count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Collides {
+    Everything,
+    Floor,
+    /// Only the rigs and shapes on its list.
+    Chosen,
+}
+
+impl Collides {
+    pub const ALL: [Collides; 3] = [Collides::Everything, Collides::Floor, Collides::Chosen];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Collides::Everything => "Everything",
+            Collides::Floor => "Floor",
+            Collides::Chosen => "Chosen",
+        }
+    }
+}
+
+fn only_chosen() -> Collides {
+    Collides::Chosen
+}
+
+impl Default for Ragdoll {
+    fn default() -> Self {
+        let objects = [None; MAX_OBJECTS];
+        Self { gravity: DEFAULT_GRAVITY, affects_body: false, objects, collides: Collides::Everything, stiffness: 0.0, push: 0.0, push_direction: 180.0, push_lift: 20.0 }
+    }
 }
 
 /// Has a bone and the chain below it swing behind whatever carries them, see `spring.rs`.
@@ -841,8 +888,7 @@ pub fn add_limit(scene: &mut Scene, bone: BoneId) {
 /// Adds Ragdoll for just this bone and what hangs from it.
 pub fn add_ragdoll(scene: &mut Scene, bone: BoneId) {
     start_influence(scene, bone);
-    let ragdoll = Ragdoll { gravity: DEFAULT_GRAVITY, affects_body: false, objects: [None; MAX_OBJECTS] };
-    scene.modifiers.push(Modifier { bone, enabled: true, kind: ModifierKind::Ragdoll(ragdoll) });
+    scene.modifiers.push(Modifier { bone, enabled: true, kind: ModifierKind::Ragdoll(Ragdoll::default()) });
     scene.evaluate();
 }
 

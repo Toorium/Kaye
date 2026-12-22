@@ -27,6 +27,7 @@ pub mod onion;
 pub mod plugins;
 pub mod posing;
 pub mod project;
+mod ragdoll;
 pub mod reference;
 pub mod rigging;
 pub mod rbxmesh;

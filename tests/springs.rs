@@ -468,10 +468,13 @@ fn what_hangs_from_something_falling_swings_too() {
     let mut s = tail(2);
     let (body, root) = (bone(&s, "Body"), bone(&s, "Tail0"));
     modifiers::add_ragdoll(&mut s, body);
+    if let ModifierKind::Ragdoll(ragdoll) = &mut s.modifiers[0].kind {
+        ragdoll.affects_body = true;
+    }
     modifiers::add_spring(&mut s, root);
-    let floor = s.add_shape(PartShape::Block, Xf::new(Quat::IDENTITY, Vec3::new(0.0, -50.0, 0.0)), Vec3::ONE);
-    assert_ne!(s.bones[floor].rig, s.bones[root].rig);
-    s.dynamics.floor = -100.0;
+    let far = s.add_shape(PartShape::Block, Xf::new(Quat::IDENTITY, Vec3::new(0.0, -50.0, 0.0)), Vec3::ONE);
+    assert_ne!(s.bones[far].rig, s.bones[root].rig);
+    s.dynamics.floor = 0.0;
     let mut a = Animation { looping: false, ..Default::default() };
     a.set_key(body, 0, tilt(80.0));
     baked(&mut s, &a);
