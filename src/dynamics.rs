@@ -23,6 +23,7 @@ use crate::animation::{Animation, FrameNumber};
 use crate::math::Xf;
 use crate::modifiers::{self, Modifier, ModifierKind, RAGDOLL_KIND, SPRING_KIND};
 use crate::scene::{BoneId, BoneLink, BuiltShape, Drive, MeshFit, PartShape, RigId, Scene};
+use crate::shake::Clock;
 use crate::spring::{self, Swing};
 
 /// Physics steps per frame. Small steps are what keep joints from stretching.
@@ -63,6 +64,8 @@ pub struct Dynamics {
     pub floor: f32,
     /// The frame showing.
     pub(crate) frame: f32,
+    /// What moment that is, for a Shake.
+    pub(crate) clock: Clock,
     baked: Option<Arc<Baked>>,
     /// What Ragdoll comes to, while `bake` is still working things out. Springs wait until
     /// it's done.
@@ -793,6 +796,8 @@ pub fn replay(scene: Scene, animation: Animation, paths: Vec<PathOf>) -> Replay 
 /// `replay` with the physics already done.
 pub fn replay_baked(mut scene: Scene, animation: Animation, paths: Vec<PathOf>, baked: Option<Arc<Baked>>) -> Replay {
     let mut taken = MotionPaths { start: animation.start, ways: BTreeMap::new() };
+    // A path is for moving keys, which a Shake would leave jumping about under the mouse.
+    scene.steady = true;
     if !paths.is_empty() {
         scene.dynamics.baked = baked.clone();
         scene.dynamics.live = None;

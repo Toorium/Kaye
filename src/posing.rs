@@ -1,6 +1,8 @@
 //! Things that work on whole poses: copying and pasting, mirroring, and baking what
 //! modifiers do into plain keys. Like the rig logic, this has no interface code.
 
+use std::collections::BTreeSet;
+
 use glam::{Quat, Vec3};
 
 use crate::animation::{Animation, EaseStyle, Easing, FrameNumber, Key, KeyId, changed_channels};
@@ -282,11 +284,14 @@ pub fn switch_unparent(scene: &mut Scene, animation: &mut Animation, index: usiz
 /// takes them off, so the result plays with nothing solving it.
 pub fn bake(scene: &mut Scene, animation: &mut Animation, indices: &[usize]) {
     let mut indices = indices.to_vec();
-    // An older project can have two IKs on a limb, and the one left would take it from its keys.
+    // An older project can have two IKs on a limb, and the one left would take it from its
+    // keys. So would whatever moves a bone that shakes.
     for index in indices.clone() {
         let Modifier { bone, kind, .. } = scene.modifiers[index];
-        if let ModifierKind::Ik(_) = kind {
-            indices.extend((0..scene.modifiers.len()).filter(|i| scene.modifiers[*i].bone == bone && matches!(scene.modifiers[*i].kind, ModifierKind::Ik(_))));
+        match kind {
+            ModifierKind::Ik(_) => indices.extend((0..scene.modifiers.len()).filter(|i| scene.modifiers[*i].bone == bone && matches!(scene.modifiers[*i].kind, ModifierKind::Ik(_)))),
+            ModifierKind::Shake(_) => indices.extend(modifiers::moves(scene).filter(|i| modifiers::driven_bones(scene, *i).contains(&bone))),
+            _ => {}
         }
     }
     indices.sort_unstable();
@@ -301,6 +306,13 @@ pub fn bake(scene: &mut Scene, animation: &mut Animation, indices: &[usize]) {
             }
         }
     }
+    // A Spring or a Shake that stays goes on moving its bones on top of these keys.
+    let staying = |kind: fn(&ModifierKind) -> bool| -> BTreeSet<BoneId> {
+        let left = (0..scene.modifiers.len()).filter(|i| !indices.contains(i) && kind(&scene.modifiers[*i].kind));
+        left.flat_map(|i| modifiers::driven_bones(scene, i)).collect()
+    };
+    let swinging = staying(|k| matches!(k, ModifierKind::Spring(_)));
+    let shaking = staying(|k| matches!(k, ModifierKind::Shake(_)));
     // Each bone over its own rig's animation, which needn't end where the one showing does.
     let ranges: Vec<(FrameNumber, FrameNumber)> = baked.iter().map(|(bone, _)| animation.range_of(scene.bones[*bone].rig)).collect();
     let start = ranges.iter().map(|r| r.0).min().unwrap_or(animation.start);
@@ -317,12 +329,17 @@ pub fn bake(scene: &mut Scene, animation: &mut Animation, indices: &[usize]) {
             let bone = &scene.bones[*id];
             // These results are only true of the bone's real joint. IK's is a pose.
             let pose = if *unparent { bone.output() } else { bone.solved };
+            let pose = bone.without(pose, swinging.contains(id), shaking.contains(id));
             keys.push((*id, frame, pose, bone.value));
         }
     }
-    for index in indices.into_iter().rev() {
-        for gone in modifiers::remove(scene, index) {
-            animation.forget_gone(scene, gone);
+    // One can take another along, so they're found again each time.
+    let mut done: Vec<Modifier> = indices.iter().map(|i| scene.modifiers[*i]).collect();
+    while let Some(modifier) = done.pop() {
+        if let Some(index) = scene.modifiers.iter().position(|m| *m == modifier) {
+            for gone in modifiers::remove(scene, index) {
+                animation.forget_gone(scene, gone);
+            }
         }
     }
     for ((bone, _), (from, to)) in baked.iter().zip(&ranges) {

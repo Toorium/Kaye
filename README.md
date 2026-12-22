@@ -77,6 +77,7 @@ Blender can animate anything, which is why it takes a 300 MB download, a long li
 - Scale keys in time, insert and remove frames, and loop just the part you're working on
 - Sounds on the timeline with their waveforms, heard while you play and scrub
 - Key types and Stepped Preview, for blocking out poses first
+- Shake, a modifier for trembling hands, rumbling machines and camera shake. It loops with the animation, and fades in and out with a key
 - Onion skins, motion paths you can drag keys along, and any number of animations per rig
 - Cameras you can animate, field of view included, with a corner preview
 - Reference pictures, GIFs and videos in their own windows, playing along with the timeline, which can pop out onto a second screen

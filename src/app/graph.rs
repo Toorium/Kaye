@@ -3,6 +3,7 @@
 //! them. Everything dragged here can also be typed into the inspector on the right.
 
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 
 use egui::{Align2, Color32, DragValue, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 
@@ -147,8 +148,8 @@ pub(super) fn channel_color(channel: usize) -> Color32 {
 fn value_name(app: &KayeApp, bone: BoneId) -> Option<&'static str> {
     match app.scene.bones[bone].kind {
         BoneKind::Camera => Some("Field of View"),
-        BoneKind::IkTarget => Some("Influence"),
-        _ => app.has_unparent(bone).then_some("Influence"),
+        BoneKind::IkTarget | BoneKind::LookTarget | BoneKind::Shake => Some("Influence"),
+        _ => app.scene.modifiers.iter().any(|m| m.influence_bone() == Some(bone)).then_some("Influence"),
     }
 }
 
@@ -159,12 +160,14 @@ pub(super) fn channel_name(app: &KayeApp, bone: BoneId, channel: usize) -> &'sta
     }
 }
 
-pub(super) fn channel_count(app: &KayeApp, bone: BoneId) -> usize {
-    if value_name(app, bone).is_some() { CHANNELS } else { VALUE_CHANNEL }
+/// The channels worth showing. Where a Shake's control is means nothing.
+pub(super) fn channels(app: &KayeApp, bone: BoneId) -> Range<usize> {
+    let first = if app.scene.bones[bone].kind == BoneKind::Shake { VALUE_CHANNEL } else { 0 };
+    first..if value_name(app, bone).is_some() { CHANNELS } else { VALUE_CHANNEL }
 }
 
 fn visible_channels(app: &KayeApp, bone: BoneId) -> Vec<usize> {
-    (0..channel_count(app, bone)).filter(|c| !app.timeline.graph.hidden.contains(&(bone, *c))).collect()
+    channels(app, bone).filter(|c| !app.timeline.graph.hidden.contains(&(bone, *c))).collect()
 }
 
 /// A bone's channels at this moment, from its live pose.
@@ -694,7 +697,7 @@ fn curves_signature(app: &KayeApp, layout: &Layout2, plot: &Plot) -> u64 {
     for &bone in &graph.bones {
         s.add(bone);
         s.add(app.animation.tracks.get(&bone).map_or(0, |t| t.keys.generation()));
-        s.add(channel_count(app, bone));
+        s.add(channels(app, bone));
         s.add(app.animation.wrap_of(app.scene.bones[bone].rig).map(|w| (w.start, w.end)));
     }
     s.add_set(graph.hidden.iter());
@@ -772,7 +775,7 @@ fn channel_rows(app: &KayeApp) -> Vec<ChannelRow> {
         if bones.len() > 1 {
             rows.push(ChannelRow::Bone(bone));
         }
-        rows.extend((0..channel_count(app, bone)).map(|c| ChannelRow::Channel(bone, c)));
+        rows.extend(channels(app, bone).map(|c| ChannelRow::Channel(bone, c)));
     }
     rows
 }

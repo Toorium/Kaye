@@ -16,8 +16,8 @@ use crate::camera::Ray;
 use crate::dynamics::{PathOf, PathPoint};
 use crate::gizmo::{self, Moving, OpKind, Session};
 use crate::math::Xf;
-use crate::modifiers;
-use crate::scene::{BoneId, Scene};
+use crate::modifiers::{self, ModifierKind};
+use crate::scene::{BoneId, BoneKind, Scene};
 
 /// How close the mouse has to be to a dot or a handle to pick it up.
 const PICK: f32 = 8.0;
@@ -319,7 +319,7 @@ pub fn wanted(app: &KayeApp) -> Vec<PathOf> {
         for bone in app.selected_bones() {
             let bone = modifiers::control_of(&app.scene, bone);
             let point = if Way::of(&app.scene, bone) == Way::Turns { PathPoint::Tip } else { PathPoint::Joint };
-            if wanted.iter().all(|w| w.bone != bone) {
+            if app.scene.bones[bone].kind != BoneKind::Shake && wanted.iter().all(|w| w.bone != bone) {
                 wanted.push(PathOf { bone, point });
             }
         }
@@ -366,7 +366,8 @@ fn lines(app: &KayeApp) -> Vec<Line> {
                 }
             }
             // So does the frame showing, which goes by the bone itself.
-            if app.frame == app.frame.round() && !app.playing && !app.view.stepped {
+            let shaking = app.scene.modifiers.iter().any(|m| matches!(m.kind, ModifierKind::Shake(_)));
+            if app.frame == app.frame.round() && !app.playing && !app.view.stepped && !shaking {
                 if let Some(point) = usize::try_from(app.whole_frame() - paths.start).ok().and_then(|i| line.points.get_mut(i)) {
                     *point = of.at(&app.scene);
                 }

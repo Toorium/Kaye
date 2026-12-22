@@ -45,7 +45,7 @@ use crate::history::{History, PoseChange};
 use crate::import::{self, Imported};
 use crate::library;
 use crate::math::Xf;
-use crate::modifiers::{self, ModifierKind, Spring};
+use crate::modifiers::{self, ModifierKind, Shake, Spring};
 use crate::onion::{self, OnionSkin};
 use crate::plugins::Workspace;
 use crate::posing::{self, KeyCopy, PoseCopy};
@@ -818,10 +818,18 @@ impl KayeApp {
         }
     }
 
-    /// The joint the Modifiers tab works on. A target stands for the bone it drives.
+    /// The joint, camera or shape the Modifiers tab works on. A target stands for the bone it
+    /// drives.
     pub fn modifier_bone(&self) -> Option<BoneId> {
-        let owner = modifiers::owner_of(&self.scene, self.selection_bone()?);
-        self.scene.bones[owner].kind.is_joint().then_some(owner)
+        Some(modifiers::owner_of(&self.scene, self.selection_bone()?))
+    }
+
+    /// What a Shake added now would go on. Like a move by hand, one for a foot under IK goes on
+    /// its target, so the whole leg shakes.
+    pub fn shakes_on(&self) -> Option<BoneId> {
+        let bone = self.selection_bone()?;
+        let is_shake = self.scene.bones[bone].kind == BoneKind::Shake;
+        Some(modifiers::control_of(&self.scene, if is_shake { modifiers::owner_of(&self.scene, bone) } else { bone }))
     }
 
     /// The bones whose curves the Graph tab shows, with the active one first.
@@ -1623,6 +1631,37 @@ impl KayeApp {
             for modifier in scene.modifiers.iter_mut().filter(|m| m.bone == bone || picked.contains(&m.bone)) {
                 if let ModifierKind::Spring(spring) = &mut modifier.kind {
                     change(spring);
+                }
+            }
+        });
+    }
+
+    /// Adds a Shake to a bone, a control, a camera or a shape, and to everything else that's
+    /// selected, each with a seed of its own.
+    pub fn add_shake(&mut self, bone: BoneId) {
+        let mut bones = self.controlled_bones();
+        if !bones.contains(&bone) {
+            bones = vec![bone];
+        }
+        bones.retain(|b| self.scene.bones[*b].kind != BoneKind::Shake && !self.has_modifier(*b, modifiers::SHAKE_KIND));
+        if !bones.is_empty() {
+            self.edit_rig("Add Shake", |scene, _| {
+                for bone in bones {
+                    modifiers::add_shake(scene, bone);
+                }
+            });
+        }
+        self.props_tab = PropsTab::Modifiers;
+    }
+
+    /// Changes something's Shake as it's dragged, along with those on everything else that's
+    /// selected.
+    pub fn touch_shakes(&mut self, bone: BoneId, change: impl Fn(&mut Shake)) {
+        let picked = self.controlled_bones();
+        self.touch_rig("Change Shake", |scene| {
+            for modifier in scene.modifiers.iter_mut().filter(|m| m.bone == bone || picked.contains(&m.bone)) {
+                if let ModifierKind::Shake(shake) = &mut modifier.kind {
+                    change(shake);
                 }
             }
         });
@@ -3527,7 +3566,7 @@ impl KayeApp {
         }
         if let Some(rig) = self.movable_rig() {
             self.start_rig_session(rig, op, None, true, mouse);
-        } else if let Some(bone) = self.selected_bone().filter(|b| !modifiers::locked_by_ik(&self.scene, *b)) {
+        } else if let Some(bone) = self.selected_bone().filter(|b| !modifiers::locked_by_ik(&self.scene, *b) && self.scene.bones[*b].kind != BoneKind::Shake) {
             self.start_session(bone, op, None, true, mouse);
         }
     }

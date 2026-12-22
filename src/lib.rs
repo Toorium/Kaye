@@ -38,6 +38,7 @@ pub mod scene;
 pub mod secrets;
 pub mod sequences;
 pub mod settings;
+pub mod shake;
 pub mod sound;
 pub mod spring;
 pub mod strip;

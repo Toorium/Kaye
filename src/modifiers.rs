@@ -11,10 +11,13 @@
 //! - IK, Look At and Copy Bone run afterward and write `Bone::solved`, then the rig is
 //!   placed again. Ragdoll goes next, then Spring, from what `dynamics.rs` worked out, and
 //!   Limit Rotation goes last, since it has the final word on a bone.
+//! - Shake goes first of these, as if it were keyed, so feet stay planted under a shaking
+//!   body. On a bone that one of them moves it goes right after that, or it would be lost.
 //!
 //! How strongly most of these act is `Bone::value`, on the target or on the bone itself.
 //! That makes it animated like anything else, which is how IK and FK get blended over
-//! time. Unparent, Inherit Rotation, Ragdoll and Spring on one bone share that one number.
+//! time. Unparent, Inherit Rotation, Ragdoll and Spring on one bone share that one number. A
+//! Shake has a control of its own for it, since a camera's is its field of view.
 //!
 //! IK has a control on each end of its limb: the target, which the foot or hand stays on,
 //! and the top control, which the hip or shoulder goes with. The top one follows the body,
@@ -72,6 +75,7 @@ pub const MAX_OBJECTS: usize = 8;
 pub const DEFAULT_GRAVITY: f32 = 196.2;
 pub const RAGDOLL_KIND: u8 = 6;
 pub const SPRING_KIND: u8 = 7;
+pub const SHAKE_KIND: u8 = 8;
 
 fn default_lean() -> f32 {
     DEFAULT_LEAN
@@ -230,6 +234,23 @@ impl Default for Spring {
     }
 }
 
+/// Shakes a bone, a camera or anything else, see `shake.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shake {
+    /// The control whose `value` says how strongly it acts.
+    pub control: BoneId,
+    /// About how far it moves each way, in studs.
+    pub movement: f32,
+    /// About how far it turns each way, in degrees.
+    pub turn: f32,
+    /// How many times a second it changes its mind.
+    pub speed: f32,
+    /// How much finer shaking there is on top, from smooth at 0 to a rattle at 1.
+    pub roughness: f32,
+    /// Two with the same one shake the same.
+    pub seed: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ModifierKind {
     Ik(Ik),
@@ -240,6 +261,7 @@ pub enum ModifierKind {
     Inherit(HeldRotation),
     Ragdoll(Ragdoll),
     Spring(Spring),
+    Shake(Shake),
 }
 
 impl ModifierKind {
@@ -254,6 +276,7 @@ impl ModifierKind {
             ModifierKind::Inherit(_) => 5,
             ModifierKind::Ragdoll(_) => RAGDOLL_KIND,
             ModifierKind::Spring(_) => SPRING_KIND,
+            ModifierKind::Shake(_) => SHAKE_KIND,
         }
     }
 }
@@ -276,6 +299,7 @@ impl Modifier {
             ModifierKind::Inherit(_) => "Inherit Rotation",
             ModifierKind::Ragdoll(_) => "Ragdoll",
             ModifierKind::Spring(_) => "Spring",
+            ModifierKind::Shake(_) => "Shake",
         }
     }
 
@@ -290,6 +314,7 @@ impl Modifier {
             ModifierKind::Inherit(_) => "Inherit",
             ModifierKind::Ragdoll(_) => "Ragdoll",
             ModifierKind::Spring(_) => "Spring",
+            ModifierKind::Shake(_) => "Shake",
         }
     }
 
@@ -298,6 +323,7 @@ impl Modifier {
         match self.kind {
             ModifierKind::Ik(ik) => Some(ik.target),
             ModifierKind::LookAt(look) => Some(look.target),
+            ModifierKind::Shake(shake) => Some(shake.control),
             ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_) => Some(self.bone),
             ModifierKind::Copy(_) | ModifierKind::Limit(_) => None,
         }
@@ -320,14 +346,18 @@ pub fn is_on(scene: &Scene, index: usize) -> bool {
     influence(scene, &scene.modifiers[index]) >= 0.5
 }
 
-/// The IK or Look At a control belongs to.
+/// The IK, Look At or Shake a control belongs to.
 fn owner_modifier(scene: &Scene, control: BoneId) -> Option<usize> {
     scene.modifiers.iter().position(|m| controls_of(m).contains(&control))
 }
 
-/// True for a control whose IK or Look At isn't doing anything right now, which an IK target
+/// True for a control there's no use showing. A Shake's never is, since where it is doesn't
+/// matter, and others aren't while their IK or Look At isn't doing anything, as an IK target
 /// isn't while an old Foot Lock has its limb. The pole still steers the knee.
 pub fn control_is_idle(scene: &Scene, bone: BoneId) -> bool {
+    if scene.bones[bone].kind == BoneKind::Shake {
+        return true;
+    }
     let owner = owner_modifier(scene, bone).map(|i| &scene.modifiers[i]);
     let held_still = |m: &Modifier| matches!(m.kind, ModifierKind::Ik(ik) if !ik.lock && ik.target == bone) && is_locked(scene, m.bone);
     owner.is_some_and(|m| influence(scene, m) <= 0.0 || held_still(m))
@@ -492,9 +522,27 @@ fn current_bend(scene: &Scene, tip: BoneId, ik: &Ik, chain: &[BoneId]) -> Option
     (chain.len() > 1 && bend.length() > span.length() * CLEAR_BEND).then(|| bend.normalize())
 }
 
+fn shakes(scene: &Scene) -> bool {
+    !scene.steady && scene.modifiers.iter().any(|m| matches!(m.kind, ModifierKind::Shake(_)))
+}
+
+/// Makes a change that goes by where things are with nothing shaking, or where the shake had
+/// got to would be in the result for good.
+fn steadily<T>(scene: &mut Scene, change: impl FnOnce(&mut Scene) -> T) -> T {
+    scene.steady = true;
+    scene.evaluate();
+    let result = change(scene);
+    scene.steady = false;
+    scene.evaluate();
+    result
+}
+
 /// Adds IK to a bone, with a target where its chain ends now and a control at its top, so
 /// nothing moves. Returns the target. The bone is the limb's end, see `limb_tip`.
 pub fn add_ik(scene: &mut Scene, tip: BoneId) -> BoneId {
+    if shakes(scene) {
+        return steadily(scene, |scene| add_ik(scene, tip));
+    }
     let limb = limb_above(scene, tip);
     let (end, chain) = if limb.is_empty() { (IkEnd::Tip, 1) } else { (IkEnd::Joint, limb.len()) };
     let rest = Xf::new(scene.bones[tip].frame.rot, effector(scene, tip, end));
@@ -538,6 +586,9 @@ pub fn add_ik(scene: &mut Scene, tip: BoneId) -> BoneId {
 /// Adds the control the top of a limb goes with, where its hip or shoulder is now, following
 /// what the limb hangs from.
 pub fn add_top(scene: &mut Scene, index: usize) {
+    if shakes(scene) {
+        return steadily(scene, |scene| add_top(scene, index));
+    }
     let Modifier { bone: tip, kind: ModifierKind::Ik(ik), .. } = scene.modifiers[index] else {
         return;
     };
@@ -573,6 +624,9 @@ fn top_place(scene: &Scene, root: BoneId, at: Vec3) -> Xf {
 /// Changes how many bones bend and which end of the last goes to the target. The top control
 /// goes to the limb's new top with its keys.
 pub fn set_limb(scene: &mut Scene, index: usize, chain: usize, end: IkEnd) {
+    if shakes(scene) {
+        return steadily(scene, |scene| set_limb(scene, index, chain, end));
+    }
     let Modifier { bone: tip, kind: ModifierKind::Ik(ik), .. } = scene.modifiers[index] else {
         return;
     };
@@ -589,14 +643,26 @@ pub fn set_limb(scene: &mut Scene, index: usize, chain: usize, end: IkEnd) {
     scene.evaluate();
 }
 
-pub fn remove_top(scene: &mut Scene, index: usize) -> Option<BoneId> {
+/// Takes the top control off, and returns every control that's gone.
+pub fn remove_top(scene: &mut Scene, index: usize) -> Vec<BoneId> {
     let ModifierKind::Ik(ik) = &mut scene.modifiers[index].kind else {
-        return None;
+        return Vec::new();
     };
-    let top = ik.top.take()?;
-    scene.bones[top].removed = true;
+    let top = ik.top.take().into_iter().collect();
+    drop_controls(scene, top)
+}
+
+/// Takes these controls out of the scene, and any Shake on one of them. Returns all that
+/// went.
+fn drop_controls(scene: &mut Scene, mut gone: Vec<BoneId>) -> Vec<BoneId> {
+    while let Some(index) = scene.modifiers.iter().position(|m| gone.contains(&m.bone)) {
+        gone.extend(controls_of(&scene.modifiers.remove(index)));
+    }
+    for bone in &gone {
+        scene.bones[*bone].removed = true;
+    }
     scene.evaluate();
-    Some(top)
+    gone
 }
 
 /// Has the end stay on its target even out of reach, or lets it come off. This is IK from
@@ -616,6 +682,9 @@ fn lies(joints: &[Vec3], otherwise: Vec3) -> (Vec3, Vec3) {
 
 /// Changes what a control moves with, without moving it now.
 pub fn set_follow(scene: &mut Scene, control: BoneId, follow: Option<BoneId>) {
+    if shakes(scene) {
+        return steadily(scene, |scene| set_follow(scene, control, follow));
+    }
     let held = scene.bones[control].base;
     let space = follow.map_or(placement_of(scene, control), |b| scene.bones[b].frame);
     scene.bones[control].link = BoneLink::Free { rest: space.inverse() * held, follow };
@@ -626,6 +695,9 @@ pub fn set_follow(scene: &mut Scene, control: BoneId, follow: Option<BoneId>) {
 /// follows the bone the chain hangs from, since a pole left behind when the body
 /// turns would swing the knee around to chase it.
 pub fn add_pole(scene: &mut Scene, index: usize) {
+    if shakes(scene) {
+        return steadily(scene, |scene| add_pole(scene, index));
+    }
     let modifier = scene.modifiers[index];
     let ModifierKind::Ik(ik) = modifier.kind else {
         return;
@@ -687,6 +759,9 @@ fn start_influence(scene: &mut Scene, bone: BoneId) {
 /// Stops a bone taking on its parents' turns, from the way it hangs now, so adding this
 /// doesn't move anything.
 pub fn add_inherit(scene: &mut Scene, bone: BoneId) {
+    if shakes(scene) {
+        return steadily(scene, |scene| add_inherit(scene, bone));
+    }
     start_influence(scene, bone);
     let held = placement_of(scene, bone).rot.inverse() * scene.bones[bone].base.rot;
     scene.modifiers.push(Modifier { bone, enabled: true, kind: ModifierKind::Inherit(HeldRotation { held }) });
@@ -695,6 +770,9 @@ pub fn add_inherit(scene: &mut Scene, bone: BoneId) {
 
 /// Lets go of a bone where it stands, so turning this on doesn't move anything.
 pub fn add_unparent(scene: &mut Scene, bone: BoneId) {
+    if shakes(scene) {
+        return steadily(scene, |scene| add_unparent(scene, bone));
+    }
     let hold = placement_of(scene, bone).inverse() * scene.bones[bone].base;
     scene.bones[bone].value = 1.0;
     scene.modifiers.push(Modifier {
@@ -715,6 +793,9 @@ fn rig_forward(scene: &Scene, bone: BoneId) -> Vec3 {
 /// Adds Look At with a target straight ahead of the bone, so nothing moves yet.
 /// Returns the new target.
 pub fn add_look_at(scene: &mut Scene, bone: BoneId) -> BoneId {
+    if shakes(scene) {
+        return steadily(scene, |scene| add_look_at(scene, bone));
+    }
     let forward = rig_forward(scene, bone);
     let at = scene.bones[bone].head() + forward * LOOK_DISTANCE;
     let axis = scene.bones[bone].frame.rot.inverse() * forward;
@@ -734,6 +815,9 @@ pub fn add_copy(scene: &mut Scene, bone: BoneId) {
 
 /// Picks what Copy Bone copies, keeping the distance between the two bones as it is.
 pub fn set_copy_source(scene: &mut Scene, index: usize, source: Option<BoneId>) {
+    if shakes(scene) {
+        return steadily(scene, |scene| set_copy_source(scene, index, source));
+    }
     let bone = scene.bones[scene.modifiers[index].bone].frame;
     let offset = source.map_or(Xf::IDENTITY, |s| scene.bones[s].frame.inverse() * bone);
     if let ModifierKind::Copy(copy) = &mut scene.modifiers[index].kind {
@@ -745,6 +829,9 @@ pub fn set_copy_source(scene: &mut Scene, index: usize, source: Option<BoneId>) 
 
 /// Adds Limit Rotation with the bone's current angles as the middle of each range.
 pub fn add_limit(scene: &mut Scene, bone: BoneId) {
+    if shakes(scene) {
+        return steadily(scene, |scene| add_limit(scene, bone));
+    }
     let angles = angles_near(scene.bones[bone].solved.rot, [0.0; 3]);
     let limit = Limit { axes: [false; 3], min: angles.map(|a| a - 45.0), max: angles.map(|a| a + 45.0) };
     scene.modifiers.push(Modifier { bone, enabled: true, kind: ModifierKind::Limit(limit) });
@@ -764,6 +851,23 @@ pub fn add_spring(scene: &mut Scene, bone: BoneId) {
     start_influence(scene, bone);
     scene.modifiers.push(Modifier { bone, enabled: true, kind: ModifierKind::Spring(Spring::default()) });
     scene.evaluate();
+}
+
+/// Adds a Shake to anything that moves, and returns the control for how strongly it acts. A
+/// limb only turns, and anything else moves too.
+pub fn add_shake(scene: &mut Scene, bone: BoneId) -> BoneId {
+    let b = &scene.bones[bone];
+    let (name, rig) = (format!("{} Shake", b.name), b.rig);
+    let (movement, turn) = if b.kind.is_joint() { (0.0, 5.0) } else { (0.15, 2.0) };
+    let taken: Vec<u32> = scene.modifiers.iter().filter_map(|m| if let ModifierKind::Shake(s) = m.kind { Some(s.seed) } else { None }).collect();
+    let seed = (1..).find(|seed| !taken.contains(seed)).unwrap_or(1);
+    let control = scene.add_control(name, BoneKind::Shake, rig, Xf::IDENTITY, 1.0);
+    // Going along with it, there's somewhere to look when it's picked.
+    scene.bones[control].link = BoneLink::Free { rest: Xf::IDENTITY, follow: Some(bone) };
+    let shake = Shake { control, movement, turn, speed: 4.0, roughness: 0.3, seed };
+    scene.modifiers.push(Modifier { bone, enabled: true, kind: ModifierKind::Shake(shake) });
+    scene.evaluate();
+    control
 }
 
 /// What a Ragdoll lands on.
@@ -792,25 +896,19 @@ pub fn remove_object(scene: &mut Scene, index: usize, object: RigId) {
     }
 }
 
-/// Takes a modifier off, along with the controls that belong to it.
+/// Takes a modifier off, along with the controls that belong to it and any Shake on those, so
+/// others can move up in the list.
 pub fn remove(scene: &mut Scene, index: usize) -> Vec<BoneId> {
     let modifier = scene.modifiers.remove(index);
-    let gone = controls_of(&modifier);
-    for bone in &gone {
-        scene.bones[*bone].removed = true;
-    }
-    scene.evaluate();
-    gone
+    drop_controls(scene, controls_of(&modifier))
 }
 
-pub fn remove_pole(scene: &mut Scene, index: usize) -> Option<BoneId> {
+pub fn remove_pole(scene: &mut Scene, index: usize) -> Vec<BoneId> {
     let ModifierKind::Ik(ik) = &mut scene.modifiers[index].kind else {
-        return None;
+        return Vec::new();
     };
-    let pole = ik.pole.take()?;
-    scene.bones[pole].removed = true;
-    scene.evaluate();
-    Some(pole)
+    let pole = ik.pole.take().into_iter().collect();
+    drop_controls(scene, pole)
 }
 
 /// One animation's own modifiers, kept while another of its rig's animations plays. Only
@@ -832,10 +930,18 @@ impl Setup {
         for m in &mut self.modifiers {
             let_go_of(m, |b| b != bone);
         }
-        let used: Vec<BoneId> = self.modifiers.iter().flat_map(controls_of).collect();
-        let gone = self.controls.iter().map(|(b, _)| *b).filter(|b| !used.contains(b)).collect();
-        self.controls.retain(|(b, _)| used.contains(b));
-        gone
+        let mut gone = Vec::new();
+        loop {
+            let used: Vec<BoneId> = self.modifiers.iter().flat_map(controls_of).collect();
+            let unused: Vec<BoneId> = self.controls.iter().map(|(b, _)| *b).filter(|b| !used.contains(b)).collect();
+            if unused.is_empty() {
+                return gone;
+            }
+            self.controls.retain(|(b, _)| used.contains(b));
+            // One with a Shake on it takes that along.
+            self.modifiers.retain(|m| !unused.contains(&m.bone));
+            gone.extend(unused);
+        }
     }
 }
 
@@ -844,6 +950,7 @@ fn needed_controls(modifier: &Modifier) -> Vec<BoneId> {
     match modifier.kind {
         ModifierKind::Ik(ik) => vec![ik.target],
         ModifierKind::LookAt(look) => vec![look.target],
+        ModifierKind::Shake(shake) => vec![shake.control],
         _ => Vec::new(),
     }
 }
@@ -945,6 +1052,7 @@ pub fn delete_bones(scene: &mut Scene, bones: &[BoneId]) -> Vec<BoneId> {
         let owner = scene.modifiers.iter().position(|m| match m.kind {
             ModifierKind::Ik(ik) => ik.target == bone,
             ModifierKind::LookAt(look) => look.target == bone,
+            ModifierKind::Shake(shake) => shake.control == bone,
             _ => false,
         });
         let pole = scene.modifiers.iter().position(|m| matches!(m.kind, ModifierKind::Ik(ik) if ik.pole == Some(bone)));
@@ -1052,6 +1160,9 @@ pub fn delete_part(scene: &mut Scene, part: PartId) -> Vec<BoneId> {
 
 /// Changes what an unparented bone follows, without moving it.
 pub fn set_anchor(scene: &mut Scene, index: usize, anchor: Option<BoneId>) {
+    if shakes(scene) {
+        return steadily(scene, |scene| set_anchor(scene, index, anchor));
+    }
     let bone = scene.modifiers[index].bone;
     let held = scene.bones[bone].base;
     let space = anchor.map_or(placement_of(scene, bone), |a| scene.bones[a].frame);
@@ -1064,6 +1175,9 @@ pub fn set_anchor(scene: &mut Scene, index: usize, anchor: Option<BoneId>) {
 
 /// Holds an unparented bone wherever it would be right now, following its parent.
 pub fn hold_here(scene: &mut Scene, index: usize) {
+    if shakes(scene) {
+        return steadily(scene, |scene| hold_here(scene, index));
+    }
     let bone = scene.modifiers[index].bone;
     let joint_base = scene.bones[bone].joint_base;
     let placement = placement_of(scene, bone);
@@ -1076,6 +1190,9 @@ pub fn hold_here(scene: &mut Scene, index: usize) {
 
 /// Moves an IK target onto the end of its chain, for switching to IK without a jump.
 pub fn snap_target(scene: &mut Scene, index: usize) {
+    if shakes(scene) {
+        return steadily(scene, |scene| snap_target(scene, index));
+    }
     let modifier = scene.modifiers[index];
     let ModifierKind::Ik(ik) = modifier.kind else {
         return;
@@ -1105,11 +1222,8 @@ pub fn driven_bones(scene: &Scene, index: usize) -> Vec<BoneId> {
 
 /// The poses that would show these bones as they are with nothing solving them.
 fn held_poses(scene: &Scene, bones: &[BoneId]) -> Vec<(BoneId, Xf)> {
-    let pose = |id: &BoneId| {
-        let bone = &scene.bones[*id];
-        // A Spring goes on swinging it, so its turn stays out of the pose.
-        (*id, Xf::new((bone.solved.rot * bone.swing.inverse()).normalize(), bone.solved.pos))
-    };
+    // A Spring goes on swinging it, so its turn stays out of the pose.
+    let pose = |id: &BoneId| (*id, scene.bones[*id].posed(scene.bones[*id].solved));
     bones.iter().map(pose).collect()
 }
 
@@ -1144,6 +1258,9 @@ fn deepest_fold(joints: &[Vec3]) -> f32 {
 /// worked out becomes the pose. Going to IK, its controls come to the limb, and the way it's
 /// bent right now is what IK carries on with.
 pub fn switch_ik(scene: &mut Scene, index: usize, on: bool) {
+    if shakes(scene) {
+        return steadily(scene, |scene| switch_ik(scene, index, on));
+    }
     let modifier = scene.modifiers[index];
     let ModifierKind::Ik(ik) = modifier.kind else {
         return;
@@ -1294,6 +1411,9 @@ fn carry_on_from_here(scene: &mut Scene, index: usize) {
 /// pose that lands in the same spot from the new base. Returns how the bone's other keys
 /// need to change to carry on from the new base, see `Animation::carry_switch`.
 pub fn switch_unparent(scene: &mut Scene, index: usize, on: bool) -> Xf {
+    if shakes(scene) {
+        return steadily(scene, |scene| switch_unparent(scene, index, on));
+    }
     let bone = scene.modifiers[index].bone;
     let (frame, old_base) = (scene.bones[bone].frame, scene.bones[bone].base);
     scene.modifiers[index].enabled = true;
@@ -1340,9 +1460,16 @@ pub fn control_of(scene: &Scene, bone: BoneId) -> BoneId {
     acting(lock_first).or_else(|| acting(!lock_first)).or_else(|| top_of(scene, bone)).unwrap_or(bone)
 }
 
-/// The bone whose modifiers apply to this selection. A control stands for its owner.
-pub fn owner_of(scene: &Scene, bone: BoneId) -> BoneId {
-    owner_modifier(scene, bone).map_or(bone, |i| scene.modifiers[i].bone)
+/// The bone whose modifiers apply to this selection. A control stands for its owner, and a
+/// Shake's control for that of what shakes, which can be a control too.
+pub fn owner_of(scene: &Scene, mut bone: BoneId) -> BoneId {
+    for _ in 0..3 {
+        let Some(index) = owner_modifier(scene, bone) else {
+            break;
+        };
+        bone = scene.modifiers[index].bone;
+    }
+    bone
 }
 
 /// True when IK fully decides this bone, so moving it by hand can't do anything. The
@@ -1402,7 +1529,7 @@ pub(crate) fn held_base(scene: &Scene, bone: BoneId, joint_base: Xf) -> Xf {
 
 /// Runs every modifier that works on a placed rig. Those nearer the root go first, so
 /// a spine moves before the arm hanging from it. A lock goes after the rest of its bone's,
-/// and limits go after everything.
+/// a Shake goes before everything but what moves its bone, and limits go after everything.
 pub(crate) fn solve(scene: &mut Scene) {
     let depth = |scene: &Scene, mut bone: BoneId| {
         let mut count = 0;
@@ -1415,9 +1542,14 @@ pub(crate) fn solve(scene: &mut Scene) {
     let handled_elsewhere = |kind: ModifierKind| matches!(kind, ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_));
     let mut order: Vec<usize> = (0..scene.modifiers.len()).filter(|i| !handled_elsewhere(scene.modifiers[*i].kind)).collect();
     let locks = |kind: ModifierKind| matches!(kind, ModifierKind::Ik(ik) if ik.lock);
+    let moved_by: Vec<(BoneId, usize)> = if shakes(scene) { moves(scene).flat_map(|i| driven_bones(scene, i).into_iter().map(move |b| (b, i))).collect() } else { Vec::new() };
     order.sort_by_key(|i| {
         let m = &scene.modifiers[*i];
-        (matches!(m.kind, ModifierKind::Limit(_)), depth(scene, m.bone), locks(m.kind))
+        if let ModifierKind::Shake(_) = m.kind {
+            let after = moved_by.iter().filter(|(b, _)| *b == m.bone).map(|(_, i)| depth(scene, scene.modifiers[*i].bone) + 1).max();
+            return (false, after.unwrap_or(0), true, true);
+        }
+        (matches!(m.kind, ModifierKind::Limit(_)), depth(scene, m.bone) + 1, locks(m.kind), false)
     });
     if order.is_empty() {
         dynamics::apply(scene);
@@ -1453,12 +1585,30 @@ pub(crate) fn solve(scene: &mut Scene) {
             ModifierKind::LookAt(look) => solve_look_at(scene, modifier.bone, &look, amount, placement),
             ModifierKind::Copy(copy) => solve_copy(scene, modifier.bone, &copy, amount, placement),
             ModifierKind::Limit(limit) => solve_limit(scene, modifier.bone, &limit, placement),
+            ModifierKind::Shake(shake) => solve_shake(scene, modifier.bone, &shake, amount, placement),
             ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_) => {}
         }
     }
     if !physics_done {
         dynamics::apply(scene);
     }
+}
+
+/// The modifiers that say where a bone goes whatever its own keys say.
+pub(crate) fn moves(scene: &Scene) -> impl Iterator<Item = usize> {
+    let moving = |m: &Modifier| m.enabled && matches!(m.kind, ModifierKind::Ik(_) | ModifierKind::LookAt(_) | ModifierKind::Copy(_));
+    (0..scene.modifiers.len()).filter(move |i| moving(&scene.modifiers[*i]))
+}
+
+fn solve_shake(scene: &mut Scene, bone: BoneId, shake: &Shake, amount: f32, placement: Option<&Placement>) {
+    if scene.steady {
+        return;
+    }
+    let full = crate::shake::at(shake, &scene.dynamics.clock, scene.bones[bone].rig, scene.dynamics.frame);
+    let b = &mut scene.bones[bone];
+    b.shake = Xf::new(Quat::from_scaled_axis(full.rot.to_scaled_axis() * amount), full.pos * amount);
+    b.solved = Xf::new((b.solved.rot * b.shake.rot).normalize(), b.solved.pos + b.shake.pos);
+    place_again(scene, placement);
 }
 
 /// Moves a bone part of the way to where a modifier wants it.
@@ -1511,7 +1661,7 @@ fn crosses_rigs(scene: &Scene) -> bool {
             ModifierKind::Unparent(u) => u.anchor.is_some_and(|a| rig(a) != rig(m.bone)),
             ModifierKind::LookAt(look) => rig(look.target) != rig(m.bone),
             ModifierKind::Copy(copy) => copy.source.is_some_and(|s| rig(s) != rig(m.bone)),
-            ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_) => false,
+            ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_) | ModifierKind::Shake(_) => false,
         })
 }
 

@@ -13,7 +13,8 @@ use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::math::Xf;
-use crate::modifiers::{self, Setup};
+use crate::modifiers::{self, ModifierKind, Setup};
+use crate::shake::{Clock, Turn};
 use crate::scene::{BoneId, RigId, Scene};
 
 pub type FrameNumber = i32;
@@ -2324,6 +2325,17 @@ impl Animation {
         self.pose(scene, frame, true);
     }
 
+    /// When each rig with a Shake starts and starts over.
+    fn clock_for(&self, scene: &Scene) -> Clock {
+        let mut rigs: Vec<RigId> = scene.modifiers.iter().filter(|m| matches!(m.kind, ModifierKind::Shake(_))).map(|m| scene.bones[m.bone].rig).collect();
+        rigs.dedup();
+        let turn = |rig| {
+            let (start, end) = self.range_of(rig);
+            Turn { rig, start, round: (self.loops(rig) && end > start).then_some(end - start) }
+        };
+        Clock { fps: self.fps, rigs: rigs.into_iter().map(turn).collect() }
+    }
+
     fn pose(&self, scene: &mut Scene, frame: f32, held: bool) {
         // Each rig's curves wrap round its own animation's loop.
         let mut wraps: Vec<(RigId, Option<Wrap>)> = Vec::new();
@@ -2345,6 +2357,7 @@ impl Animation {
             }
         }
         scene.dynamics.frame = frame;
+        scene.dynamics.clock = self.clock_for(scene);
         scene.evaluate();
     }
 

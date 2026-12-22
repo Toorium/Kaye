@@ -60,6 +60,7 @@ icons! {
     Settings => "gear-six",
     Camera => "video-camera",
     Unparent => "link-break",
+    Shake => "shake",
     Target => "target",
     Close => "x",
     Animations => "film-strip",

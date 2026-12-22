@@ -277,6 +277,34 @@ fn every_kind_of_modifier_can_be_added_set_and_read() {
 }
 
 #[test]
+fn a_shake_goes_on_a_limb_a_target_or_a_camera() {
+    let mut ws = workspace();
+    said(&mut ws, "set_range", json!({ "end": 20 }));
+    let text = said(&mut ws, "add_modifier", json!({ "bone": "LeftWrist", "kind": "shake", "turn": 12, "speed": 8, "seed": 5 }));
+    assert_eq!(text, "Added Shake to LeftWrist, turn 12, speed 8, seed 5.");
+    // On a foot under IK it goes on the target, as in the window.
+    said(&mut ws, "add_modifier", json!({ "bone": "LeftAnkle", "kind": "ik" }));
+    let text = said(&mut ws, "add_modifier", json!({ "bone": "LeftAnkle", "kind": "shake", "move": 0.3 }));
+    assert!(text.starts_with("Added Shake to LeftAnkle IK, move 0.3"), "{text}");
+    let text = said(&mut ws, "set_modifier", json!({ "bone": "LeftAnkle", "kind": "shake", "influence": 0.25, "frame": 10 }));
+    assert!(text.contains("influence 0.25, keyed on frame 10"), "{text}");
+    let read = json_of(&mut ws, "get_modifiers", json!({ "bones": ["LeftAnkle IK"] }));
+    let shake = read["modifiers"].as_array().unwrap().iter().find(|m| m["kind"] == "shake").unwrap();
+    assert_eq!((shake["influence"].as_f64(), shake["keyed_on"].as_str()), (Some(0.25), Some("LeftAnkle IK Shake")));
+    // Taking the top control off with a shake on it leaves the rest to be set as well.
+    said(&mut ws, "add_modifier", json!({ "bone": "LeftHip Top", "kind": "shake" }));
+    let text = said(&mut ws, "set_modifier", json!({ "bone": "LeftAnkle", "kind": "ik", "top": false, "twist": 15 }));
+    assert!(text.contains("with no top control") && text.contains("twisted 15"), "{text}");
+    said(&mut ws, "add_object", json!({ "kind": "camera", "name": "Shot" }));
+    let text = said(&mut ws, "add_modifier", json!({ "rig": "Shot", "kind": "shake", "roughness": 0.9 }));
+    assert_eq!(text, "Added Shake to Shot, roughness 0.9.");
+    assert!(refused(&mut ws, "add_modifier", json!({ "rig": "Shot", "kind": "spring" })).contains("modifiers go on joints"));
+    assert!(refused(&mut ws, "set_modifier", json!({ "rig": "Shot", "kind": "shake", "speed": 90 })).contains("speed"));
+    let text = said(&mut ws, "bake_modifiers", json!({ "rig": "Shot" }));
+    assert!(text.starts_with("Baked 1 modifier on Shot"), "{text}");
+}
+
+#[test]
 fn preferences_change_when_everything_fits() {
     let mut settings = Settings::default();
     let text = tools::change_settings(&mut settings, &json!({ "viewport": { "show_grid": false, "shading": "Shaded" }, "lighting": { "sun_elevation": 30 } })).unwrap();

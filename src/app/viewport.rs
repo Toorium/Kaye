@@ -275,7 +275,7 @@ fn gizmo_view(app: &KayeApp, rect: Rect) -> Option<GizmoView<'_>> {
             size: app.settings.viewport.gizmo_size,
         });
     }
-    let selected = app.selected_bone()?;
+    let selected = app.selected_bone().filter(|b| app.scene.bones[*b].kind != BoneKind::Shake)?;
     // Nothing done by hand can show on a bone that IK fully decides. A bone at the
     // end of a chain hands its handles to its target instead.
     if modifiers::locked_by_ik(&app.scene, selected) {
@@ -1901,6 +1901,10 @@ pub fn bone_menu(app: &mut KayeApp, ui: &mut Ui) {
         if !app.onion_rigs().is_empty() {
             onion_items(app, ui);
         }
+        ui.separator();
+    }
+    if let Some(bone) = app.shakes_on().filter(|b| !app.scene.bones[*b].kind.is_joint()) {
+        chrome::menu(ui, "Add Modifier", |ui| super::side::add_modifier_items(app, ui, bone));
         ui.separator();
     }
     if let Some(bone) = selected.filter(|b| app.scene.bones[*b].kind.is_joint()) {

@@ -234,6 +234,9 @@ pub enum BoneKind {
     IkPole,
     IkTop,
     LookTarget,
+    /// Holds how strongly a Shake acts, since a camera's own number is its field of view. It
+    /// sits on what shakes and isn't drawn.
+    Shake,
     /// A shape spawned in Kaye. The bone moves it, and `Bone::part` is what it moves.
     Shape,
 }
@@ -250,6 +253,7 @@ impl BoneKind {
             BoneKind::IkPole => "IK Pole",
             BoneKind::IkTop => "IK Top",
             BoneKind::LookTarget => "Look At Target",
+            BoneKind::Shake => "Shake",
             BoneKind::Shape => "Shape",
         }
     }
@@ -260,7 +264,7 @@ impl BoneKind {
     }
 
     pub fn is_control(self) -> bool {
-        matches!(self, BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget)
+        matches!(self, BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget | BoneKind::Shake)
     }
 }
 
@@ -319,6 +323,9 @@ pub struct Bone {
     /// The turn a Spring has added to `solved`, so posing the bone by hand can leave it out.
     #[serde(skip)]
     pub(crate) swing: Quat,
+    /// What a Shake has added to `solved`, under what a Spring has.
+    #[serde(skip)]
+    pub(crate) shake: Xf,
     /// Has an Unparent or Inherit Rotation modifier. Set by `evaluate`, so placing a bone
     /// without one doesn't have to look through every modifier.
     #[serde(skip)]
@@ -351,6 +358,7 @@ impl Bone {
             link_to_parent_tail: true,
             removed: false,
             swing: Quat::IDENTITY,
+            shake: Xf::IDENTITY,
             rebased: false,
             part: None,
             source: None,
@@ -368,6 +376,24 @@ impl Bone {
     /// The biggest part of the bone as it's drawn, just past its joint.
     pub fn widest(&self) -> Vec3 {
         self.frame.point(self.tail_local * BONE_WAIST)
+    }
+
+    /// The pose that would show as this one, which goes without what a Spring and a Shake add
+    /// on top.
+    pub(crate) fn posed(&self, shown: Xf) -> Xf {
+        self.without(shown, true, true)
+    }
+
+    /// `shown` without what a Spring adds, or a Shake, or either.
+    pub(crate) fn without(&self, shown: Xf, swing: bool, shake: bool) -> Xf {
+        let mut out = shown;
+        if swing {
+            out.rot *= self.swing.inverse();
+        }
+        if shake {
+            out = Xf::new(out.rot * self.shake.rot.inverse(), out.pos - self.shake.pos);
+        }
+        Xf::new(out.rot.normalize(), out.pos)
     }
 
     /// The Transform Roblox needs on the real joint to put the bone where modifiers
@@ -566,6 +592,9 @@ pub struct Scene {
     /// Every pose held at rest and modifiers left out, as the Rigging tab shows a rig.
     #[serde(skip)]
     pub at_rest: AtRest,
+    /// Nothing shakes, for working out where something should go or how it moves.
+    #[serde(skip)]
+    pub steady: bool,
     /// What Ragdoll and Spring came to on every frame, see `dynamics.rs`.
     #[serde(skip)]
     pub dynamics: Dynamics,
@@ -610,6 +639,7 @@ impl Scene {
         for bone in &mut self.bones {
             bone.solved = if at_rest && !matches!(bone.link, BoneLink::Free { .. }) { Xf::IDENTITY } else { bone.pose };
             bone.swing = Quat::IDENTITY;
+            bone.shake = Xf::IDENTITY;
             bone.rebased = false;
         }
         if at_rest {
@@ -726,8 +756,7 @@ impl Scene {
     /// The pose that puts a bone at `frame`, given where what it hangs from is now.
     pub fn pose_at(&self, bone: BoneId, frame: Xf) -> Xf {
         let bone = &self.bones[bone];
-        let pose = bone.base.inverse() * frame;
-        Xf::new((pose.rot * bone.swing.inverse()).normalize(), pose.pos)
+        bone.posed(bone.base.inverse() * frame)
     }
 
     /// Moves a bone so its world frame becomes `frame`, then re-evaluates.

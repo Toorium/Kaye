@@ -10,7 +10,7 @@ use super::{KayeApp, Named, PropsTab, RowKey, Selection, theme};
 use crate::animation::{CHANNEL_NAMES, angles_near};
 use crate::export::Item;
 use crate::math::Xf;
-use crate::modifiers::{self, CopyBone, Ik, IkEnd, Limit, LookAt, Modifier, ModifierKind, Ragdoll, Spring, Unparent};
+use crate::modifiers::{self, CopyBone, Ik, IkEnd, Limit, LookAt, Modifier, ModifierKind, Ragdoll, Shake, Spring, Unparent};
 use crate::onion::{self, OnionMode};
 use crate::scene::{BoneId, BoneKind, BoneLink, Drive, FolderId, MAX_FOV, PartId, PartShape, RigId, RigKind};
 use crate::settings::Action;
@@ -172,7 +172,9 @@ fn push_rig(app: &KayeApp, rig_id: RigId, depth: usize, rows: &mut Vec<Row>) {
         rows.push(Row { depth: depth + 1, kind: RowKind::Onion(rig_id), key: None, expandable: false, rig: Some(rig_id) });
     }
     for &b in &rig.bones {
-        if app.scene.bones[b].parent.is_none() && !app.scene.bones[b].removed {
+        // A Shake's control is only for its keys, and what shakes says so on its own row.
+        let bone = &app.scene.bones[b];
+        if bone.parent.is_none() && !bone.removed && bone.kind != BoneKind::Shake {
             push_bone(app, b, depth + 1, rig_id, rows);
         }
     }
@@ -995,6 +997,10 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
         })
     };
     title_row(ui, &bone.name, bone.kind.label(), |_| {});
+    if bone.kind == BoneKind::Shake {
+        value_row(app, ui, id, "Influence", 0.0..=1.0, "");
+        return;
+    }
 
     let pose = app.scene.bones[id].pose;
     let mut pos = pose.pos.to_array();
@@ -1045,7 +1051,7 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
         BoneKind::IkTarget => section(ui, "Inverse Kinematics", |ui| value_row(app, ui, id, "Influence", 0.0..=1.0, "")),
         BoneKind::LookTarget => section(ui, "Look At", |ui| value_row(app, ui, id, "Influence", 0.0..=1.0, "")),
         BoneKind::Shape => shape_section(app, ui, id),
-        BoneKind::IkPole | BoneKind::IkTop => {}
+        BoneKind::IkPole | BoneKind::IkTop | BoneKind::Shake => {}
         _ => {
             let bone = &app.scene.bones[id];
             let scene = &app.scene;
@@ -1325,7 +1331,10 @@ fn modifiers_tab(app: &mut KayeApp, ui: &mut Ui) {
     ui.add_space(6.0);
     // IK shows on every part of the limb it bends.
     let limb_ik = modifiers::ik_moving(&app.scene, bone);
-    let cards: Vec<usize> = (0..app.scene.modifiers.len()).filter(|i| app.scene.modifiers[*i].bone == bone || limb_ik == Some(*i)).collect();
+    let mut cards: Vec<usize> = (0..app.scene.modifiers.len()).filter(|i| app.scene.modifiers[*i].bone == bone || limb_ik == Some(*i)).collect();
+    // And with one comes any Shake on its controls.
+    let controls: Vec<BoneId> = cards.iter().flat_map(|i| modifiers::controls_of(&app.scene.modifiers[*i])).collect();
+    cards.extend((0..app.scene.modifiers.len()).filter(|i| controls.contains(&app.scene.modifiers[*i].bone)));
     // Cards are read before any can be removed, so a removal waits until they're done.
     let mut remove = None;
     for index in cards {
@@ -1340,7 +1349,7 @@ fn modifiers_tab(app: &mut KayeApp, ui: &mut Ui) {
 
 /// The entries of the Add Modifier menu, shared with the bone's right-click menu.
 pub fn add_modifier_items(app: &mut KayeApp, ui: &mut Ui, bone: BoneId) {
-    let add: [(&str, u8, fn(&mut KayeApp, BoneId)); 8] = [
+    let add: [(&str, u8, fn(&mut KayeApp, BoneId)); 9] = [
         ("Inverse Kinematics", 0, |app, bone| app.add_ik(&[app.limb_of(bone)])),
         ("Unparent", 1, KayeApp::add_unparent),
         ("Look At", 2, KayeApp::add_look_at),
@@ -1349,8 +1358,16 @@ pub fn add_modifier_items(app: &mut KayeApp, ui: &mut Ui, bone: BoneId) {
         ("Inherit Rotation", 5, KayeApp::add_inherit),
         ("Ragdoll", modifiers::RAGDOLL_KIND, KayeApp::add_ragdoll),
         ("Spring", modifiers::SPRING_KIND, KayeApp::add_spring),
+        ("Shake", modifiers::SHAKE_KIND, KayeApp::add_shake),
     ];
+    let is_joint = app.scene.bones[bone].kind.is_joint();
     for (label, kind, add) in add {
+        let shake = kind == modifiers::SHAKE_KIND;
+        if !is_joint && !shake {
+            continue;
+        }
+        // With a control picked, it's that which shakes.
+        let bone = if shake { app.shakes_on().unwrap_or(bone) } else { bone };
         let free = if kind == 0 { !app.has_ik(bone) } else { !app.has_modifier(bone, kind) };
         if ui.add_enabled(free, egui::Button::new(label)).clicked() {
             add(app, bone);
@@ -1366,7 +1383,10 @@ fn modifier_card(app: &mut KayeApp, ui: &mut Ui, index: usize) -> bool {
     let open = !app.collapsed.contains(&key);
     let mut remove = false;
     let mut bake = false;
-    let (rect, clicked) = section_header(ui, modifier.label(), open, 52.0);
+    // More than one of a limb's controls can shake.
+    let shaking = &app.scene.bones[modifier.bone];
+    let title = if shaking.kind.is_control() { format!("{} ({})", modifier.label(), shaking.name) } else { modifier.label().to_string() };
+    let (rect, clicked) = section_header(ui, &title, open, 52.0);
     if clicked && !app.collapsed.remove(&key) {
         app.collapsed.insert(key);
     }
@@ -1389,6 +1409,7 @@ fn modifier_card(app: &mut KayeApp, ui: &mut Ui, index: usize) -> bool {
                 ModifierKind::Inherit(_) => value_row(app, ui, modifier.bone, "Influence", 0.0..=1.0, ""),
                 ModifierKind::Ragdoll(ragdoll) => ragdoll_properties(app, ui, index, modifier.bone, ragdoll),
                 ModifierKind::Spring(spring) => spring_properties(app, ui, modifier.bone, spring),
+                ModifierKind::Shake(shake) => shake_properties(app, ui, modifier.bone, shake),
             });
             let bakes = !matches!(modifier.kind, ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_));
             if bakes && ui.is_enabled() {
@@ -1510,8 +1531,8 @@ fn pole_rows(app: &mut KayeApp, ui: &mut Ui, index: usize, root: BoneId, ik: Ik)
         app.edit_rig("Change IK pole", |scene, animation| {
             if used {
                 modifiers::add_pole(scene, index);
-            } else if let Some(pole) = modifiers::remove_pole(scene, index) {
-                animation.forget_gone(scene, pole);
+            } else {
+                modifiers::remove_pole(scene, index).into_iter().for_each(|gone| animation.forget_gone(scene, gone));
             }
         });
     });
@@ -1546,8 +1567,8 @@ fn ik_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, ik:
         app.edit_rig("Change IK top control", |scene, animation| {
             if used {
                 modifiers::add_top(scene, index);
-            } else if let Some(top) = modifiers::remove_top(scene, index) {
-                animation.forget_gone(scene, top);
+            } else {
+                modifiers::remove_top(scene, index).into_iter().for_each(|gone| animation.forget_gone(scene, gone));
             }
         });
     });
@@ -1685,6 +1706,39 @@ fn spring_properties(app: &mut KayeApp, ui: &mut Ui, bone: BoneId, spring: Sprin
         });
     }
     value_row(app, ui, bone, "Influence", 0.0..=1.0, "");
+}
+
+fn shake_properties(app: &mut KayeApp, ui: &mut Ui, bone: BoneId, shake: Shake) {
+    let rows: [(&str, f32, std::ops::RangeInclusive<f32>, &str, fn(&mut Shake, f32)); 4] = [
+        ("Move", shake.movement, 0.0..=5.0, "", |s, v| s.movement = v),
+        ("Turn", shake.turn, 0.0..=90.0, "\u{b0}", |s, v| s.turn = v),
+        ("Speed", shake.speed, 0.1..=30.0, "", |s, v| s.speed = v),
+        ("Roughness", shake.roughness, 0.0..=1.0, "", |s, v| s.roughness = v),
+    ];
+    for (label, mut value, range, suffix, set) in rows {
+        prop_row(ui, label, |ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 50.0).max(30.0);
+            theme::sunken(ui);
+            let logarithmic = *range.end() > 1.0;
+            let slider = Slider::new(&mut value, range).suffix(suffix).clamping(SliderClamping::Edits).max_decimals(2).logarithmic(logarithmic).smallest_positive(0.01);
+            if ui.add(slider).changed() {
+                app.touch_shakes(bone, |shake| set(shake, value));
+            }
+        });
+    }
+    prop_row(ui, "Seed", |ui| {
+        let mut seed = shake.seed;
+        if wide_number(ui, egui::DragValue::new(&mut seed).range(0..=9999).speed(0.1)).changed() {
+            app.touch_rig("Change Shake", |scene| {
+                for modifier in scene.modifiers.iter_mut().filter(|m| m.bone == bone) {
+                    if let ModifierKind::Shake(shake) = &mut modifier.kind {
+                        shake.seed = seed;
+                    }
+                }
+            });
+        }
+    });
+    value_row(app, ui, shake.control, "Influence", 0.0..=1.0, "");
 }
 
 /// A bone can follow anything in its rig except itself and what hangs from it.

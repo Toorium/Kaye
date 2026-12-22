@@ -67,6 +67,7 @@ pub fn bone_icon(kind: BoneKind) -> (Icon, Color32) {
     match kind {
         BoneKind::Camera => (Icon::Camera, theme::camera_icon()),
         BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget => (Icon::Target, theme::accent_soft()),
+        BoneKind::Shake => (Icon::Shake, theme::modifier_icon()),
         BoneKind::Shape => (Icon::Part, theme::part_icon()),
         _ => (Icon::Bone, theme::bone_icon()),
     }
@@ -826,7 +827,7 @@ fn import_tools() -> Vec<ToolButton> {
 /// Modifiers tab.
 fn modifier_tools(app: &KayeApp) -> Vec<ToolButton> {
     let tint = Some(theme::modifier_icon());
-    let bone = app.modifier_bone();
+    let bone = app.modifier_bone().filter(|b| app.scene.bones[*b].kind.is_joint());
     let limbs = app.ik_limbs();
     let has_ik = !limbs.is_empty() && limbs.iter().all(|b| app.has_ik(*b));
     let ik_on = has_ik && limbs.iter().all(|b| app.ik_is_on(*b));

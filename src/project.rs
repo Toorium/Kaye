@@ -96,11 +96,15 @@ pub fn with_extension(path: PathBuf) -> PathBuf {
 /// The oldest Kaye that can open this, as the number a project carries. Older ones say it was
 /// saved by a newer version, rather than that it's damaged.
 fn version_of(scene: &Scene, animation: &Animation) -> u32 {
-    let newer = |m: &Modifier| matches!(m.kind, ModifierKind::Ik(ik) if ik.smooth || ik.planted || ik.top.is_some());
+    let newer = |m: &Modifier| match m.kind {
+        ModifierKind::Ik(ik) => ik.smooth || ik.planted || ik.top.is_some(),
+        ModifierKind::Shake(_) => true,
+        _ => false,
+    };
     let modifiers = scene.modifiers.iter().chain(animation.clips.iter().filter_map(|c| c.setup.as_ref()).flat_map(|s| &s.modifiers));
     // A control that's been deleted is still in the file.
-    let tops = scene.bones.iter().any(|b| b.kind == BoneKind::IkTop);
-    if tops || modifiers.into_iter().any(newer) { VERSION } else { VERSION - 1 }
+    let controls = scene.bones.iter().any(|b| matches!(b.kind, BoneKind::IkTop | BoneKind::Shake));
+    if controls || modifiers.into_iter().any(newer) { VERSION } else { VERSION - 1 }
 }
 
 /// Writes a project. The old file is only replaced once the new one is known to open,
@@ -381,6 +385,7 @@ fn check(project: &Project) -> Result<(), String> {
             }
             ModifierKind::Unparent(u) => u.anchor.map_or(Ok(()), bone),
             ModifierKind::LookAt(look) => bone(look.target),
+            ModifierKind::Shake(shake) => bone(shake.control),
             ModifierKind::Copy(copy) => copy.source.map_or(Ok(()), bone),
             ModifierKind::Ragdoll(ragdoll) => ragdoll.objects.iter().flatten().try_for_each(|r| rig(*r)),
             ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Spring(_) => Ok(()),
