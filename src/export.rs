@@ -608,6 +608,13 @@ pub fn write_animation(path: &Path, scene: &Scene, animation: &Animation, rig: R
     write_file(path, &keyframe_sequence(scene, animation, rig)?)
 }
 
+/// One animation as the bytes of a `.rbxm` file, whether it's the one playing or not.
+pub fn clip_bytes(scene: &Scene, animation: &Animation, clip: usize) -> Result<Vec<u8>, String> {
+    let mut world = scene.clone();
+    let playing = animation.playing_clip(&mut world, clip);
+    to_bytes(&keyframe_sequence(&world, &playing, animation.clips[clip].rig)?)
+}
+
 /// Writes a KeyframeSequence for each of the rig's animations.
 pub fn write_all_animations(path: &Path, scene: &Scene, animation: &Animation, rig: RigId) -> Result<(), String> {
     write_file(path, &all_keyframe_sequences(scene, animation, rig)?)

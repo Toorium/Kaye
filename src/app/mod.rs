@@ -14,6 +14,7 @@ mod kept;
 mod loading;
 mod paths;
 pub mod preferences;
+mod publish_popup;
 mod references;
 mod rig_mode;
 mod side;
@@ -410,6 +411,7 @@ pub struct KayeApp {
     pub update: update_popup::UpdatePopup,
     pub about_open: bool,
     by_id: by_id::ById,
+    publish: publish_popup::PublishPopup,
     /// The window has been checked against the screen it opened on.
     fitted_to_screen: bool,
     pub prefs_open: bool,
@@ -587,6 +589,7 @@ impl KayeApp {
             update: update_popup::UpdatePopup::start(&cc.egui_ctx),
             about_open: false,
             by_id: by_id::ById::default(),
+            publish: publish_popup::PublishPopup::default(),
             fitted_to_screen: false,
             prefs_open: false,
             prefs: preferences::PrefsState::default(),
@@ -2411,7 +2414,7 @@ impl KayeApp {
 
     /// Takes a file's picture from the 3D view, once nothing's in front of it.
     fn take_thumbnail(&mut self, ctx: &egui::Context) {
-        let blocked = self.home.open || self.loader.is_covering() || self.connect.is_open() || self.by_id.is_open() || self.update.is_showing() || self.prefs_open || self.about_open || self.leaving.is_some();
+        let blocked = self.home.open || self.loader.is_covering() || self.connect.is_open() || self.by_id.is_open() || self.publish.is_open() || self.update.is_showing() || self.prefs_open || self.about_open || self.leaving.is_some();
         let Some((_, frames)) = self.thumbnail_due.as_mut().filter(|_| !blocked) else {
             return;
         };
@@ -2876,6 +2879,7 @@ impl KayeApp {
         self.hovered_spot = None;
         self.breakdown = None;
         self.clean_up = None;
+        self.publish.leave_project();
         self.view.placing_point = None;
         self.view.point = None;
         self.view.pivot = Pivot::Each;
@@ -3676,7 +3680,7 @@ impl KayeApp {
             return;
         }
         // An open menu owns the keyboard, so Esc closes it instead of deselecting.
-        let blocked = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.prefs.capturing.is_some() || self.leaving.is_some() || self.connect.is_open() || self.by_id.is_open() || self.update.is_showing() || self.ai.is_asking() || self.timeline.is_typing();
+        let blocked = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.prefs.capturing.is_some() || self.leaving.is_some() || self.connect.is_open() || self.by_id.is_open() || self.publish.is_open() || self.update.is_showing() || self.ai.is_asking() || self.timeline.is_typing();
         if blocked || timeline::scaling_keys(self, ctx) || breakdown::keys(self, ctx) || clean_up::keys(self, ctx) {
             return;
         }
@@ -4130,6 +4134,7 @@ impl eframe::App for KayeApp {
         if !self.loader.is_covering() {
             connect::window(self, &ctx);
         }
+        publish_popup::window(self, &ctx);
         update_popup::window(self, &ctx);
         self.take_thumbnail(&ctx);
         self.apply_settings_changes(&ctx);

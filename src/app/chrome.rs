@@ -447,6 +447,12 @@ fn file_menu(app: &mut KayeApp, ui: &mut Ui) {
                 });
             });
         });
+        let clip = app.clip_to_publish().filter(|_| editing);
+        if item(ui, "Publish to Roblox...", "", clip.is_some()) {
+            if let Some(clip) = clip {
+                app.open_publish(clip);
+            }
+        }
         if item(ui, "Bake Animation", "", editing && !app.scene.modifiers.is_empty()) {
             app.bake_all_modifiers();
         }

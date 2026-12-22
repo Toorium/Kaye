@@ -110,7 +110,7 @@ async fn drive(exe: &Path, port: u16, folder: &Path, window: &mut Child) -> usiz
     let client = info.serve(transport).await.expect("the bridge didn't answer");
 
     let tools = client.list_all_tools().await.map(|t| t.into_iter().map(|t| t.name.to_string()).collect::<Vec<_>>()).unwrap_or_default();
-    report.check("the bridge lists all 42 tools", tools.len() == 42, &format!("{tools:?}"));
+    report.check("the bridge lists all 46 tools", tools.len() == 46, &format!("{tools:?}"));
 
     // The window takes a moment to open and bring in the rig.
     let started = Instant::now();

@@ -45,19 +45,22 @@ Blender can animate anything, which is why it takes a 300 MB download, a long li
 - Opens `.rbxm` and `.rbxmx` files: R6, R15, Rthro, custom Motor6D rigs and skinned rigs, with their hats and other accessories attached
 - Brings in animations already saved in a rig's `AnimSaves`, from the Animation Editor or the Curve Editor
 - Opens an animation from Roblox by its ID
+- Adds an R6 or R15 rig in one click, with nothing to export first
+- Swaps a rig for another with the same bones, such as your avatar in a new outfit, and keeps its animations
 - Copies an animation onto another rig, even between R6 and R15
 - Shows real meshes, textures and clothing once you give it a Roblox Open Cloud key, and Roblox's own materials with no key at all
 
 **Posing**
 
-- On-screen handles, Blender's G and R keys, or typed numbers, with undo for all of it
-- Box select, and moving or turning several bones at once
-- IK with poles and bend limits on R6, R15 and custom rigs, plus Look At, Copy Bone, Limit Rotation, Inherit Rotation and Ragdoll
+- On-screen handles with a trackball in the middle, Blender's G and R keys, or typed numbers, with undo for all of it
+- Box select, and moving or turning several bones at once, each on its own, about their middle or about a point you place
+- IK with a control at each end of the limb, so a hip or shoulder can come away from the body while the foot or hand stays where it is
+- Poles, bend limits and planted feet, on R6, R15 and custom rigs
+- Look At, Copy Bone, Limit Rotation and Inherit Rotation
 - Switching a limb between IK and FK, or unparenting it, without it moving
 - Spring, so hair, tails and capes swing along and settle by themselves
 - Breakdowns: a pose anywhere between two keys, or past either one
 - Copy, paste and mirror poses
-- Selection sets, to pick the same bones again in one click
 - Snapping to steps of studs and degrees, like Studio's Move and Rotate increments
 
 **Rigging**
@@ -77,6 +80,10 @@ Blender can animate anything, which is why it takes a 300 MB download, a long li
 - Scale keys in time, insert and remove frames, and loop just the part you're working on
 - Sounds on the timeline with their waveforms, heard while you play and scrub
 - Key types and Stepped Preview, for blocking out poses first
+- Mirror Cycle, which makes the second step of a walk from the first and closes the loop
+- Clean Up Keys, which turns a baked animation back into a few keys you can work with, with a slider for how close it stays
+- Walk Speed, which rolls the floor by at your game's WalkSpeed and says what speed the feet match
+- Ragdoll, where the body falls on real joints, lands on other rigs, shapes and itself, and lies still, with a push for knockback
 - Shake, a modifier for trembling hands, rumbling machines and camera shake. It loops with the animation, and fades in and out with a key
 - Onion skins, motion paths you can drag keys along, and any number of animations per rig
 - Cameras you can animate, field of view included, with a corner preview
@@ -84,6 +91,7 @@ Blender can animate anything, which is why it takes a 300 MB download, a long li
 
 **Back to Roblox**
 
+- Publishes an animation to your account or group and gives you its ID, with no Studio in between
 - Exports a `KeyframeSequence`, on its own or inside the rig's model, with its animation priority
 - Markers your scripts can wait for with `GetMarkerReachedSignal`, for footsteps and hits
 - Drag rigs, cameras and shapes from the Workspace straight into Studio
@@ -92,7 +100,6 @@ Blender can animate anything, which is why it takes a 300 MB download, a long li
 
 - `.kaye` project files, and a backup of your work every 5 minutes
 - Studio and Shaded lighting, themes where every color can be changed, and rebindable keys
-- Luau plugins from a Plugins menu
 - AI apps such as Claude Code, Claude Desktop, ChatGPT and Codex can work in Kaye through MCP while you watch: pose and key rigs, spawn and move parts, animate cameras, add modifiers, retime animations, change settings and take pictures, each change one Ctrl+Z. It's off until you turn it on in Preferences
 - Fullscreen with F11
 - Tells you when a new version is out, and updates itself
@@ -196,8 +203,8 @@ From 0.1.1 on, Kaye checks for a new version when it starts. Click **Update** an
 ## Getting started
 
 1. Open Kaye. It asks for a Roblox Open Cloud API key and walks you through making one, which takes about a minute. Without a key, rigs still open, but their parts show as plain grey boxes. The key stays on your computer, in Windows Credential Manager.
-2. In Studio, right-click your rig and pick **Save to File** to get a `.rbxm`.
-3. Drag that file onto Kaye's window, or use the Import button.
+2. Click **Import Rig** and pick R6 or R15 to start with a plain rig.
+3. For a rig of your own, right-click it in Studio, pick **Save to File** to get a `.rbxm`, and drag that file onto Kaye's window.
 4. Animate. Auto Key is on, so posing a bone keys it on the current frame.
 5. Use **File > Export > .rbxm > Rig** for the rig with its animations in `AnimSaves`, or **Keyframe** for the animation alone, and drop the file into Studio.
 
@@ -239,7 +246,7 @@ Kaye is early. Releases are test builds, and things will break. If something doe
 
 ## Credits
 
-Kaye is built on [egui](https://github.com/emilk/egui) and [wgpu](https://github.com/gfx-rs/wgpu), reads and writes Roblox files with [rbx-dom](https://github.com/rojo-rbx/rbx-dom), plays sounds with [Symphonia](https://github.com/pdeljanov/Symphonia) and [cpal](https://github.com/RustAudio/cpal), runs plugins with [mlua](https://github.com/mlua-rs/mlua) and [Luau](https://github.com/luau-lang/luau), and speaks MCP with [rmcp](https://github.com/modelcontextprotocol/rust-sdk). Icons are from [Phosphor](https://phosphoricons.com) under the MIT license. Symphonia is used unchanged under the [MPL 2.0](https://www.mozilla.org/MPL/2.0/), and its source is at the link above.
+Kaye is built on [egui](https://github.com/emilk/egui) and [wgpu](https://github.com/gfx-rs/wgpu), reads and writes Roblox files with [rbx-dom](https://github.com/rojo-rbx/rbx-dom), plays sounds with [Symphonia](https://github.com/pdeljanov/Symphonia) and [cpal](https://github.com/RustAudio/cpal), drops ragdolls with [Rapier](https://rapier.rs), runs plugins with [mlua](https://github.com/mlua-rs/mlua) and [Luau](https://github.com/luau-lang/luau), and speaks MCP with [rmcp](https://github.com/modelcontextprotocol/rust-sdk). Symphonia is used unchanged under the [MPL 2.0](https://www.mozilla.org/MPL/2.0/), and its source is at the link above.
 
 ## License
 

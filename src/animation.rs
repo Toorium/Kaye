@@ -1331,6 +1331,18 @@ pub struct Clip {
     /// stays here too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<(FrameNumber, FrameNumber)>,
+    /// Where Publish to Roblox last put it. A copy starts without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<OnRoblox>,
+}
+
+/// An animation's place on Roblox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnRoblox {
+    pub id: u64,
+    /// The group that has it, or `None` for the account that published it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u64>,
 }
 
 /// Only read from older project files, which `Animation::flatten_layers` brings into one
@@ -1923,6 +1935,20 @@ impl Animation {
             priority: Priority::default(),
             markers: Vec::new(),
             preview: None,
+            published: None,
+        }
+    }
+
+    /// Takes on what `now` knows of where each animation is on Roblox, which undo can't change.
+    /// One that was renamed since is still at the same place in the list.
+    pub fn keep_published(&mut self, now: &Animation) {
+        let same_list = self.clips.len() == now.clips.len();
+        for (index, clip) in self.clips.iter_mut().enumerate() {
+            let named = now.clips.iter().find(|c| c.rig == clip.rig && c.name == clip.name);
+            let placed = || now.clips.get(index).filter(|c| same_list && c.rig == clip.rig);
+            if let Some(known) = named.or_else(placed) {
+                clip.published = known.published;
+            }
         }
     }
 
@@ -2124,7 +2150,7 @@ impl Animation {
         let tracks = self.clip_tracks(scene, index);
         let source = &self.clips[index];
         let name = self.unused_clip_name(source.rig, &source.name, None);
-        let copy = Clip { name, tracks, active: false, ..source.clone() };
+        let copy = Clip { name, tracks, active: false, published: None, ..source.clone() };
         self.clips.push(copy);
         self.clips.len() - 1
     }
@@ -2135,7 +2161,7 @@ impl Animation {
         self.store_range();
         let source = &self.clips[index];
         let name = self.unused_clip_name(rig, &source.name, None);
-        let clip = Clip { name, rig, tracks, active: false, setup: None, ..source.clone() };
+        let clip = Clip { name, rig, tracks, active: false, setup: None, published: None, ..source.clone() };
         self.clips.push(clip);
         self.clips.len() - 1
     }

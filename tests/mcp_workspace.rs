@@ -382,6 +382,15 @@ fn window_tools_are_checked_then_left_for_the_window() {
     assert!(matches!(window(&mut ws, "redo", json!({})), Window::Undo { steps: 1, redo: true }));
     assert!(refused(&mut ws, "undo", json!({ "steps": 0 })).contains("from 1 to 100"));
     assert!(matches!(window(&mut ws, "get_settings", json!({ "section": "Lighting" })), Window::Settings(Some(s)) if s == "lighting"));
+    match window(&mut ws, "publish_animation", json!({ "name": "Hero Walk" })) {
+        Window::Publish { clip, name, description } => assert_eq!((clip, name.as_deref(), description), (0, Some("Hero Walk"), None)),
+        other => panic!("{other:?}"),
+    }
+    refused(&mut ws, "publish_animation", json!({ "animation": "Backflip" }));
+    ws.animation.clips[0].published = Some(kaye::animation::OnRoblox { id: 90071992547, group: None });
+    let scene: Value = serde_json::from_str(&said(&mut ws, "get_scene", json!({}))).unwrap();
+    let name = ws.animation.clips[0].name.clone();
+    assert!(scene.to_string().contains(&format!("\"published\":{{\"{name}\":90071992547}}")), "{scene}");
     assert!(refused(&mut ws, "import_file", json!({ "path": "rig.rbxm" })).contains("isn't a full path"));
     let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/R15Rig.rbxm");
     assert!(matches!(window(&mut ws, "import_file", json!({ "path": sample })), Window::Import(path) if path == sample));

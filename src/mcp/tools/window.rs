@@ -29,6 +29,8 @@ pub enum Window {
     Import(PathBuf),
     /// Put the rig in a file in the place of one that's here.
     Replace(RigId, PathBuf),
+    /// Open Publish to Roblox on an animation, for the owner to send off.
+    Publish { clip: usize, name: Option<String>, description: Option<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +144,21 @@ pub(super) fn specs() -> Vec<Spec> {
                 &["path"],
             ),
         },
+        Spec {
+            name: "publish_animation",
+            title: "Publish animation",
+            description: "Open Publish to Roblox in Kaye with an animation picked and its name and description filled in. Nothing goes up until the owner clicks Publish there, and they choose which account or group it goes to. Once it's up, get_scene gives its ID in published.",
+            kind: Kind::Window,
+            schema: schema(
+                json!({
+                    "rig": rig,
+                    "animation": { "type": "string", "description": "Which of the rig's animations. The one playing unless set." },
+                    "name": { "type": "string", "description": "What to call it on Roblox, up to 50 letters. Its own name unless set." },
+                    "description": { "type": "string", "description": "Up to 1000 letters." },
+                }),
+                &[],
+            ),
+        },
     ]
 }
 
@@ -156,9 +173,22 @@ pub(super) fn run(name: &str, args: &Args, ws: &mut Workspace) -> Option<Result<
             _ => Err("changes should be an object such as {\"viewport\": {\"show_grid\": false}}.".to_string()),
         },
         "import_file" => import(ws, args),
+        "publish_animation" => publish(ws, args),
         _ => return None,
     };
     Some(window.map(Outcome::Window))
+}
+
+fn publish(ws: &Workspace, args: &Args) -> Result<Window, String> {
+    let rig = find_rig(ws, args)?;
+    if ws.scene.live_bones(rig).is_empty() {
+        return Err(format!("{} has nothing to publish.", ws.scene.rigs[rig].name));
+    }
+    let clip = match text(args, "animation")? {
+        Some(name) => super::find_animation(ws, rig, &name)?,
+        None => ws.animation.active_clip(rig).ok_or_else(|| format!("{} has no animation.", ws.scene.rigs[rig].name))?,
+    };
+    Ok(Window::Publish { clip, name: text(args, "name")?, description: text(args, "description")? })
 }
 
 fn steps(args: &Args) -> Result<usize, String> {

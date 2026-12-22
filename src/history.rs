@@ -36,6 +36,13 @@ impl Step {
     }
 }
 
+/// The animation as a step knew it. Anything published since is still on Roblox, though.
+fn swap(now: &Animation, step: &Animation) -> Animation {
+    let mut animation = step.clone();
+    animation.keep_published(now);
+    animation
+}
+
 pub struct History {
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -151,7 +158,7 @@ impl History {
             scene.bones[c.bone].pose = c.before;
         }
         if let Some(pair) = &step.animation {
-            *animation = pair.0.clone();
+            *animation = swap(animation, &pair.0);
         }
         if let Some(pair) = &step.rig {
             scene.restore_rig_state(&pair.0);
@@ -173,7 +180,7 @@ impl History {
             scene.bones[c.bone].pose = c.after;
         }
         if let Some(pair) = &step.animation {
-            *animation = pair.1.clone();
+            *animation = swap(animation, &pair.1);
         }
         if let Some(pair) = &step.rig {
             scene.restore_rig_state(&pair.1);

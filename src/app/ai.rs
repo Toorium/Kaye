@@ -184,6 +184,14 @@ fn window_call(app: &mut KayeApp, ctx: &egui::Context, window: Window) -> Reply 
             app.read_replacement(ctx, rig, move || Some(path));
             Reply::text(format!("Replacing {old} with the rig in {name}. It takes a moment, so call get_scene to see it."))
         }
+        Window::Publish { clip, name, description } => {
+            let title = app.animation.clips[clip].name.clone();
+            if app.offer_publish(clip, name, description) {
+                Reply::text(format!("Publish to Roblox is open on \"{title}\" for the owner to check. It only goes up if they click Publish, and get_scene gives its ID after that."))
+            } else {
+                Reply::error("Publish to Roblox is open already, so the owner has to finish with it first.".to_string())
+            }
+        }
         Window::Import(path) => {
             let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
             app.import_paths(ctx, vec![path]);

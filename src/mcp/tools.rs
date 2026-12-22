@@ -622,6 +622,10 @@ fn get_scene(ws: &Workspace, project: Option<&Path>) -> Result<String, String> {
                 let (start, end) = animation.range_of(rig);
                 entry["joints"] = json!(scene.joints(rig).len());
                 entry["animations"] = json!(animation.clips_of(rig).into_iter().map(|c| animation.clips[c].name.clone()).collect::<Vec<_>>());
+                let published: Map<String, Value> = animation.clips_of(rig).into_iter().map(|c| &animation.clips[c]).filter_map(|c| Some((c.name.clone(), json!(c.published?.id)))).collect();
+                if !published.is_empty() {
+                    entry["published"] = json!(published);
+                }
                 entry["playing"] = json!(animation.active_clip(rig).map(|c| animation.clips[c].name.clone()));
                 entry["start"] = json!(start);
                 entry["end"] = json!(end);
