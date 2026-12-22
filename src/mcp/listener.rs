@@ -70,7 +70,7 @@ struct Connection {
 
 struct Shared {
     stop: AtomicBool,
-    /// The bridges connected now, for the status bar and for closing them.
+    /// The bridges connected now, for the top bar and for closing them.
     connections: Mutex<Vec<Connection>>,
     next_id: AtomicU64,
 }

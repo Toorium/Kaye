@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui_wgpu;
-use egui::{Align, Button, Layout, RichText};
+use egui::RichText;
 use glam::Vec3;
 
-use super::{KayeApp, Selection, theme, viewport};
+use super::{KayeApp, Selection, chrome, theme, viewport};
 use crate::camera::{OrbitCamera, ThroughView};
 use crate::export::Pack;
 use crate::mcp::listener::{Call, Listener, Reply};
@@ -38,7 +38,7 @@ pub struct Ai {
     allowed: HashSet<PathBuf>,
     /// Draws pictures, apart from the 3D view, so that never moves.
     renderer: Option<ViewportRenderer>,
-    /// The last thing an AI app did, for the status bar.
+    /// The last thing an AI app did, for the tip on the top bar's sign.
     pub last: Option<String>,
     /// What Copy Setup last said, and when.
     pub copied: Option<(&'static str, Instant)>,
@@ -326,16 +326,16 @@ fn question(app: &mut KayeApp, ctx: &egui::Context) {
     let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
     let client = question.call.client.clone();
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::unique("ai_replace_file")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("ai_replace_file")).frame(chrome::dialog_frame(ctx)).show(ctx, |ui| {
         ui.set_width(340.0);
-        ui.label(RichText::new(format!("{client} wants to replace {file}")).font(theme::strong_font(12.5)));
+        chrome::dialog_title(ui, format!("{client} wants to replace {file}"));
         ui.label(RichText::new(folder).small().color(theme::text_dim()));
-        ui.add_space(12.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add(Button::new(RichText::new("Replace").color(theme::on_accent())).fill(theme::accent())).clicked() {
+        ui.add_space(14.0);
+        chrome::dialog_buttons(ui, |ui| {
+            if ui.add(chrome::main_button("Replace")).clicked() {
                 answer = Some(true);
             }
-            if ui.button("Don't Replace").clicked() {
+            if ui.add(chrome::dialog_button("Don't Replace")).clicked() {
                 answer = Some(false);
             }
         });

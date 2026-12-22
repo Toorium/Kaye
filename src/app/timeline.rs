@@ -2,16 +2,17 @@
 
 use std::collections::HashSet;
 
-use egui::{Align, Align2, Button, Color32, DragValue, FontId, Frame, Layout, Panel, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::scroll_area::ScrollBarVisibility;
+use egui::{Align, Align2, Button, Color32, DragValue, Frame, Layout, Panel, PointerButton, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 
-use super::chrome::{self, colored_icon_button, icon_button};
+use super::chrome::{self, wide_icon_button};
 use super::graph;
-use super::icons::{self, Icon};
+use super::icons::Icon;
 use super::kept::{Kept, Signature};
 use super::{BottomTab, HandleKind, KayeApp, Selection, theme};
-use crate::animation::{Animation, EaseDirection, EaseStyle, FrameNumber, HandleType, Key, KeyId, KeyKind, LAST_FRAME};
+use crate::animation::{Animation, EaseDirection, EaseStyle, FrameNumber, HandleType, Key, KeyId, KeyKind, LAST_FRAME, Priority};
 use crate::modifiers;
-use crate::scene::BoneId;
+use crate::scene::{BoneId, RigId};
 use crate::settings::Action;
 use crate::strip::{Edge, Strip};
 
@@ -22,16 +23,17 @@ mod timing;
 pub use timing::{scaling_keys, type_number};
 
 const TRACK_LIST_WIDTH: f32 = 170.0;
-const ANIMATION_POPUP_WIDTH: f32 = 240.0;
-/// How many rows of the animation list show before it scrolls, and the name field's width.
-const ANIMATION_LIST_HEIGHT: f32 = 180.0;
-const ANIMATION_NAME_WIDTH: f32 = 130.0;
-const HEADER_HEIGHT: f32 = 30.0;
-const RULER_HEIGHT: f32 = 22.0;
-pub(super) const ROW_HEIGHT: f32 = 20.0;
+const ANIMATION_MENU_WIDTH: f32 = 230.0;
+/// How tall the animation list gets before it scrolls, and how many it takes to get a search.
+const ANIMATION_LIST_HEIGHT: f32 = 198.0;
+const ENOUGH_TO_SEARCH: usize = 9;
+const RULER_HEIGHT: f32 = 24.0;
+pub(super) const ROW_HEIGHT: f32 = 21.0;
+/// Where the names down the side start, past the arrow that opens a bone's channels.
+pub(super) const NAME_X: f32 = 24.0;
 pub(super) const KEY_PICK: f32 = 7.0;
 /// The strip at the left of a bone's row that opens its channels.
-const EXPANDER_WIDTH: f32 = 15.0;
+const EXPANDER_WIDTH: f32 = 21.0;
 pub struct TimelineState {
     view_start: f32,
     view_end: f32,
@@ -202,8 +204,8 @@ pub fn fit_view(app: &mut KayeApp) {
 pub fn panel(app: &mut KayeApp, ui: &mut Ui) {
     // Curves need the height keys don't, so each tab keeps its own.
     let (id, height) = match app.bottom_tab {
-        BottomTab::Timeline => ("timeline", 210.0),
-        BottomTab::Graph => ("graph", 310.0),
+        BottomTab::Timeline => ("timeline", 264.0),
+        BottomTab::Graph => ("graph", 330.0),
     };
     Panel::bottom(id)
         .resizable(true)
@@ -218,200 +220,233 @@ pub fn panel(app: &mut KayeApp, ui: &mut Ui) {
         });
 }
 
-fn number_field(ui: &mut Ui, value: &mut i32, width: f32, prefix: &str) -> bool {
-    ui.scope(|ui| {
-        theme::sunken(ui);
-        ui.add_sized([width, 22.0], DragValue::new(value).speed(0.25).prefix(prefix)).changed()
-    })
-    .inner
-}
-
 fn header(app: &mut KayeApp, ui: &mut Ui) {
     chrome::strip_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.set_height(HEADER_HEIGHT);
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 1.0;
-            for (kind, label) in [(BottomTab::Timeline, "Timeline"), (BottomTab::Graph, "Graph")] {
-                if chrome::editor_tab(ui, label, app.bottom_tab == kind).clicked() && app.bottom_tab != kind {
-                    app.bottom_tab = kind;
-                    // Each tab has its own list down the side, which shouldn't inherit
-                    // how far the other one was scrolled.
-                    app.timeline.scroll = 0.0;
-                    app.timeline.shown_bone = None;
-                    if kind == BottomTab::Graph {
-                        graph::opened(app);
-                    }
+        ui.set_height(chrome::STRIP_HEIGHT);
+        // Its scroll goes sideways, so the wheel reaches what a narrow window hides.
+        ui.style_mut().always_scroll_the_only_direction = true;
+        ScrollArea::horizontal().id_salt("timeline_header").auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            let part = |ui: &mut Ui, rect: Rect, layout: Layout| ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
+            let start = ui.cursor().min;
+            let room = ui.available_width();
+            let mut left = part(ui, Rect::from_min_size(start, vec2(room, chrome::STRIP_HEIGHT)), Layout::left_to_right(Align::Center));
+            tabs(app, &mut left);
+            animation_menu(app, &mut left);
+            // The transport sits in the middle, unless what's on either side is in its way. A
+            // header too narrow for everything scrolls sideways.
+            let left_end = left.min_rect().right() + 12.0;
+            let needed = left_end - start.x + TRANSPORT_WIDTH + 12.0 + FIELDS_WIDTH;
+            let (row, _) = ui.allocate_exact_size(vec2(room.max(needed), chrome::STRIP_HEIGHT), Sense::hover());
+            let middle = (row.center().x - TRANSPORT_WIDTH * 0.5).clamp(left_end, row.right() - FIELDS_WIDTH - 12.0 - TRANSPORT_WIDTH);
+            let middle = Rect::from_min_size(pos2(middle, row.top()), vec2(TRANSPORT_WIDTH, row.height()));
+            transport(app, &mut part(ui, middle, Layout::left_to_right(Align::Center)));
+            range_fields(app, &mut part(ui, row, Layout::right_to_left(Align::Center)));
+        });
+    });
+}
+
+fn tabs(app: &mut KayeApp, ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.x = 2.0;
+    for (kind, label) in [(BottomTab::Timeline, "Timeline"), (BottomTab::Graph, "Graph")] {
+        if chrome::editor_tab(ui, label, app.bottom_tab == kind).clicked() && app.bottom_tab != kind {
+            app.bottom_tab = kind;
+            // Each tab has its own list down the side, which shouldn't inherit
+            // how far the other one was scrolled.
+            app.timeline.scroll = 0.0;
+            app.timeline.shown_bone = None;
+            if kind == BottomTab::Graph {
+                graph::opened(app);
+            }
+        }
+    }
+    ui.add_space(6.0);
+}
+
+/// The name of the animation playing, which opens everything there is to do with it: the rig's
+/// others to pick from, its name, and how it plays. It goes by the rig in focus, so nothing
+/// here asks which rig.
+fn animation_menu(app: &mut KayeApp, ui: &mut Ui) {
+    let rig = app.focused_rig();
+    let active = rig.and_then(|rig| app.animation.active_clip(rig));
+    let name = active.map_or("Animation", |clip| app.animation.clips[clip].name.as_str());
+    let shown: String = if name.chars().count() > 24 { name.chars().take(23).chain(['\u{2026}']).collect() } else { name.to_string() };
+    let text = ui.painter().layout_no_wrap(shown, theme::font(), if active.is_some() { theme::text() } else { theme::text_faint() });
+    let sense = if active.is_some() { Sense::click() } else { Sense::hover() };
+    let (rect, button) = ui.allocate_exact_size(vec2(text.size().x + 32.0, chrome::CONTROL_HEIGHT), sense);
+    let fill = if active.is_some() && button.hovered() { theme::field_hover() } else { theme::well() };
+    ui.painter().rect_filled(rect, theme::RADIUS, fill);
+    chrome::paint_caret(ui.painter(), rect.right_center() - vec2(13.0, 0.0), true, if active.is_some() { theme::text() } else { theme::text_faint() });
+    ui.painter().galley(rect.left_center() + vec2(8.0, -text.size().y * 0.5), text, theme::text());
+    let (Some(rig), Some(active)) = (rig, active) else {
+        return;
+    };
+    let button = chrome::tooltip(button, "Animations");
+    egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        chrome::menu_rows(ui);
+        ui.set_width(ANIMATION_MENU_WIDTH);
+        animation_list(app, ui, rig, active);
+        ui.separator();
+        animation_name(app, ui, active);
+        ui.separator();
+        if chrome::item(ui, "New Animation", "", true) {
+            app.new_animation(rig);
+        }
+        if chrome::item(ui, "Duplicate Animation", "", true) {
+            app.duplicate_animation(active);
+        }
+        if chrome::item(ui, "Delete Animation", "", app.animation.clips_of(rig).len() > 1) {
+            app.delete_animation(active);
+        }
+        ui.separator();
+        // Only means anything while it loops.
+        let mut smooth = app.animation.looping && app.animation.smooth_loop;
+        if chrome::switch(ui, app.animation.looping, &mut smooth, "Smooth Loop") {
+            app.edit_animation("Smooth Loop", |a| a.smooth_loop = smooth);
+        }
+        let mut stepped = app.view.stepped;
+        if chrome::switch(ui, true, &mut stepped, "Stepped Preview") {
+            app.toggle_stepped();
+        }
+        ui.separator();
+        chrome::menu(ui, "Priority", |ui| {
+            let current = app.animation.priority();
+            for priority in Priority::ALL {
+                if chrome::pick(ui, priority.label(), current == priority) {
+                    app.edit_animation("Priority", |a| a.set_priority(priority));
                 }
             }
-            ui.add_space(10.0);
-            key_controls(app, ui);
-            ui.add_space(10.0);
-            animation_picker(app, ui);
-            // The transport sits in the middle of the editor, as in Blender, unless the
-            // window is too narrow to leave room for what's on either side.
-            let width = TRANSPORT_BUTTONS as f32 * 23.0;
-            let middle = ui.max_rect().center().x;
-            let gap = middle - width * 0.5 - ui.cursor().left();
-            let room = middle + width * 0.5 + RANGE_FIELDS_WIDTH < ui.max_rect().right();
-            ui.add_space(if gap > 12.0 && room { gap } else { 12.0 });
-            transport(app, ui);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
-                ui.add_space(2.0);
-                range_fields(app, ui);
+        });
+        let others: Vec<RigId> = (0..app.scene.rigs.len()).filter(|r| *r != rig && !app.scene.rigs[*r].removed && !app.scene.rigs[*r].kind.is_single()).collect();
+        ui.add_enabled_ui(!others.is_empty() && !app.scene.rigs[rig].kind.is_single(), |ui| {
+            chrome::menu(ui, "Copy Animation To", |ui| {
+                for rig in others {
+                    if chrome::item(ui, &app.scene.rigs[rig].name.clone(), "", true) {
+                        app.copy_animation_to(rig);
+                    }
+                }
             });
         });
     });
 }
 
-fn key_controls(app: &mut KayeApp, ui: &mut Ui) {
-    let auto_key = app.settings.animation.auto_key;
-    if colored_icon_button(ui, Icon::AutoKey, auto_key.then_some(theme::record()), "Auto Key").clicked() {
-        app.settings.animation.auto_key = !auto_key;
+fn animation_list(app: &mut KayeApp, ui: &mut Ui, rig: RigId, active: usize) {
+    let clips = app.animation.clips_of(rig);
+    if clips.len() >= ENOUGH_TO_SEARCH {
+        ui.scope(|ui| {
+            theme::sunken(ui);
+            ui.add(egui::TextEdit::singleline(&mut app.timeline.animation_search).hint_text("Search").desired_width(f32::INFINITY).margin(vec2(8.0, 3.0)));
+        });
+    } else {
+        app.timeline.animation_search.clear();
     }
-    let can_key = !app.key_targets().is_empty();
-    if icon_button(ui, Icon::Key, can_key, false, &app.tip(Action::InsertKey)).clicked() {
-        app.insert_key();
-    }
-    if icon_button(ui, Icon::Loop, true, app.animation.looping, "Loop").clicked() {
-        app.edit_animation("Loop", |a| a.looping = !a.looping);
-    }
-    // Only means anything while it loops.
-    let looping = app.animation.looping;
-    if icon_button(ui, Icon::SmoothLoop, looping, looping && app.animation.smooth_loop, "Smooth Loop").clicked() {
-        app.edit_animation("Smooth Loop", |a| a.smooth_loop = !a.smooth_loop);
-    }
-    if icon_button(ui, Icon::Stepped, true, app.view.stepped, "Stepped Preview").clicked() {
-        app.toggle_stepped();
+    let wanted = app.timeline.animation_search.to_lowercase();
+    let mut picked = None;
+    ScrollArea::vertical().max_height(ANIMATION_LIST_HEIGHT).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for clip in clips {
+            let name = app.animation.clips[clip].name.as_str();
+            if !wanted.is_empty() && !name.to_lowercase().contains(&wanted) {
+                continue;
+            }
+            if ui.add(Button::new(name).selected(active == clip).truncate().min_size(vec2(ui.available_width(), 22.0))).clicked() {
+                picked = Some(clip);
+            }
+        }
+    });
+    if let Some(clip) = picked {
+        app.switch_animation(clip);
+        app.timeline.animation_search.clear();
+        ui.close();
     }
 }
 
-/// The rig's animations, as Blender's Action Editor has them: a list to pick from, the
-/// name of the one playing, and buttons for making and removing them. It goes by the rig
-/// in focus, so nothing here asks which rig.
-fn animation_picker(app: &mut KayeApp, ui: &mut Ui) {
-    let rig = app.focused_rig();
-    let clips = rig.map_or_else(Vec::new, |rig| app.animation.clips_of(rig));
-    let active = rig.and_then(|rig| app.animation.active_clip(rig));
-    let (rect, button) = ui.allocate_exact_size(vec2(36.0, 22.0), Sense::click());
-    let fill = if button.hovered() { theme::field_hover() } else { theme::field() };
-    ui.painter().rect_filled(rect, theme::RADIUS, fill);
-    icons::paint(ui.painter(), Rect::from_center_size(rect.left_center() + vec2(12.0, 0.0), Vec2::splat(14.0)), Icon::Animations, theme::ink());
-    chrome::paint_triangle(ui.painter(), rect.right_center() - vec2(9.0, 0.0), true, theme::ink());
-    let button = chrome::tooltip(button, "Animations");
-    egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        chrome::menu_rows(ui);
-        ui.set_width(ANIMATION_POPUP_WIDTH);
-        let wanted = app.timeline.animation_search.to_lowercase();
-        let mut picked = None;
-        egui::ScrollArea::vertical().max_height(ANIMATION_LIST_HEIGHT).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for clip in &clips {
-                let name = &app.animation.clips[*clip].name;
-                if !wanted.is_empty() && !name.to_lowercase().contains(&wanted) {
-                    continue;
-                }
-                let text = egui::RichText::new(name.as_str()).color(theme::ink());
-                if ui.add(Button::new(text).selected(active == Some(*clip)).min_size(vec2(ui.available_width(), 22.0))).clicked() {
-                    picked = Some(*clip);
-                }
-            }
-        });
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-            icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(13.0)), Icon::Search, theme::text_dim());
-            theme::sunken(ui);
-            ui.add(egui::TextEdit::singleline(&mut app.timeline.animation_search).desired_width(f32::INFINITY));
-        });
-        if let Some(clip) = picked {
-            app.switch_animation(clip);
-            app.timeline.animation_search.clear();
-            ui.close();
-        }
-    });
-    let Some(active) = active else {
-        ui.add_enabled_ui(false, |ui| {
-            ui.add_sized([ANIMATION_NAME_WIDTH, 22.0], Button::new(""));
-        });
-        return;
-    };
+fn animation_name(app: &mut KayeApp, ui: &mut Ui, active: usize) {
     let mut name = app.animation.clips[active].name.clone();
-    let field = ui.scope(|ui| {
-        theme::sunken(ui);
-        ui.add_sized([ANIMATION_NAME_WIDTH, 22.0], egui::TextEdit::singleline(&mut name).margin(vec2(5.0, 3.0)))
-    });
-    if field.inner.changed() {
+    let field = ui
+        .horizontal(|ui| {
+            ui.add_space(ui.spacing().button_padding.x);
+            ui.label(egui::RichText::new("Name").color(theme::text_dim()));
+            theme::sunken(ui);
+            ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY).margin(vec2(6.0, 3.0)))
+        })
+        .inner;
+    if field.changed() {
         app.touch_keys("Rename animation", |a| a.clips[active].name = name);
     }
     // Names only have to be different once typing is done, or "Walk" couldn't pass through
     // "W" while another animation has that name.
-    if field.inner.lost_focus() {
+    if field.lost_focus() {
         app.finish_animation_name(active);
     }
-    let rig = app.animation.clips[active].rig;
-    ui.add_space(2.0);
-    if icon_button(ui, Icon::Plus, true, false, "New Animation").clicked() {
-        app.new_animation(rig);
-    }
-    if icon_button(ui, Icon::Copy, true, false, "Duplicate Animation").clicked() {
-        app.duplicate_animation(active);
-    }
-    if icon_button(ui, Icon::Close, clips.len() > 1, false, "Delete Animation").clicked() {
-        app.delete_animation(active);
-    }
 }
 
-const TRANSPORT_BUTTONS: usize = 7;
-/// Roughly how wide the fields on the right of the header are.
-const RANGE_FIELDS_WIDTH: f32 = 300.0;
+/// Nine buttons 26 wide, two dividers, and the gaps between them all.
+const TRANSPORT_WIDTH: f32 = 9.0 * 26.0 + 2.0 * 17.0 + 10.0 * 2.0;
 
+/// Keys, playing, and looping.
 fn transport(app: &mut KayeApp, ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.x = 2.0;
+    let line = |ui: &mut Ui| {
+        ui.add_space(3.0);
+        chrome::divider(ui, 14.0);
+        ui.add_space(3.0);
+    };
+    let auto_key = app.settings.animation.auto_key;
+    if chrome::record_button(ui, auto_key, "Auto Key").clicked() {
+        app.settings.animation.auto_key = !auto_key;
+    }
+    let can_key = !app.key_targets().is_empty();
+    if wide_icon_button(ui, Icon::Key, can_key, false, &app.tip(Action::InsertKey)).clicked() {
+        app.insert_key();
+    }
+    if wide_icon_button(ui, Icon::Eraser, can_key, false, &app.tip(Action::DeleteKey)).clicked() {
+        app.delete_keys_at_frame();
+    }
+    line(ui);
     let has_keys = !app.animation.tracks.is_empty();
-    if icon_button(ui, Icon::SkipStart, true, false, &app.tip(Action::JumpStart)).clicked() {
+    if wide_icon_button(ui, Icon::SkipStart, true, false, &app.tip(Action::JumpStart)).clicked() {
         app.jump_to_end(false);
     }
-    if icon_button(ui, Icon::PrevKey, has_keys, false, &app.tip(Action::PrevKey)).clicked() {
+    if wide_icon_button(ui, Icon::PrevKey, has_keys, false, &app.tip(Action::PrevKey)).clicked() {
         app.jump_key(false);
     }
-    if icon_button(ui, Icon::StepBack, true, false, &app.tip(Action::FrameBack)).clicked() {
-        app.step_frame(-1);
-    }
     let icon = if app.playing { Icon::Pause } else { Icon::Play };
-    if icon_button(ui, icon, true, app.playing, &app.tip(Action::PlayPause)).clicked() {
+    if wide_icon_button(ui, icon, true, false, &app.tip(Action::PlayPause)).clicked() {
         app.toggle_play();
     }
-    if icon_button(ui, Icon::StepForward, true, false, &app.tip(Action::FrameForward)).clicked() {
-        app.step_frame(1);
-    }
-    if icon_button(ui, Icon::NextKey, has_keys, false, &app.tip(Action::NextKey)).clicked() {
+    if wide_icon_button(ui, Icon::NextKey, has_keys, false, &app.tip(Action::NextKey)).clicked() {
         app.jump_key(true);
     }
-    if icon_button(ui, Icon::SkipEnd, true, false, &app.tip(Action::JumpEnd)).clicked() {
+    if wide_icon_button(ui, Icon::SkipEnd, true, false, &app.tip(Action::JumpEnd)).clicked() {
         app.jump_to_end(true);
+    }
+    line(ui);
+    if wide_icon_button(ui, Icon::Loop, true, app.animation.looping, "Loop").clicked() {
+        app.edit_animation("Loop", |a| a.looping = !a.looping);
     }
 }
 
-/// Laid out right to left. Each field carries its own label, as Blender's do.
+/// Room for the four fields, with longer numbers in them than usual.
+const FIELDS_WIDTH: f32 = 300.0;
+
+/// Laid out right to left.
 fn range_fields(app: &mut KayeApp, ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let field = |ui: &mut Ui, name: &str, value: &mut i32, width: f32| chrome::named_number(ui, name, DragValue::new(value).speed(0.25), width).changed();
     let mut fps = app.animation.fps as i32;
-    if number_field(ui, &mut fps, 62.0, "FPS ") {
+    if field(ui, "FPS", &mut fps, 61.0) {
         app.touch_range("Frame rate", |a| a.fps = fps.clamp(1, 240) as f32);
     }
-    ui.add_space(10.0);
     let mut end = app.animation.end;
-    if number_field(ui, &mut end, 76.0, "End ") {
+    if field(ui, "End", &mut end, 62.0) {
         app.touch_range("Set end", |a| a.end = end.min(LAST_FRAME).max(a.start + 1));
     }
     let mut start = app.animation.start;
-    if number_field(ui, &mut start, 76.0, "Start ") {
+    if field(ui, "Start", &mut start, 62.0) {
         app.touch_range("Set start", |a| a.start = start.max(-LAST_FRAME).min(a.end - 1));
     }
-    ui.add_space(10.0);
     let mut frame = app.whole_frame();
-    if number_field(ui, &mut frame, 70.0, "Frame ") {
+    if field(ui, "Frame", &mut frame, 74.0) {
         app.pause();
         app.set_frame(frame as f32);
     }
@@ -687,13 +722,13 @@ fn paint_ruler(painter: &egui::Painter, layout: &Layout2) {
         painter.vline(x, (bottom - if major { 6.0 } else { 3.0 })..=bottom, Stroke::new(1.0, theme::text_faint()));
         if major {
             painter.text(
-                pos2(x, layout.ruler.top() + 2.0),
-                Align2::CENTER_TOP,
+                pos2(x, layout.ruler.top() + 10.0),
+                Align2::CENTER_CENTER,
                 match layout.seconds_at {
                     Some(fps) => format!("{:.2}s", frame as f32 / fps),
                     None => frame.to_string(),
                 },
-                FontId::proportional(11.0),
+                theme::small_font(),
                 theme::text_dim(),
             );
         }
@@ -712,10 +747,10 @@ fn paint_playhead(app: &KayeApp, painter: &egui::Painter, layout: &Layout2) {
     }
     painter.vline(x, layout.ruler.top()..=layout.area.bottom(), Stroke::new(1.5, theme::accent()));
     let text = app.whole_frame().to_string();
-    let galley = painter.layout_no_wrap(text, theme::strong_font(11.0), theme::on_accent());
+    let galley = painter.layout_no_wrap(text, theme::strong_font(theme::SMALL_SIZE), theme::on_accent());
     let flag = Rect::from_center_size(
-        pos2(x, layout.ruler.top() + 9.0),
-        vec2((galley.size().x + 10.0).max(18.0), 16.0),
+        pos2(x, layout.ruler.top() + 10.0),
+        vec2((galley.size().x + 10.0).max(20.0), 17.0),
     );
     painter.rect_filled(flag, theme::RADIUS, theme::accent());
     let on_accent = theme::on_accent();
@@ -944,7 +979,7 @@ fn paint_tracks(app: &mut KayeApp, ui: &Ui, layout: &Layout2, bones: &[BoneId]) 
     let center = row_y(app, layout, 0);
     let row_rect = |y: f32| Rect::from_center_size(pos2(full.center().x, y), vec2(full.width(), ROW_HEIGHT));
     row_painter.rect_filled(row_rect(center), 0.0, theme::header());
-    list_painter.text(pos2(list.left() + 8.0, center), Align2::LEFT_CENTER, "Summary", theme::strong_font(11.5), theme::text());
+    list_painter.text(pos2(list.left() + NAME_X, center), Align2::LEFT_CENTER, "Summary", theme::strong_font(theme::TEXT_SIZE), theme::text());
 
     let mut shaded = false;
     for (row, kind) in rows.iter().copied().enumerate().skip(1) {
@@ -998,16 +1033,14 @@ fn paint_tracks(app: &mut KayeApp, ui: &Ui, layout: &Layout2, bones: &[BoneId]) 
         }
         if app.animation.tracks.contains_key(&bone) {
             let open = app.timeline.open_channels.contains(&bone);
-            chrome::paint_triangle(&list_painter, pos2(list.left() + 8.0, y), open, if selected { theme::ink() } else { theme::text_dim() });
+            chrome::paint_caret(&list_painter, pos2(list.left() + 13.0, y), open, if selected { theme::ink() } else { theme::text_dim() });
         }
-        let (icon, tint) = chrome::object_icon(&app.scene, bone);
-        icons::paint(&list_painter, Rect::from_center_size(pos2(list.left() + 22.0, y), Vec2::splat(13.0)), icon, tint);
         list_painter.text(
-            pos2(list.left() + 33.0, y),
+            pos2(list.left() + NAME_X, y),
             Align2::LEFT_CENTER,
             &app.scene.bones[bone].name,
-            FontId::proportional(12.0),
-            if selected { theme::ink() } else { theme::text_dim() },
+            theme::font(),
+            if selected { theme::ink() } else { theme::text() },
         );
     }
 
@@ -1214,10 +1247,10 @@ fn key_shapes(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[TrackRo
 
 /// One channel open under its bone: its name beside the keys that set it.
 fn paint_channel_name(app: &KayeApp, list_painter: &egui::Painter, list: Rect, y: f32, bone: BoneId, channel: usize) {
-    list_painter.hline(list.left() + 30.0..=list.right(), y - ROW_HEIGHT * 0.5, Stroke::new(1.0, Color32::from_white_alpha(6)));
-    let swatch = Rect::from_center_size(pos2(list.left() + 36.0, y), vec2(3.0, 11.0));
+    list_painter.hline(list.left() + NAME_X..=list.right(), y - ROW_HEIGHT * 0.5, Stroke::new(1.0, Color32::from_white_alpha(6)));
+    let swatch = Rect::from_center_size(pos2(list.left() + 32.0, y), vec2(3.0, 11.0));
     list_painter.rect_filled(swatch, 1.0, graph::channel_color(channel));
-    list_painter.text(pos2(list.left() + 44.0, y), Align2::LEFT_CENTER, graph::channel_name(app, bone, channel), FontId::proportional(11.5), theme::text_dim());
+    list_painter.text(pos2(list.left() + 40.0, y), Align2::LEFT_CENTER, graph::channel_name(app, bone, channel), theme::small_font(), theme::text_dim());
 }
 
 /// Shows and edits how a span eases, inside `area`.

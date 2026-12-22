@@ -1,13 +1,13 @@
 //! The Rigging tab. The rig shows at rest, parts are picked in order and joined with Enter,
-//! and the same handles, G and R move parts, pivots and attachments. It has its own shelf,
-//! Workspace and Properties, and no timeline. The logic is in `crate::rigging`.
+//! and the same handles, G and R move parts, pivots and attachments. It has its own tools on
+//! the left, Workspace and Properties, and no timeline. The logic is in `crate::rigging`.
 
-use egui::{Align, Align2, ComboBox, FontId, Frame, Layout, Margin, Rect, ScrollArea, Sense, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Align2, Frame, Margin, Rect, ScrollArea, Sense, TextEdit, Ui, Vec2, pos2, vec2};
 use glam::{EulerRot, Quat, Vec3};
 
-use super::chrome::{self, shelf_button, shelf_gap};
+use super::chrome::{self, ToolButton};
 use super::icons::{self, Icon};
-use super::side::{channel_field, channel_row, info, prop_row, section, title_row};
+use super::side::{ROW_HEIGHT, channel_field, channel_gap, channel_row, info, prop_row, section, title_row};
 use super::{KayeApp, Selection, ToastKind, theme};
 use crate::animation::{Animation, angles_near};
 use crate::gizmo::{AxisLock, Moving, OpKind, Session};
@@ -16,8 +16,6 @@ use crate::modifiers;
 use crate::rigging;
 use crate::scene::{BoneId, BoneLink, Drive, PartId, RigId, RigState, Scene};
 use crate::settings::Action;
-
-const ROW_HEIGHT: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -260,51 +258,27 @@ fn release(scene: &mut Scene, animation: &mut Animation, part: PartId) {
     }
 }
 
-/// The Animation and Rigging tabs, in the middle of the menu bar.
-pub fn mode_tabs(app: &mut KayeApp, ui: &mut Ui) {
-    const TABS: [(Mode, &str); 2] = [(Mode::Animation, "Animation"), (Mode::Rigging, "Rigging")];
-    // The same widths `editor_tab` gives them, with the gap between.
-    let font = FontId::proportional(12.0);
-    let width: f32 = TABS.iter().map(|(_, label)| ui.painter().layout_no_wrap(label.to_string(), font.clone(), theme::text()).size().x + 17.0).sum();
-    let row = ui.max_rect();
-    let middle = ui.ctx().content_rect().center().x;
-    let place = Rect::from_min_size(pos2(middle - width * 0.5, row.top()), vec2(width, row.height()));
-    let mut tabs = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center)));
-    tabs.spacing_mut().item_spacing.x = 1.0;
-    for (mode, label) in TABS {
-        if chrome::editor_tab(&mut tabs, label, app.mode == mode).clicked() {
-            app.set_mode(mode);
-        }
-    }
-}
-
-/// The shelf's tools in the Rigging tab.
-pub fn tools(app: &mut KayeApp, ui: &mut Ui) {
-    let picks = app.rigging.picks.len();
+/// What the left toolbar has under Select, Move and Rotate in the Rigging tab.
+pub fn tools(app: &KayeApp) -> Vec<Vec<ToolButton>> {
+    let tint = Some(theme::bone_icon());
     let joint = match app.selection {
         Selection::Part(p) => !matches!(app.scene.parts[p].drive, Drive::Root),
         Selection::Bone(b) => matches!(app.scene.bones[b].link, BoneLink::Joint { .. }),
         _ => false,
     };
-    if shelf_button(ui, Icon::Chain, theme::bone_icon(), picks >= 2, false, &app.tip(Action::JoinParts)).clicked() {
-        app.join_picked();
-    }
-    if shelf_button(ui, Icon::Unparent, theme::bone_icon(), joint, false, "Delete Joint").clicked() {
-        match app.selection {
-            Selection::Part(p) => app.release_part(p),
-            Selection::Bone(_) => app.rig_delete(),
-            _ => {}
-        }
-    }
-    shelf_gap(ui);
     let part = matches!(app.selection, Selection::Part(_));
-    if shelf_button(ui, Icon::Attachment, theme::bone_icon(), part, false, &app.tip(Action::AddAttachment)).clicked() {
-        app.add_attachment();
-    }
-    shelf_gap(ui);
-    if shelf_button(ui, Icon::Trash, theme::text(), app.selection != Selection::None, false, &app.tip(Action::Delete)).clicked() {
-        app.rig_delete();
-    }
+    let delete_joint = |app: &mut KayeApp, _: &egui::Context| match app.selection {
+        Selection::Part(p) => app.release_part(p),
+        Selection::Bone(_) => app.rig_delete(),
+        _ => {}
+    };
+    vec![
+        vec![
+            ToolButton::new(Icon::Chain, tint, app.rigging.picks.len() >= 2, app.tip(Action::JoinParts), |app, _| app.join_picked()),
+            ToolButton::new(Icon::Unparent, tint, joint, "Delete Joint", delete_joint),
+        ],
+        vec![ToolButton::new(Icon::Attachment, tint, part, app.tip(Action::AddAttachment), |app, _| app.add_attachment())],
+    ]
 }
 
 /// One line of the Rigging tab's Workspace.
@@ -360,11 +334,13 @@ pub fn workspace(app: &mut KayeApp, ui: &mut Ui) {
         ui.set_width(ui.available_width());
         ui.set_height(chrome::STRIP_HEIGHT);
         ui.horizontal_centered(|ui| {
-            chrome::editor_tab(ui, "Workspace", true);
+            chrome::strip_title(ui, "Workspace");
         });
     });
     let rows = rows(&app.scene);
     let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+    Frame::new().fill(theme::panel_deep()).show(ui, |ui| {
+    ui.spacing_mut().item_spacing.y = 0.0;
     ScrollArea::vertical().auto_shrink(false).id_salt("rig_workspace").show_rows(ui, ROW_HEIGHT, rows.len(), |ui, range| {
         for &(depth, row) in &rows[range] {
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
@@ -376,7 +352,7 @@ pub fn workspace(app: &mut KayeApp, ui: &mut Ui) {
             if selected {
                 painter.rect_filled(rect, 0.0, theme::selected_row());
             } else if response.hovered() {
-                painter.rect_filled(rect, 0.0, theme::field_hover());
+                painter.rect_filled(rect, 0.0, theme::header());
             }
             // The part the others join to.
             if let Row::Part(p) = row {
@@ -399,11 +375,11 @@ pub fn workspace(app: &mut KayeApp, ui: &mut Ui) {
             };
             icons::paint(&painter, Rect::from_center_size(pos2(x + 7.0, rect.center().y), Vec2::splat(13.0)), icon, tint);
             let text = if selected { theme::ink() } else { theme::text() };
-            let galley = painter.layout_no_wrap(name, FontId::proportional(12.0), text);
+            let galley = painter.layout_no_wrap(name, theme::font(), text);
             let width = galley.size().x;
             painter.galley(pos2(x + 19.0, rect.center().y - galley.size().y * 0.5), galley, text);
             if !kind.is_empty() {
-                painter.text(pos2(x + 25.0 + width, rect.center().y), Align2::LEFT_CENTER, kind, FontId::proportional(10.5), theme::text_faint());
+                painter.text(pos2(x + 25.0 + width, rect.center().y), Align2::LEFT_CENTER, kind, theme::small_font(), theme::text_faint());
             }
             if response.hovered() {
                 app.hover = row.selection();
@@ -414,6 +390,7 @@ pub fn workspace(app: &mut KayeApp, ui: &mut Ui) {
             }
         }
     });
+    });
 }
 
 /// The Rigging tab's Properties.
@@ -422,12 +399,13 @@ pub fn properties(app: &mut KayeApp, ui: &mut Ui) {
         ui.set_width(ui.available_width());
         ui.set_height(chrome::STRIP_HEIGHT);
         ui.horizontal_centered(|ui| {
-            chrome::editor_tab(ui, "Properties", true);
+            chrome::strip_title(ui, "Properties");
         });
     });
     ScrollArea::vertical().auto_shrink(false).id_salt("rig_properties").show(ui, |ui| {
-        Frame::new().inner_margin(Margin::symmetric(4, 4)).show(ui, |ui| {
+        Frame::new().inner_margin(Margin { top: 8, bottom: 12, ..Margin::ZERO }).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
             match app.selection {
                 Selection::Part(p) => part_properties(app, ui, p),
                 Selection::Bone(b) if matches!(app.scene.bones[b].link, BoneLink::Joint { .. }) => joint_properties(app, ui, b),
@@ -441,7 +419,7 @@ pub fn properties(app: &mut KayeApp, ui: &mut Ui) {
 
 fn part_properties(app: &mut KayeApp, ui: &mut Ui, part: PartId) {
     let p = &app.scene.parts[part];
-    title_row(ui, Icon::Part, theme::part_icon(), &p.name.clone(), &p.class.clone(), |_| {});
+    title_row(ui, &p.name.clone(), &p.class.clone(), |_| {});
     section(ui, "Joint", |ui| {
         parent_row(app, ui, part);
         if let Some(joint) = rigging::joint_of(&app.scene, part) {
@@ -459,8 +437,7 @@ fn part_properties(app: &mut KayeApp, ui: &mut Ui, part: PartId) {
 
 fn joint_properties(app: &mut KayeApp, ui: &mut Ui, joint: BoneId) {
     let bone = &app.scene.bones[joint];
-    let (icon, tint) = chrome::bone_icon(bone.kind);
-    title_row(ui, icon, tint, &bone.name.clone(), bone.kind.label(), |_| {});
+    title_row(ui, &bone.name.clone(), bone.kind.label(), |_| {});
     let BoneLink::Joint { part1, .. } = app.scene.bones[joint].link else {
         return;
     };
@@ -479,7 +456,7 @@ fn joint_properties(app: &mut KayeApp, ui: &mut Ui, joint: BoneId) {
 
 fn attachment_properties(app: &mut KayeApp, ui: &mut Ui, index: usize) {
     let a = &app.scene.attachments[index];
-    title_row(ui, Icon::Attachment, theme::bone_icon(), &a.name.clone(), "Attachment", |_| {});
+    title_row(ui, &a.name.clone(), "Attachment", |_| {});
     section(ui, "Attachment", |ui| {
         name_row(app, ui, Selection::Attachment(index));
         info(ui, "Part", &app.scene.parts[app.scene.attachments[index].part].name);
@@ -498,7 +475,7 @@ fn attachment_properties(app: &mut KayeApp, ui: &mut Ui, index: usize) {
 fn rig_properties(app: &mut KayeApp, ui: &mut Ui, rig: RigId) {
     let scene = &app.scene;
     let r = &scene.rigs[rig];
-    title_row(ui, Icon::Rig, theme::rig_icon(), &r.name, r.kind.label(), |_| {});
+    title_row(ui, &r.name, r.kind.label(), |_| {});
     let parts = r.parts.iter().filter(|p| !scene.part_is_removed(**p)).count();
     let joints = scene.joints(rig).len();
     let attachments = scene.attachments.iter().enumerate().filter(|(i, a)| scene.parts[a.part].rig == rig && rigging::attachment_is_live(scene, *i)).count();
@@ -520,7 +497,7 @@ fn parent_row(app: &mut KayeApp, ui: &mut Ui, part: PartId) {
     prop_row(ui, "Parent", |ui| {
         theme::sunken(ui);
         let shown = current.map_or("None".to_string(), |p| scene.parts[p].name.clone());
-        ComboBox::from_id_salt(("rig_parent", part)).selected_text(shown).width(ui.available_width() - 4.0).height(300.0).show_ui(ui, |ui| {
+        chrome::dropdown(("rig_parent", part)).selected_text(shown).width(ui.available_width()).height(300.0).show_ui(ui, |ui| {
             if ui.selectable_label(current.is_none(), "None").clicked() {
                 picked = Some(None);
             }
@@ -546,7 +523,7 @@ fn name_row(app: &mut KayeApp, ui: &mut Ui, of: Selection) {
     let mut response = None;
     prop_row(ui, "Name", |ui| {
         theme::sunken(ui);
-        response = Some(ui.add(TextEdit::singleline(&mut name).desired_width(ui.available_width() - 4.0)));
+        response = Some(ui.add(TextEdit::singleline(&mut name).desired_width(ui.available_width())));
     });
     let Some(response) = response else {
         return;
@@ -578,15 +555,13 @@ fn frame_rows(app: &mut KayeApp, ui: &mut Ui, frame: Xf, label: &str, apply: imp
     let mut rot = angles_near(frame.rot, [0.0; 3]).map(|d| if d.abs() < 0.0005 { 0.0 } else { d });
     let rot_before = rot;
     let mut responses = Vec::with_capacity(6);
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        for (i, name) in ["Position X", "Position Y", "Position Z"].iter().enumerate() {
-            responses.push(channel_row(ui, name, channel_field(&mut pos[i], 0.01), None));
-        }
-        for (i, name) in ["Rotation X", "Rotation Y", "Rotation Z"].iter().enumerate() {
-            responses.push(channel_row(ui, name, channel_field(&mut rot[i], 0.5), None));
-        }
-    });
+    for (i, name) in ["Position X", "Position Y", "Position Z"].iter().enumerate() {
+        responses.push(channel_row(ui, name, channel_field(&mut pos[i], 0.01), None).0);
+    }
+    channel_gap(ui);
+    for (i, name) in ["Rotation X", "Rotation Y", "Rotation Z"].iter().enumerate() {
+        responses.push(channel_row(ui, name, channel_field(&mut rot[i], 0.5).suffix("\u{b0}"), None).0);
+    }
     let started = responses.iter().any(|r| r.drag_started() || r.gained_focus());
     let changed = responses.iter().any(|r| r.changed());
     let stopped = responses.iter().any(|r| r.drag_stopped() || r.lost_focus());

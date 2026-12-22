@@ -9,7 +9,7 @@ use crate::animation::{FrameNumber, MARKER_NAME};
 use crate::app::{BottomTab, KayeApp, chrome, theme};
 use crate::settings::Action;
 
-const NAME_FONT: FontId = FontId::proportional(11.0);
+const NAME_FONT: FontId = FontId::proportional(theme::SMALL_SIZE);
 /// From a flag to its name.
 const NAME_GAP: f32 = 8.0;
 /// A box to type in. A grid gives a text box only the room its column has so far, so it
@@ -103,7 +103,7 @@ pub(super) fn drag(app: &mut KayeApp, layout: &Layout2, mouse: Pos2, released: b
 
 /// The row's name down the side, and each marker as a flag with its name beside it.
 pub(super) fn paint_row(app: &KayeApp, list_painter: &egui::Painter, key_painter: &egui::Painter, layout: &Layout2, list: Rect, y: f32) {
-    list_painter.text(pos2(list.left() + 8.0, y), Align2::LEFT_CENTER, "Markers", FontId::proportional(12.0), theme::text_dim());
+    list_painter.text(pos2(list.left() + super::NAME_X, y), Align2::LEFT_CENTER, "Markers", theme::font(), theme::text());
     let chosen = selected(app);
     for (index, x, next) in along(app, layout) {
         let marker = &app.animation.markers()[index];

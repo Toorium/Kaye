@@ -2,7 +2,8 @@
 //! interface code, and plugins call the same operations the interface does.
 //!
 //! A plugin is a `.luau` or `.lua` file in the plugins folder. Loading one runs it, and
-//! it registers commands with `kaye.command`. Each command shows up in the Plugins menu.
+//! it registers commands with `kaye.command`. The interface has no menu for them since the
+//! redesign, so for now only the tests load any.
 //! Luau has no file or network access, and the sandbox keeps plugins from changing the
 //! language under each other. The time limit is there so a loop that never ends only
 //! costs a message, and doesn't freeze someone's work.

@@ -4,12 +4,12 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use egui::{Align2, Color32, ComboBox, DragValue, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Align2, Color32, DragValue, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 
 use super::icons::{self, Icon};
 use super::kept::{Kept, Signature};
 use super::timeline::{KEY_PICK, Layout2, ROW_HEIGHT, easing_editor, key_shape};
-use super::{HandleKind, KayeApp, theme};
+use super::{HandleKind, KayeApp, chrome, theme};
 use crate::animation::{Animation, CHANNEL_NAMES, CHANNELS, EaseStyle, FrameNumber, HandleType, KeyId, Track, VALUE_CHANNEL, angles_near};
 use crate::gizmo::axis_colors;
 use crate::scene::{BoneId, BoneKind};
@@ -791,7 +791,7 @@ fn channel_list(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2) {
         let (bone, channel) = match row_kind {
             ChannelRow::Bone(bone) => {
                 painter.rect_filled(row, 0.0, theme::header());
-                painter.text(pos2(list.left() + 8.0, y), Align2::LEFT_CENTER, &app.scene.bones[bone].name, theme::strong_font(11.5), theme::text());
+                painter.text(pos2(list.left() + 8.0, y), Align2::LEFT_CENTER, &app.scene.bones[bone].name, theme::strong_font(theme::TEXT_SIZE), theme::text());
                 continue;
             }
             ChannelRow::Channel(bone, channel) => (bone, channel),
@@ -805,7 +805,7 @@ fn channel_list(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2) {
         if response.hovered() {
             painter.rect_filled(row, 0.0, theme::header());
         } else if channel % 2 == 0 {
-            painter.rect_filled(row, 0.0, theme::row_alt());
+            painter.rect_filled(row, 0.0, Color32::from_white_alpha(4));
         }
         let eye = Rect::from_center_size(pos2(list.left() + 12.0, y), Vec2::splat(13.0));
         let (icon, tint) = if hidden { (Icon::EyeOff, theme::text_faint()) } else { (Icon::Eye, theme::text_dim()) };
@@ -819,10 +819,10 @@ fn channel_list(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2) {
             painter.line_segment(swatch, Stroke::new(2.0, color));
         }
         let text = if hidden { theme::text_faint() } else { theme::text() };
-        painter.text(pos2(list.left() + 42.0, y), Align2::LEFT_CENTER, channel_name(app, bone, channel), FontId::proportional(11.5), text);
+        painter.text(pos2(list.left() + 42.0, y), Align2::LEFT_CENTER, channel_name(app, bone, channel), theme::small_font(), text);
         // The zero added takes the minus off a value that rounds to nothing.
         let value = (live[channel] * 100.0).round() / 100.0 + 0.0;
-        painter.text(pos2(list.right() - 6.0, y), Align2::RIGHT_CENTER, format!("{value:.2}"), FontId::proportional(11.0), theme::text_dim());
+        painter.text(pos2(list.right() - 6.0, y), Align2::RIGHT_CENTER, format!("{value:.2}"), theme::small_font(), theme::text_dim());
 
         if response.clicked() {
             let on_eye = response.interact_pointer_pos().is_some_and(|p| p.x < list.left() + 20.0);
@@ -852,7 +852,7 @@ fn field_row(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         let (rect, _) = ui.allocate_exact_size(vec2(42.0, 20.0), Sense::hover());
-        ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, label, FontId::proportional(11.5), theme::text_dim());
+        ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, label, theme::small_font(), theme::text_dim());
         ui.add_space(3.0);
         content(ui);
     });
@@ -924,7 +924,7 @@ fn inspect(app: &mut KayeApp, ui: &mut Ui, area: Rect, layout: &Layout2) {
                 Some(false) => "Free",
                 None => auto.label(),
             };
-            ComboBox::from_id_salt("graph_handle_kind").selected_text(label).width(126.0).show_ui(ui, |ui| {
+            chrome::dropdown("graph_handle_kind").selected_text(label).width(126.0).show_ui(ui, |ui| {
                 for handle in HandleType::ALL {
                     if ui.selectable_label(mode.is_none() && auto == handle, handle.label()).clicked() {
                         app.set_handle_kind(HandleKind::Auto(handle));

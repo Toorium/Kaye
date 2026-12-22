@@ -1,12 +1,12 @@
-//! The column beside the 3D view: the Workspace on top, which lists everything in the
-//! scene, and Properties and Modifiers under it, laid out like Roblox Studio.
+//! The column down the right side: the Workspace on top, which lists everything in the scene,
+//! and Properties and Modifiers under it, laid out like Roblox Studio.
 
-use egui::{Align2, CentralPanel, Color32, ComboBox, DragValue, FontId, Frame, Label, Margin, Panel, Rect, RichText, ScrollArea, Sense, Slider, SliderClamping, Stroke, TextEdit, Ui, Vec2, collapsing_header::CollapsingState, vec2};
+use egui::{Align2, CentralPanel, DragValue, Frame, Label, Margin, Panel, Rect, RichText, ScrollArea, Sense, Slider, SliderClamping, Stroke, TextEdit, Ui, Vec2, collapsing_header::CollapsingState, vec2};
 use glam::{EulerRot, Quat, Vec3};
 
 use super::chrome::{self, icon_button};
 use super::icons::{self, Icon};
-use super::{KayeApp, Named, PropsTab, RowKey, Selection, sets, theme};
+use super::{KayeApp, Named, PropsTab, RowKey, Selection, theme};
 use crate::animation::{CHANNEL_NAMES, angles_near};
 use crate::export::Item;
 use crate::math::Xf;
@@ -15,15 +15,20 @@ use crate::onion::{self, OnionMode};
 use crate::scene::{BoneId, BoneKind, BoneLink, Drive, FolderId, MAX_FOV, PartId, PartShape, RigId, RigKind};
 use crate::settings::Action;
 
-const ROW_HEIGHT: f32 = 20.0;
-const INDENT: f32 = 14.0;
-const CHANNEL_HEIGHT: f32 = 20.0;
-const LABEL_WIDTH: f32 = 74.0;
-/// Widest a field of view can go before a picture falls apart.
+pub(super) const ROW_HEIGHT: f32 = 21.0;
+const INDENT: f32 = 13.0;
+/// The space on both sides of everything in Properties.
+const MARGIN: f32 = 12.0;
+/// One line of Properties: a label ending at `LABEL_END`, a field from `FIELD_START`, and room
+/// at the right for the diamond of a value that can have keys.
+const FIELD_HEIGHT: f32 = 20.0;
+const LABEL_END: f32 = 86.0;
+const FIELD_START: f32 = 96.0;
+const KEY_WIDTH: f32 = 28.0;
 
 pub fn panel(app: &mut KayeApp, ui: &mut Ui) {
     Panel::right("side")
-        .default_size(300.0)
+        .default_size(304.0)
         .size_range(220.0..=520.0)
         // The two sections sit on one fill, since filling each would double up on
         // transparency when an image is behind the UI.
@@ -31,7 +36,7 @@ pub fn panel(app: &mut KayeApp, ui: &mut Ui) {
         .show(ui, |ui| {
             // A share of the column, so a short window or a big interface scale still
             // leaves room for Properties.
-            let height = (ui.available_height() * 0.44).max(110.0);
+            let height = (ui.available_height() * 0.34).max(110.0);
             let rigging = app.mode == super::rig_mode::Mode::Rigging;
             Panel::top("workspace")
                 .resizable(true)
@@ -197,15 +202,15 @@ fn outliner(app: &mut KayeApp, ui: &mut Ui) {
         ui.set_width(ui.available_width());
         ui.set_height(chrome::STRIP_HEIGHT);
         ui.horizontal_centered(|ui| {
-            chrome::editor_tab(ui, "Workspace", true);
-            ui.add_space(4.0);
+            chrome::strip_title(ui, "Workspace");
+            ui.add_space(6.0);
             let search = ui.add(
                 TextEdit::singleline(&mut app.outliner_filter)
                     .hint_text("Search")
-                    .margin(Margin { left: 21, right: 5, top: 2, bottom: 2 })
+                    .margin(Margin { left: 26, right: 5, top: 3, bottom: 3 })
                     .desired_width(f32::INFINITY),
             );
-            let icon = Rect::from_center_size(search.rect.left_center() + vec2(11.0, 0.0), Vec2::splat(12.0));
+            let icon = Rect::from_center_size(search.rect.left_center() + vec2(14.0, 0.0), Vec2::splat(12.0));
             icons::paint(ui.painter(), icon, Icon::Search, theme::text_faint());
         });
     });
@@ -371,23 +376,12 @@ fn paint_drag_ghost(app: &KayeApp, ctx: &egui::Context, dragged: &Dragged, at: e
     }
     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("workspace_drag")));
-    let galley = painter.layout_no_wrap(name, FontId::proportional(12.0), theme::ink());
+    let galley = painter.layout_no_wrap(name, theme::font(), theme::ink());
     let rect = Rect::from_min_size(at + vec2(14.0, 8.0), vec2(galley.size().x + 32.0, ROW_HEIGHT + 2.0));
     painter.rect_filled(rect, 3.0, theme::section());
     painter.rect_stroke(rect, 3.0, Stroke::new(1.0, theme::accent()), egui::StrokeKind::Inside);
     icons::paint(&painter, Rect::from_center_size(rect.left_center() + vec2(13.0, 0.0), Vec2::splat(13.0)), icon, tint);
     painter.galley(rect.left_center() + vec2(25.0, -galley.size().y * 0.5), galley, theme::ink());
-}
-
-/// The small boxed plus or minus on a row with children, as in Maya's outliner.
-fn paint_expander(painter: &egui::Painter, center: egui::Pos2, open: bool) {
-    let (x, y) = (painter.round_to_pixel_center(center.x), painter.round_to_pixel_center(center.y));
-    let stroke = Stroke::new(1.0, theme::text_faint());
-    painter.rect_stroke(Rect::from_center_size(egui::pos2(x, y), Vec2::splat(9.0)), 0.0, stroke, egui::StrokeKind::Middle);
-    painter.hline((x - 2.5)..=(x + 2.5), y, stroke);
-    if !open {
-        painter.vline(x, (y - 2.5)..=(y + 2.5), stroke);
-    }
 }
 
 /// Whether the eye on a row is open: a folder's is while anything in it shows.
@@ -463,10 +457,10 @@ fn outliner_row(app: &mut KayeApp, ui: &mut Ui, rows: &[Row], index: usize) {
     let is_active = selection != Selection::None && app.selection == selection;
     let is_hovered = selection != Selection::None && app.hover == selection;
 
-    let indent = 4.0 + row.depth as f32 * INDENT;
+    let indent = 6.0 + row.depth as f32 * INDENT;
     let expander = rect.left_center() + vec2(indent + 6.0, 0.0);
     let expander_rect = Rect::from_center_size(expander, Vec2::splat(11.0));
-    let icon_rect = Rect::from_center_size(rect.left_center() + vec2(indent + 21.0, 0.0), Vec2::splat(14.0));
+    let icon_rect = Rect::from_center_size(rect.left_center() + vec2(indent + 24.0, 0.0), Vec2::splat(14.0));
     let eye_rect = Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), Vec2::splat(14.0));
     let visible = row_visible(app, row);
     let drop = response.dnd_hover_payload::<Dragged>().and_then(|dragged| drop_target(app, row, &dragged));
@@ -489,14 +483,14 @@ fn outliner_row(app: &mut KayeApp, ui: &mut Ui, rows: &[Row], index: usize) {
         None => false,
     };
     if row.expandable {
-        paint_expander(painter, expander, open);
+        chrome::paint_caret(painter, expander, open, if is_selected { theme::ink() } else { theme::text_dim() });
     }
     icons::paint(painter, icon_rect, icon, tint);
-    let text_at = icon_rect.right_center() + vec2(5.0, 0.0);
+    let text_at = icon_rect.right_center() + vec2(6.0, 0.0);
     let color = if is_selected { theme::ink() } else { theme::text() };
     let renaming = matches!((row.kind, &app.renaming), (RowKind::Folder(f), Some(rename)) if rename.of == Named::Folder(f));
     if !renaming {
-        let galley = painter.layout_no_wrap(name, FontId::proportional(12.0), color);
+        let galley = painter.layout_no_wrap(name, theme::font(), color);
         let text_width = galley.size().x;
         painter.galley(text_at - vec2(0.0, galley.size().y * 0.5), galley, color);
         if let Some(trailing) = trailing {
@@ -504,7 +498,7 @@ fn outliner_row(app: &mut KayeApp, ui: &mut Ui, rows: &[Row], index: usize) {
                 text_at + vec2(text_width + 7.0, 0.0),
                 Align2::LEFT_CENTER,
                 trailing,
-                FontId::proportional(11.0),
+                theme::small_font(),
                 if is_selected { theme::ink() } else { theme::text_faint() },
             );
         }
@@ -582,7 +576,7 @@ pub(super) fn rename_field(app: &mut KayeApp, ui: &mut Ui, rect: Rect) {
     };
     // A child of its own, so the field can't move the rows under it.
     let mut field = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    let edit = field.add_sized(rect.size(), TextEdit::singleline(&mut rename.text).font(FontId::proportional(12.0)).margin(Margin::symmetric(2, 1)));
+    let edit = field.add_sized(rect.size(), TextEdit::singleline(&mut rename.text).font(theme::font()).margin(Margin::symmetric(2, 1)));
     if rename.focus {
         rename.focus = false;
         chrome::type_over(ui.ctx(), &edit, &rename.text);
@@ -738,7 +732,7 @@ fn properties(app: &mut KayeApp, ui: &mut Ui) {
         ui.set_width(ui.available_width());
         ui.set_height(chrome::STRIP_HEIGHT);
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 1.0;
+            ui.spacing_mut().item_spacing.x = 2.0;
             for (tab, label) in [(PropsTab::Item, "Properties"), (PropsTab::Modifiers, "Modifiers")] {
                 if chrome::editor_tab(ui, label, shown == tab).clicked() {
                     app.props_tab = tab;
@@ -747,8 +741,9 @@ fn properties(app: &mut KayeApp, ui: &mut Ui) {
         });
     });
     ScrollArea::vertical().auto_shrink(false).id_salt("properties").show(ui, |ui| {
-        Frame::new().inner_margin(Margin::symmetric(4, 4)).show(ui, |ui| {
+        Frame::new().inner_margin(Margin { top: 8, bottom: 12, ..Margin::ZERO }).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
             match shown {
                 PropsTab::Item => selected_tab(app, ui),
                 PropsTab::Modifiers => modifiers_tab(app, ui),
@@ -776,13 +771,13 @@ fn onion_properties(app: &mut KayeApp, ui: &mut Ui, rig: RigId) {
     let mut onion = before;
     let mut delete = false;
     let name = app.scene.rigs[rig].name.clone();
-    title_row(ui, Icon::Onion, theme::onion_icon(), "Onion Skin", &name, |ui| {
+    title_row(ui, "Onion Skin", &name, |ui| {
         delete = icon_button(ui, Icon::Close, true, false, &app.tip(Action::DeleteOnionSkin)).clicked();
     });
     section(ui, "Onion Skin", |ui| {
         prop_row(ui, "Show", |ui| {
             theme::sunken(ui);
-            ComboBox::from_id_salt("onion_mode").selected_text(onion.mode.label()).width(ui.available_width()).show_ui(ui, |ui| {
+            chrome::dropdown("onion_mode").selected_text(onion.mode.label()).width(ui.available_width()).show_ui(ui, |ui| {
                 for mode in OnionMode::ALL {
                     ui.selectable_value(&mut onion.mode, mode, mode.label());
                 }
@@ -836,61 +831,102 @@ fn scene_properties(app: &mut KayeApp, ui: &mut Ui) {
         info(ui, "Frame Rate", &format!("{} fps", a.fps));
         info(ui, "Keys", &a.tracks.values().map(|t| t.keys.len()).sum::<usize>().to_string());
     });
-    sets::section(app, ui);
 }
 
-/// What the panel is showing: an icon, the name, what kind of thing it is, and any
-/// buttons that act on the whole thing.
-pub(super) fn title_row(ui: &mut Ui, icon: Icon, tint: Color32, title: &str, kind: &str, buttons: impl FnOnce(&mut Ui)) {
+/// What the panel is showing: its name, what kind of thing it is, and any buttons that act on
+/// the whole thing.
+pub(super) fn title_row(ui: &mut Ui, title: &str, kind: &str, buttons: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.add_space(2.0);
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-        icons::paint(ui.painter(), rect, icon, tint);
-        ui.add(Label::new(RichText::new(title).font(theme::strong_font(12.0)).color(theme::ink())).truncate());
-        ui.label(RichText::new(kind).small().color(theme::text_faint()));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), buttons);
+        ui.set_height(chrome::CONTROL_HEIGHT);
+        ui.add_space(MARGIN);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(3.0);
+            buttons(ui);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(Label::new(RichText::new(title).font(theme::strong_font(theme::TEXT_SIZE + 0.5)).color(theme::ink())).truncate());
+                if kind != title {
+                    ui.add(Label::new(RichText::new(kind).small().color(theme::text_dim())).truncate());
+                }
+            });
+        });
     });
-    ui.add_space(4.0);
+    ui.add_space(6.0);
 }
 
-/// A collapsible frame, as in Maya's Attribute Editor. Sections with the same title
-/// share whether they're open, so moving between bones doesn't reset them.
+/// The line, arrow and title at the top of anything in Properties that opens and closes.
+/// `right` is how much of it is left for buttons.
+fn section_header(ui: &mut Ui, title: &str, open: bool, right: f32) -> (Rect, bool) {
+    // With nothing above it, the first one needs no line to set it apart.
+    let first = ui.min_rect().height() < 1.0;
+    if !first {
+        ui.add_space(4.0);
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+    let press = Rect::from_min_max(rect.min, rect.max - vec2(right, 0.0));
+    let response = ui.interact(press, ui.make_persistent_id(("section title", title)), Sense::click());
+    let painter = ui.painter();
+    if !first {
+        painter.hline(rect.x_range(), painter.round_to_pixel_center(rect.top()), Stroke::new(1.0, theme::border()));
+    }
+    let color = if response.hovered() { theme::ink() } else { theme::text() };
+    chrome::paint_caret(painter, rect.left_center() + vec2(16.0, 1.0), open, color);
+    painter.with_clip_rect(press.intersect(ui.clip_rect())).text(rect.left_center() + vec2(28.0, 1.0), Align2::LEFT_CENTER, title, theme::strong_font(theme::TEXT_SIZE), color);
+    (rect, response.clicked())
+}
+
+/// A part of Properties under its own title. Ones with the same title share whether they're
+/// open, so moving between bones doesn't reset them.
 pub(super) fn section(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
-    section_held_open(ui, title, false, content);
-}
-
-/// `section`, opened if it wasn't while something in it has to be seen.
-pub(super) fn section_held_open(ui: &mut Ui, title: &str, held: bool, content: impl FnOnce(&mut Ui)) {
     let id = ui.make_persistent_id(("section", title));
     let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
-    if held {
-        state.set_open(true);
-    }
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::click());
-    ui.painter().rect_filled(rect, 0.0, if response.hovered() { theme::field_hover() } else { theme::section() });
-    chrome::paint_triangle(ui.painter(), rect.left_center() + vec2(11.0, 0.0), state.is_open(), theme::ink());
-    ui.painter().text(rect.left_center() + vec2(22.0, 0.0), Align2::LEFT_CENTER, title, theme::strong_font(11.5), theme::ink());
-    if response.clicked() {
+    if section_header(ui, title, state.is_open(), 0.0).1 {
         state.toggle(ui);
     }
-    state.show_body_unindented(ui, |ui| {
-        Frame::new().inner_margin(Margin { left: 4, right: 6, top: 4, bottom: 6 }).show(ui, content);
-    });
+    state.show_body_unindented(ui, content);
     state.store(ui.ctx());
-    ui.add_space(2.0);
 }
 
-/// One label-and-value line in the shared two-column layout.
-pub(super) fn info(ui: &mut Ui, label: &str, value: &str) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(LABEL_WIDTH, 18.0), Sense::hover());
-        ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, label, FontId::proportional(12.0), theme::text_dim());
-        ui.add_space(4.0);
-        ui.add(Label::new(value).truncate());
+/// How a value relates to the keys, which the diamond beside it shows.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum KeyMark {
+    /// It has a key on this frame.
+    Keyed,
+    /// It has keys, on other frames.
+    Animated,
+    /// It has none.
+    Still,
+}
+
+/// One line of Properties. Returns what `content` did, and whether the diamond was clicked.
+fn line<R>(ui: &mut Ui, label: &str, mark: Option<KeyMark>, content: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), FIELD_HEIGHT), Sense::hover());
+    ui.painter().text(rect.left_center() + vec2(LABEL_END, 0.0), Align2::RIGHT_CENTER, label, theme::font(), theme::text_dim());
+    let field = Rect::from_min_max(rect.min + vec2(FIELD_START, 0.0), rect.max - vec2(KEY_WIDTH, 0.0));
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    inside.spacing_mut().item_spacing.x = 4.0;
+    inside.spacing_mut().interact_size.y = FIELD_HEIGHT;
+    let done = content(&mut inside);
+    let clicked = mark.is_some_and(|mark| {
+        let spot = Rect::from_center_size(rect.right_center() - vec2(KEY_WIDTH * 0.5 - 1.0, 0.0), Vec2::splat(FIELD_HEIGHT));
+        let response = ui.interact(spot, inside.unique_id().with("key"), Sense::click());
+        let (icon, color, tip) = match mark {
+            KeyMark::Keyed => (Icon::Key, theme::keyed_field(), "Delete Keyframe"),
+            KeyMark::Animated => (Icon::KeyOutline, theme::animated_field(), "Insert Keyframe"),
+            KeyMark::Still => (Icon::KeyOutline, theme::text_faint().gamma_multiply(0.75), "Insert Keyframe"),
+        };
+        icons::paint(ui.painter(), Rect::from_center_size(spot.center(), Vec2::splat(12.0)), icon, if response.hovered() { theme::ink() } else { color });
+        chrome::tooltip(response, tip).clicked()
     });
+    (done, clicked)
 }
 
-/// A number's text, showing only the digits it needs, as Maya's Channel Box does.
+/// One label and what it is, for something that can't be changed here.
+pub(super) fn info(ui: &mut Ui, label: &str, value: &str) {
+    line(ui, label, None, |ui| ui.add(Label::new(value).truncate()));
+}
+
+/// A number's text, showing only the digits it needs.
 pub(super) fn channel_field(value: &mut f32, speed: f64) -> DragValue<'_> {
     DragValue::new(value).speed(speed).custom_formatter(|value, _| {
         let text = format!("{value:.3}");
@@ -899,27 +935,22 @@ pub(super) fn channel_field(value: &mut f32, speed: f64) -> DragValue<'_> {
     })
 }
 
-/// One pose number: its name right-aligned against a dark field, as in Maya's Channel
-/// Box. `tint` colors it by how the value relates to the keys.
-pub(super) fn channel_row(ui: &mut Ui, label: &str, field: DragValue<'_>, tint: Option<Color32>) -> egui::Response {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.spacing_mut().interact_size.y = CHANNEL_HEIGHT;
-        ui.spacing_mut().button_padding.y = 1.0;
+/// One number with its name beside it, and a diamond when it can have keys. The second and
+/// third of a group only need their letter.
+pub(super) fn channel_row(ui: &mut Ui, label: &str, field: DragValue<'_>, mark: Option<KeyMark>) -> (egui::Response, bool) {
+    let label = match label.rsplit_once(' ') {
+        Some((_, axis @ ("Y" | "Z"))) => axis,
+        _ => label,
+    };
+    line(ui, label, mark, |ui| {
         theme::sunken(ui);
-        if let Some(tint) = tint {
-            let visuals = ui.visuals_mut();
-            visuals.override_text_color = Some(theme::ink());
-            visuals.widgets.inactive.weak_bg_fill = tint;
-            visuals.widgets.hovered.weak_bg_fill = theme::lighter(tint);
-        }
-        let width = (ui.available_width() * 0.5).clamp(90.0, 160.0);
-        let (rect, _) = ui.allocate_exact_size(vec2((ui.available_width() - width - 6.0).max(0.0), CHANNEL_HEIGHT), Sense::hover());
-        ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, label, FontId::proportional(12.0), theme::text());
-        ui.add_space(2.0);
-        ui.add_sized([width, CHANNEL_HEIGHT], field)
+        ui.add_sized(ui.available_size(), field)
     })
-    .inner
+}
+
+/// The space between the three numbers of a position and the three of a rotation.
+pub(super) fn channel_gap(ui: &mut Ui) {
+    ui.add_space(6.0);
 }
 
 fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
@@ -927,33 +958,19 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
     let frame = app.whole_frame();
     let control = modifiers::control_of(&app.scene, id);
     let key_channels = app.animation.key_at(control, frame).map(|k| k.channels);
-    let keyed = key_channels.is_some();
     let animated = app.animation.tracks.get(&control).map_or(0, |t| t.keys.iter().fold(0, |set, k| set | k.channels));
     // A key that only sets some channels only marks those.
-    let tint = |channel: usize| {
-        if key_channels.is_some_and(|set| set & (1 << channel) != 0) {
-            Some(theme::keyed_field())
+    let mark = |channel: usize| {
+        Some(if key_channels.is_some_and(|set| set & (1 << channel) != 0) {
+            KeyMark::Keyed
         } else if animated & (1 << channel) != 0 {
-            Some(theme::animated_field())
+            KeyMark::Animated
         } else {
-            None
-        }
+            KeyMark::Still
+        })
     };
-    let mut toggle_key = false;
-    let (icon, icon_tint) = chrome::object_icon(&app.scene, id);
     let locks = modifiers::is_lock_target(&app.scene, id);
-    title_row(ui, icon, icon_tint, &bone.name, if locks { "Foot Lock" } else { bone.kind.label() }, |ui| {
-        let icon = if keyed { Icon::Key } else { Icon::KeyOutline };
-        let tip = if keyed { app.tip(Action::DeleteKey) } else { app.tip(Action::InsertKey) };
-        toggle_key = icon_button(ui, icon, true, keyed, &tip).clicked();
-    });
-    if toggle_key {
-        if keyed {
-            app.delete_keys_at_frame();
-        } else {
-            app.insert_key();
-        }
-    }
+    title_row(ui, &bone.name, if locks { "Foot Lock" } else { bone.kind.label() }, |_| {});
 
     let pose = app.scene.bones[id].pose;
     let mut pos = pose.pos.to_array();
@@ -962,17 +979,21 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
     let mut rot = angles_near(pose.rot, [0.0; 3]).map(|degrees| if degrees.abs() < 0.0005 { 0.0 } else { degrees });
     let rot_before = rot;
     let mut responses = Vec::with_capacity(6);
-
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        for i in 0..3 {
-            responses.push(channel_row(ui, CHANNEL_NAMES[i], channel_field(&mut pos[i], 0.01), tint(i)));
+    let mut toggled = None;
+    for i in 0..6 {
+        let field = if i < 3 { channel_field(&mut pos[i], 0.01) } else { channel_field(&mut rot[i - 3], 0.5).suffix("\u{b0}") };
+        if i == 3 {
+            channel_gap(ui);
         }
-        for i in 0..3 {
-            responses.push(channel_row(ui, CHANNEL_NAMES[i + 3], channel_field(&mut rot[i], 0.5), tint(i + 3)));
-        }
-    });
+        let (response, clicked) = channel_row(ui, CHANNEL_NAMES[i], field, mark(i));
+        responses.push(response);
+        toggled = toggled.or(clicked.then_some(i));
+    }
     ui.add_space(6.0);
+    if let Some(channel) = toggled {
+        app.toggle_channel_key(id, channel);
+        return;
+    }
 
     let started = responses.iter().any(|r| r.drag_started() || r.gained_focus());
     let changed = responses.iter().any(|r| r.changed());
@@ -1022,18 +1043,11 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
             });
         }
     }
-    sets::section(app, ui);
 }
 
-/// A row in the Modifiers tab and camera settings: a label, then its control.
+/// A label, then its control.
 pub(super) fn prop_row(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(LABEL_WIDTH, 20.0), Sense::hover());
-        ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, label, FontId::proportional(12.0), theme::text_dim());
-        ui.add_space(2.0);
-        content(ui);
-    });
+    line(ui, label, None, content);
 }
 
 /// A button filling the rest of its row.
@@ -1055,18 +1069,18 @@ fn wide_number<'a>(ui: &mut Ui, field: egui::DragValue<'a>) -> egui::Response {
 /// An animated number, with the diamond that keys it on this frame.
 fn value_row(app: &mut KayeApp, ui: &mut Ui, bone: BoneId, label: &str, range: std::ops::RangeInclusive<f32>, suffix: &str) {
     let mut value = app.scene.bones[bone].value;
-    let keyed = app.animation.key_at(bone, app.whole_frame()).is_some();
-    let mut changed = false;
-    let mut toggle = false;
-    prop_row(ui, label, |ui| {
-        ui.spacing_mut().slider_width = (ui.available_width() - 76.0).max(30.0);
+    let mark = match app.animation.tracks.get(&bone) {
+        _ if app.animation.key_at(bone, app.whole_frame()).is_some() => KeyMark::Keyed,
+        Some(_) => KeyMark::Animated,
+        None => KeyMark::Still,
+    };
+    let (changed, toggle) = line(ui, label, Some(mark), |ui| {
+        ui.spacing_mut().slider_width = (ui.available_width() - 50.0).max(30.0);
         // The default clamping rounds the existing value every frame and calls that a
         // change, so an animated number would drop a key on every frame scrubbed to.
         let slider = Slider::new(&mut value, range).suffix(suffix).max_decimals(2).clamping(SliderClamping::Edits);
         theme::sunken(ui);
-        changed = ui.add(slider).changed();
-        let icon = if keyed { Icon::Key } else { Icon::KeyOutline };
-        toggle = icon_button(ui, icon, true, keyed, "Keyframe").clicked();
+        ui.add(slider).changed()
     });
     if changed {
         app.touch_value(bone, value);
@@ -1082,7 +1096,7 @@ fn camera_section(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
         prop_row(ui, "Frame", |ui| {
             let mut shape = app.camera_view.shape;
             theme::sunken(ui);
-            ComboBox::from_id_salt("camera_shape").selected_text(shape.label()).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
+            chrome::dropdown("camera_shape").selected_text(shape.label()).width(ui.available_width()).show_ui(ui, |ui| {
                 for option in super::FrameShape::ALL {
                     ui.selectable_value(&mut shape, option, option.label());
                 }
@@ -1104,16 +1118,13 @@ fn shape_section(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
     };
     section(ui, "Shape", |ui| {
         let mut size = app.scene.parts[part].size.to_array();
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            for (i, axis) in ["Size X", "Size Y", "Size Z"].into_iter().enumerate() {
-                let field = channel_field(&mut size[i], 0.05).range(0.05..=2048.0);
-                if channel_row(ui, axis, field, None).changed() {
-                    app.touch_rig("Change shape", |scene| scene.parts[part].size = Vec3::from_array(size));
-                }
+        for (i, axis) in ["Size X", "Size Y", "Size Z"].into_iter().enumerate() {
+            let field = channel_field(&mut size[i], 0.05).range(0.05..=2048.0);
+            if channel_row(ui, axis, field, None).0.changed() {
+                app.touch_rig("Change shape", |scene| scene.parts[part].size = Vec3::from_array(size));
             }
-        });
-        ui.add_space(3.0);
+        }
+        channel_gap(ui);
         prop_row(ui, "Color", |ui| {
             let mut color = app.scene.parts[part].color;
             if ui.color_edit_button_rgb(&mut color).changed() {
@@ -1123,7 +1134,7 @@ fn shape_section(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
         prop_row(ui, "Material", |ui| {
             let mut material = app.scene.parts[part].material;
             theme::sunken(ui);
-            ComboBox::from_id_salt("shape_material").selected_text(material.label()).width(ui.available_width() - 6.0).height(320.0).show_ui(ui, |ui| {
+            chrome::dropdown("shape_material").selected_text(material.label()).width(ui.available_width()).height(320.0).show_ui(ui, |ui| {
                 for option in crate::materials::Material::ALL {
                     ui.selectable_value(&mut material, *option, option.label());
                 }
@@ -1173,7 +1184,7 @@ fn asset_label(asset: Option<&str>) -> &str {
 
 fn part_properties(app: &mut KayeApp, ui: &mut Ui, id: PartId) {
     let part = &app.scene.parts[id];
-    title_row(ui, Icon::Part, theme::part_icon(), &part.name, &part.class, |_| {});
+    title_row(ui, &part.name, &part.class, |_| {});
     let s = part.size;
     section(ui, "Part", |ui| {
         info(ui, "Size", &format!("{:.2}, {:.2}, {:.2}", s.x, s.y, s.z));
@@ -1198,7 +1209,7 @@ fn part_properties(app: &mut KayeApp, ui: &mut Ui, id: PartId) {
 fn folder_properties(app: &mut KayeApp, ui: &mut Ui, id: FolderId) {
     let scene = &app.scene;
     let mut rename = false;
-    title_row(ui, Icon::Folder, theme::text_dim(), &scene.folders[id].name, "Folder", |ui| {
+    title_row(ui, &scene.folders[id].name, "Folder", |ui| {
         rename = ui.button("Rename").clicked();
     });
     let inside = scene.rigs_in_folder(id);
@@ -1218,7 +1229,7 @@ fn rig_properties(app: &mut KayeApp, ui: &mut Ui, id: RigId) {
     let bones = app.scene.joints(id);
     let rig = &app.scene.rigs[id];
     if rig.kind == RigKind::Camera {
-        title_row(ui, Icon::Part, theme::part_icon(), "Root", &rig.name, |_| {});
+        title_row(ui, "Root", &rig.name, |_| {});
         placement_section(app, ui, id);
         return;
     }
@@ -1227,7 +1238,7 @@ fn rig_properties(app: &mut KayeApp, ui: &mut Ui, id: RigId) {
     }
     let any_posed = bones.iter().any(|b| !app.scene.bones[*b].pose.approx_eq(Xf::IDENTITY));
     let mut clear = false;
-    title_row(ui, Icon::Rig, theme::rig_icon(), &rig.name, rig.kind.label(), |ui| {
+    title_row(ui, &rig.name, rig.kind.label(), |ui| {
         clear = icon_button(ui, Icon::Reset, any_posed, false, "Clear Rig Pose").clicked();
     });
     section(ui, "Rig", |ui| {
@@ -1240,7 +1251,6 @@ fn rig_properties(app: &mut KayeApp, ui: &mut Ui, id: RigId) {
         app.apply_poses("Clear rig pose", poses);
     }
     placement_section(app, ui, id);
-    sets::section(app, ui);
 }
 
 /// Where the whole rig stands. It's an undo step, and it stays out of the animation.
@@ -1251,15 +1261,13 @@ fn placement_section(app: &mut KayeApp, ui: &mut Ui, id: RigId) {
         let mut rot = angles_near(placement.rot, [0.0; 3]).map(|degrees| if degrees.abs() < 0.0005 { 0.0 } else { degrees });
         let rot_before = rot;
         let mut changed = false;
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            for i in 0..3 {
-                changed |= channel_row(ui, CHANNEL_NAMES[i], channel_field(&mut pos[i], 0.05), None).changed();
-            }
-            for i in 0..3 {
-                changed |= channel_row(ui, CHANNEL_NAMES[i + 3], channel_field(&mut rot[i], 0.5), None).changed();
-            }
-        });
+        for i in 0..3 {
+            changed |= channel_row(ui, CHANNEL_NAMES[i], channel_field(&mut pos[i], 0.05), None).0.changed();
+        }
+        channel_gap(ui);
+        for i in 0..3 {
+            changed |= channel_row(ui, CHANNEL_NAMES[i + 3], channel_field(&mut rot[i], 0.5).suffix("\u{b0}"), None).0.changed();
+        }
         if changed {
             let mut moved = Xf::new(placement.rot, Vec3::from_array(pos));
             if rot != rot_before {
@@ -1277,14 +1285,17 @@ fn modifiers_tab(app: &mut KayeApp, ui: &mut Ui) {
     let Some(bone) = app.modifier_bone() else {
         return;
     };
-    let (icon, tint) = chrome::bone_icon(app.scene.bones[bone].kind);
-    title_row(ui, icon, tint, &app.scene.bones[bone].name.clone(), app.scene.bones[bone].kind.label(), |_| {});
-    let add = egui::Button::new("Add Modifier").min_size(vec2(ui.available_width(), 22.0));
-    egui::containers::menu::MenuButton::from_button(add).ui(ui, |ui| {
-        chrome::menu_rows(ui);
-        add_modifier_items(app, ui, bone);
+    title_row(ui, &app.scene.bones[bone].name.clone(), app.scene.bones[bone].kind.label(), |_| {});
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(MARGIN);
+        let add = egui::Button::new("Add Modifier").min_size(vec2(ui.available_width() - MARGIN, chrome::CONTROL_HEIGHT));
+        egui::containers::menu::MenuButton::from_button(add).ui(ui, |ui| {
+            chrome::menu_rows(ui);
+            add_modifier_items(app, ui, bone);
+        });
     });
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     let cards: Vec<usize> = (0..app.scene.modifiers.len()).filter(|i| app.scene.modifiers[*i].bone == bone).collect();
     // Cards are read before any can be removed, so a removal waits until they're done.
     let mut remove = None;
@@ -1292,7 +1303,6 @@ fn modifiers_tab(app: &mut KayeApp, ui: &mut Ui) {
         if modifier_card(app, ui, index) {
             remove = Some(index);
         }
-        ui.add_space(2.0);
     }
     if let Some(index) = remove {
         app.remove_modifier(index);
@@ -1321,50 +1331,27 @@ pub fn add_modifier_items(app: &mut KayeApp, ui: &mut Ui, bone: BoneId) {
     }
 }
 
-/// Draws one modifier as a collapsible frame. Returns true when its remove button was
-/// clicked.
+/// Draws one modifier under its own title. Returns true when its remove button was clicked.
 fn modifier_card(app: &mut KayeApp, ui: &mut Ui, index: usize) -> bool {
     let modifier = app.scene.modifiers[index];
     let key = RowKey::Modifier(modifier.bone, modifier.kind.index());
     let open = !app.collapsed.contains(&key);
     let mut remove = false;
     let mut bake = false;
-    Frame::new().fill(theme::section()).inner_margin(Margin::symmetric(3, 0)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let (rect, response) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-            chrome::paint_triangle(ui.painter(), rect.center(), open, theme::ink());
-            if response.clicked() && !app.collapsed.remove(&key) {
-                app.collapsed.insert(key);
-            }
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-            let icon = match modifier.kind {
-                ModifierKind::Ik(ik) if ik.lock => Icon::FootLock,
-                ModifierKind::Ik(_) => Icon::Chain,
-                ModifierKind::Unparent(_) => Icon::Unparent,
-                ModifierKind::LookAt(_) => Icon::Target,
-                ModifierKind::Copy(_) => Icon::Copy,
-                ModifierKind::Limit(_) => Icon::Limit,
-                ModifierKind::Inherit(_) => Icon::Rotate,
-                ModifierKind::Ragdoll(_) => Icon::Ragdoll,
-                ModifierKind::Spring(_) => Icon::Spring,
-            };
-            icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(14.0)), icon, theme::modifier_icon());
-            ui.add(Label::new(RichText::new(modifier.label()).font(theme::strong_font(11.5)).color(theme::ink())).truncate());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
-                remove = icon_button(ui, Icon::Close, true, false, "Remove").clicked();
-                let (eye, tip) = if modifier.enabled { (Icon::Eye, "Hide Effect") } else { (Icon::EyeOff, "Show Effect") };
-                if icon_button(ui, eye, true, modifier.enabled, tip).clicked() {
-                    let enabled = !modifier.enabled;
-                    app.touch_rig("Toggle modifier", |scene| scene.modifiers[index].enabled = enabled);
-                }
-            });
-        });
-    });
+    let (rect, clicked) = section_header(ui, modifier.label(), open, 52.0);
+    if clicked && !app.collapsed.remove(&key) {
+        app.collapsed.insert(key);
+    }
+    let mut buttons = ui.new_child(egui::UiBuilder::new().max_rect(rect.with_max_x(rect.right() - 3.0)).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    buttons.spacing_mut().item_spacing.x = 1.0;
+    remove |= icon_button(&mut buttons, Icon::Close, true, false, "Remove").clicked();
+    let (eye, tip) = if modifier.enabled { (Icon::Eye, "Hide Effect") } else { (Icon::EyeOff, "Show Effect") };
+    if icon_button(&mut buttons, eye, true, false, tip).clicked() {
+        let enabled = !modifier.enabled;
+        app.touch_rig("Toggle modifier", |scene| scene.modifiers[index].enabled = enabled);
+    }
     if open {
-        Frame::new().inner_margin(Margin { left: 4, right: 6, top: 4, bottom: 6 }).show(ui, |ui| {
+        ui.push_id(index, |ui| {
             ui.add_enabled_ui(modifier.enabled, |ui| match modifier.kind {
                 ModifierKind::Ik(ik) if ik.lock => lock_properties(app, ui, index, modifier.bone, ik),
                 ModifierKind::Ik(ik) => ik_properties(app, ui, index, modifier.bone, ik),
@@ -1392,26 +1379,15 @@ fn modifier_card(app: &mut KayeApp, ui: &mut Ui, index: usize) -> bool {
     remove
 }
 
-/// Two joined buttons, for a switch between two ways of driving a bone. Returns which
-/// one was clicked, when it isn't the one already set.
+/// A row of choices that share the width of a field.
+fn choice_row(ui: &mut Ui, label: &str, choices: &[&str], set: usize) -> Option<usize> {
+    line(ui, label, None, |ui| chrome::choices(ui, choices, Some(set), Some(ui.available_width()))).0
+}
+
+/// A switch between two ways of driving a bone. Returns which one was clicked, when it isn't
+/// the one already set.
 fn switch_row(ui: &mut Ui, on: bool, labels: [&str; 2]) -> Option<bool> {
-    let mut picked = None;
-    prop_row(ui, "Mode", |ui| {
-        ui.spacing_mut().item_spacing.x = 1.0;
-        let width = (ui.available_width() - 1.0) / 2.0;
-        for (i, (label, state)) in labels.into_iter().zip([true, false]).enumerate() {
-            let corners = chrome::joined_corners(i, 2);
-            let button = ui.scope(|ui| {
-                chrome::round_widgets(ui, corners);
-                let text = RichText::new(label).color(theme::ink());
-                ui.add(egui::Button::new(text).selected(on == state).corner_radius(corners).min_size(vec2(width, 20.0)))
-            });
-            if button.inner.clicked() && on != state {
-                picked = Some(state);
-            }
-        }
-    });
-    picked
+    choice_row(ui, "Mode", &labels, usize::from(!on)).map(|picked| picked == 0).filter(|picked| *picked != on)
 }
 
 fn with_ik(scene: &mut crate::scene::Scene, index: usize, change: impl FnOnce(&mut Ik)) {
@@ -1449,7 +1425,7 @@ fn follow_combo(app: &KayeApp, ui: &mut Ui, id: BoneId, current: Option<BoneId>,
     let shown = current.map_or(nothing.to_string(), |a| app.scene.bones[a].name.clone());
     let mut picked = None;
     theme::sunken(ui);
-    ComboBox::from_id_salt(("follow", id)).selected_text(shown).truncate().width(ui.available_width() - 6.0).show_ui(ui, |ui| {
+    chrome::dropdown(("follow", id)).selected_text(shown).truncate().width(ui.available_width()).show_ui(ui, |ui| {
         if ui.selectable_label(current.is_none(), nothing).clicked() {
             picked = Some(None);
         }
@@ -1554,30 +1530,23 @@ fn ik_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, ik:
     value_row(app, ui, ik.target, "Influence", 0.0..=1.0, "");
     prop_row(ui, "Target", |ui| control_button(app, ui, ik.target));
     control_follow_row(app, ui, ik.target, root);
-    prop_row(ui, "End", |ui| {
-        ui.spacing_mut().item_spacing.x = 1.0;
-        let width = (ui.available_width() - 1.0) / IkEnd::ALL.len() as f32;
-        for (i, end) in IkEnd::ALL.into_iter().enumerate() {
-            let button = ui.scope(|ui| {
-                chrome::round_widgets(ui, chrome::joined_corners(i, IkEnd::ALL.len()));
-                ui.add(egui::Button::new(end.label()).selected(ik.end == end).corner_radius(chrome::joined_corners(i, IkEnd::ALL.len())).min_size(vec2(width, 20.0)))
+    let ends = IkEnd::ALL.map(IkEnd::label);
+    let set = IkEnd::ALL.iter().position(|end| *end == ik.end).unwrap_or(0);
+    if let Some(end) = choice_row(ui, "End", &ends, set).map(|i| IkEnd::ALL[i]).filter(|end| *end != ik.end) {
+        let longest = modifiers::longest_chain(&app.scene, bone, end);
+        app.touch_rig("Change IK", |scene| {
+            with_ik(scene, index, |ik| {
+                ik.end = end;
+                ik.chain = ik.chain.min(longest);
             });
-            if button.inner.clicked() && ik.end != end {
-                let longest = modifiers::longest_chain(&app.scene, bone, end);
-                app.touch_rig("Change IK", |scene| {
-                    with_ik(scene, index, |ik| {
-                        ik.end = end;
-                        ik.chain = ik.chain.min(longest);
-                    });
-                    modifiers::snap_target(scene, index);
-                });
-            }
-        }
-    });
+            modifiers::snap_target(scene, index);
+        });
+    }
     prop_row(ui, "Chain", |ui| {
         let longest = modifiers::longest_chain(&app.scene, bone, ik.end);
         let mut chain = ik.chain;
-        if wide_number(ui, egui::DragValue::new(&mut chain).range(1..=longest).speed(0.05).suffix(" bones")).changed() {
+        let unit = if chain == 1 { " bone" } else { " bones" };
+        if wide_number(ui, egui::DragValue::new(&mut chain).range(1..=longest).speed(0.05).suffix(unit)).changed() {
             app.touch_rig("Change IK", |scene| with_ik(scene, index, |ik| ik.chain = chain));
         }
     });
@@ -1625,7 +1594,7 @@ fn object_rows(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, objec
     let others: Vec<RigId> = (0..app.scene.rigs.len()).filter(|r| *r != own_rig && is_there(*r) && !objects.contains(&Some(*r))).collect();
     prop_row(ui, "Objects", |ui| {
         let has_room = objects.iter().any(Option::is_none);
-        let add = egui::Button::new("Add Object").min_size(vec2(ui.available_width() - 6.0, 20.0));
+        let add = egui::Button::new("Add Object").min_size(vec2(ui.available_width(), FIELD_HEIGHT));
         ui.add_enabled_ui(has_room && !others.is_empty(), |ui| {
             egui::containers::menu::MenuButton::from_button(add).ui(ui, |ui| {
                 chrome::menu_rows(ui);
@@ -1644,7 +1613,6 @@ fn object_rows(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, objec
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
             icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(13.0)), icon, tint);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(6.0);
                 if icon_button(ui, Icon::Close, true, false, "Remove").clicked() {
                     app.edit_rig("Change objects", |scene, _| modifiers::remove_object(scene, index, object));
                 }
@@ -1659,7 +1627,7 @@ fn object_rows(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, objec
 fn ragdoll_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, ragdoll: Ragdoll) {
     prop_row(ui, "Gravity", |ui| {
         let mut gravity = ragdoll.gravity;
-        ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(30.0);
+        ui.spacing_mut().slider_width = (ui.available_width() - 50.0).max(30.0);
         theme::sunken(ui);
         if ui.add(Slider::new(&mut gravity, 0.0..=500.0).clamping(SliderClamping::Edits).max_decimals(1)).changed() {
             app.touch_rig("Change Ragdoll", |scene| with_ragdoll(scene, index, |r| r.gravity = gravity.max(0.0)));
@@ -1683,7 +1651,7 @@ fn spring_properties(app: &mut KayeApp, ui: &mut Ui, bone: BoneId, spring: Sprin
     ];
     for (label, mut value, most, set) in rows {
         prop_row(ui, label, |ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(30.0);
+            ui.spacing_mut().slider_width = (ui.available_width() - 50.0).max(30.0);
             theme::sunken(ui);
             if ui.add(egui::Slider::new(&mut value, 0.0..=most).clamping(SliderClamping::Edits).max_decimals(2)).changed() {
                 app.touch_springs(bone, |spring| set(spring, value));
@@ -1752,7 +1720,7 @@ fn limit_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, limit: Limit) 
                 app.touch_rig("Change Limit", |scene| with_limit(scene, index, |l| l.axes[axis] = used));
             }
             let (mut low, mut high) = (limit.min[axis], limit.max[axis]);
-            let width = ((ui.available_width() - 6.0) * 0.5).max(30.0);
+            let width = ((ui.available_width() - 4.0) * 0.5).max(30.0);
             theme::sunken(ui);
             ui.add_enabled_ui(used, |ui| {
                 if ui.add_sized([width, 20.0], DragValue::new(&mut low).range(-360.0..=high).speed(0.5).suffix("\u{b0}").max_decimals(1)).changed() {

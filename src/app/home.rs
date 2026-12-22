@@ -1,21 +1,20 @@
 //! The page Kaye opens on: start something new, or pick up a recent file or a backup.
-//! The layout follows Photoshop's home screen, in Kaye's own colors.
+//! What to do is down the left, and the files take the rest.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextWrapping};
-use egui::{Align, CentralPanel, Color32, ColorImage, CursorIcon, FontId, Frame, Galley, Layout, Margin, Panel, Rect, Response, RichText, ScrollArea, Sense, TextureHandle, TextureId, TextureOptions, Ui, Vec2, pos2, vec2};
+use egui::{CentralPanel, Color32, ColorImage, FontId, Frame, Galley, Margin, Panel, Rect, Response, RichText, ScrollArea, Sense, TextureHandle, TextureId, TextureOptions, Ui, Vec2, pos2, vec2};
 
 use super::icons::{self, Icon};
 use super::{KayeApp, Leave, chrome, theme, viewport};
 use crate::library::{self, Backup, Recent};
-use crate::settings::{self, Action};
+use crate::settings;
 
-const HEADER_HEIGHT: f32 = 44.0;
-const SIDEBAR_WIDTH: f32 = 216.0;
-const ROW_HEIGHT: f32 = 30.0;
+const SIDEBAR_WIDTH: f32 = 200.0;
+const ROW_HEIGHT: f32 = 26.0;
 const CARD_WIDTH: f32 = 178.0;
 const CARD_PICTURE: f32 = 134.0;
 const CARD_HEIGHT: f32 = CARD_PICTURE + 42.0;
@@ -69,11 +68,10 @@ impl Home {
 }
 
 pub fn panel(app: &mut KayeApp, ui: &mut Ui) {
-    header(app, ui);
     Panel::left("home_sidebar")
         .exact_size(SIDEBAR_WIDTH)
         .resizable(false)
-        .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(12, 18)))
+        .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(8, 10)))
         .show(ui, |ui| sidebar(app, ui));
     CentralPanel::default().frame(Frame::new().fill(theme::panel_deep())).show(ui, |ui| {
         let area = ui.max_rect();
@@ -92,17 +90,6 @@ pub fn panel(app: &mut KayeApp, ui: &mut Ui) {
     });
 }
 
-fn header(app: &mut KayeApp, ui: &mut Ui) {
-    Panel::top("home_header").exact_size(HEADER_HEIGHT).frame(chrome::bar_frame(theme::header(), 12, 0)).show(ui, |ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let tip = app.tip(Action::Preferences);
-            if chrome::icon_button(ui, Icon::Settings, true, app.prefs_open, &tip).clicked() {
-                app.prefs_open = !app.prefs_open;
-            }
-        });
-    });
-}
-
 fn sidebar(app: &mut KayeApp, ui: &mut Ui) {
     ui.spacing_mut().item_spacing.y = 2.0;
     let ctx = ui.ctx().clone();
@@ -116,49 +103,42 @@ fn sidebar(app: &mut KayeApp, ui: &mut Ui) {
     if side_row(ui, Icon::Import, "Import Rig", false).clicked() {
         app.open_import_dialog(&ctx);
     }
-    if !app.scene.is_empty() && side_row(ui, Icon::StepBack, "Back to Project", false).clicked() {
+    if !app.scene.is_empty() && side_row(ui, Icon::CaretLeft, "Back to Project", false).clicked() {
         app.home.open = false;
     }
-    ui.add_space(10.0);
+    ui.add_space(8.0);
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0, theme::field()));
-    ui.add_space(10.0);
-    if side_row(ui, Icon::Home, "Home", app.home.section == Section::Recent).clicked() {
-        app.home.section = Section::Recent;
-    }
-    ui.add_space(14.0);
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(RichText::new("FILES").small().color(theme::text_faint()));
-    });
-    ui.add_space(4.0);
-    if side_row(ui, Icon::Reset, "Backups", app.home.section == Section::Backups).clicked() {
-        app.home.section = Section::Backups;
+    ui.painter().hline(line.x_range(), ui.painter().round_to_pixel_center(line.center().y), egui::Stroke::new(1.0, theme::toggled()));
+    ui.add_space(8.0);
+    for (section, icon, label) in [(Section::Recent, Icon::File, "Recent"), (Section::Backups, Icon::Reset, "Backups")] {
+        if side_row(ui, icon, label, app.home.section == section).clicked() {
+            app.home.section = section;
+        }
     }
 }
 
-/// The one colored control on the page, as New file is in the reference.
+/// The one colored control on the page.
 fn new_button(ui: &mut Ui) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT + 2.0), Sense::click());
     let fill = if response.hovered() { theme::lighter(theme::accent()) } else { theme::accent() };
     let painter = ui.painter();
     painter.rect_filled(rect, theme::RADIUS, fill);
-    painter.text(rect.center(), egui::Align2::CENTER_CENTER, "New", theme::strong_font(13.0), theme::on_accent());
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, "New", theme::strong_font(theme::TEXT_SIZE), theme::on_accent());
+    response
 }
 
 fn side_row(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     let painter = ui.painter();
     if active {
-        painter.rect_filled(rect, theme::RADIUS, theme::active_row());
+        painter.rect_filled(rect, theme::RADIUS, theme::toggled());
     } else if response.hovered() {
         painter.rect_filled(rect, theme::RADIUS, theme::header());
     }
     let color = if active || response.hovered() { theme::ink() } else { theme::text() };
-    icons::paint(painter, Rect::from_center_size(rect.left_center() + vec2(18.0, 0.0), Vec2::splat(16.0)), icon, color);
-    painter.text(rect.left_center() + vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.0), color);
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    icons::paint(painter, Rect::from_center_size(rect.left_center() + vec2(16.0, 0.0), Vec2::splat(16.0)), icon, color);
+    painter.text(rect.left_center() + vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, label, theme::font(), color);
+    response
 }
 
 fn heading(ui: &mut Ui, text: &str) {
@@ -167,7 +147,7 @@ fn heading(ui: &mut Ui, text: &str) {
 }
 
 fn nothing_here(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.5).color(theme::text_dim()));
+    ui.label(RichText::new(text).color(theme::text_dim()));
 }
 
 /// One line of text cut off with an ellipsis once it's wider than `width`.
@@ -219,11 +199,11 @@ fn card(ui: &mut Ui, file: &Recent, picture: Option<TextureId>, now: u64) -> Res
         icons::paint(painter, Rect::from_center_size(tile.center(), Vec2::splat(44.0)), Icon::Rig, theme::rig_icon());
     }
     let name_color = if hovered { theme::ink() } else { theme::text() };
-    let name = one_line(ui, file.name(), FontId::proportional(12.5), name_color, CARD_WIDTH);
+    let name = one_line(ui, file.name(), theme::font(), name_color, CARD_WIDTH);
     ui.painter().galley(tile.left_bottom() + vec2(0.0, 8.0), name, name_color);
     let when = library::time_ago(file.opened, now);
-    ui.painter().text(tile.left_bottom() + vec2(0.0, 26.0), egui::Align2::LEFT_TOP, when, FontId::proportional(11.0), theme::text_faint());
-    chrome::tooltip(response, &file.path.to_string_lossy()).on_hover_cursor(CursorIcon::PointingHand)
+    ui.painter().text(tile.left_bottom() + vec2(0.0, 26.0), egui::Align2::LEFT_TOP, when, theme::small_font(), theme::text_faint());
+    chrome::tooltip(response, &file.path.to_string_lossy())
 }
 
 fn backups_section(app: &mut KayeApp, ui: &mut Ui) -> Option<PathBuf> {
@@ -259,12 +239,12 @@ fn backup_row(ui: &mut Ui, backup: &Backup, index: usize, now: u64) -> Response 
     let color = if hovered { theme::ink() } else { theme::text() };
     icons::paint(painter, Rect::from_center_size(rect.left_center() + vec2(16.0, 0.0), Vec2::splat(15.0)), Icon::File, theme::text_dim());
     let room = (rect.width() - WHEN_FROM_RIGHT - 170.0).max(60.0);
-    let name = one_line(ui, backup.name.clone(), FontId::proportional(12.5), color, room);
+    let name = one_line(ui, backup.name.clone(), theme::font(), color, room);
     let at = rect.left_center() + vec2(34.0, -name.size().y * 0.5);
     let painter = ui.painter();
     painter.galley(at, name, color);
-    let dim = FontId::proportional(12.0);
+    let dim = theme::font();
     painter.text(rect.right_center() - vec2(WHEN_FROM_RIGHT, 0.0), egui::Align2::RIGHT_CENTER, library::time_ago(backup.made, now), dim.clone(), theme::text_dim());
     painter.text(rect.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, library::size_text(backup.size), dim, theme::text_faint());
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    response
 }

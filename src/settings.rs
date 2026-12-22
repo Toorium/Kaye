@@ -71,8 +71,6 @@ pub struct InterfaceSettings {
     pub ui_scale: f32,
     pub tooltips: bool,
     pub show_fps: bool,
-    /// The shelf's tab, kept from one run to the next.
-    pub shelf_tab: ShelfTab,
 }
 
 impl Default for InterfaceSettings {
@@ -81,31 +79,6 @@ impl Default for InterfaceSettings {
             ui_scale: 1.0,
             tooltips: true,
             show_fps: false,
-            shelf_tab: ShelfTab::Animation,
-        }
-    }
-}
-
-/// The shelf's tabs, each a row of tools for one kind of work, as Maya's shelf has.
-/// Saving and opening stay in the File menu, which the owner preferred to a tab.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ShelfTab {
-    #[default]
-    Animation,
-    Modifiers,
-    Objects,
-    View,
-}
-
-impl ShelfTab {
-    pub const ALL: [ShelfTab; 4] = [ShelfTab::Animation, ShelfTab::Modifiers, ShelfTab::Objects, ShelfTab::View];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ShelfTab::Animation => "Animation",
-            ShelfTab::Modifiers => "Modifiers",
-            ShelfTab::Objects => "Objects",
-            ShelfTab::View => "View",
         }
     }
 }
@@ -133,10 +106,10 @@ impl Default for ThemeSettings {
         Self {
             accent: [0xF3, 0x6B, 0x70],
             accent_soft: [0xFF, 0xA8, 0xA3],
-            panel: [0x44, 0x44, 0x44],
+            panel: [0x42, 0x42, 0x42],
             header: [0x4B, 0x4B, 0x4B],
-            field: [0x5D, 0x5D, 0x5D],
-            text: [0xC8, 0xC8, 0xC8],
+            field: [0x54, 0x54, 0x54],
+            text: [0xE6, 0xE6, 0xE6],
             background_image: None,
             image_opacity: 1.0,
             panel_opacity: 1.0,
@@ -447,7 +420,7 @@ impl StartupMarker {
 }
 
 /// The default look this build ships with.
-const CURRENT_LOOK: u32 = 3;
+const CURRENT_LOOK: u32 = 4;
 
 /// Moves a value to the new default only if it's still the old one.
 fn follow_default<T: PartialEq>(value: &mut T, old: T, new: T) {
@@ -507,6 +480,13 @@ impl Settings {
         if self.look < 3 {
             // Part Colors was off by default, which hid every texture on a new install.
             follow_default(&mut self.viewport.part_colors, false, true);
+        }
+        if self.look < 4 {
+            // Kaye's own interface, after the one modeled on Maya's.
+            let (theme, new_theme) = (&mut self.theme, ThemeSettings::default());
+            follow_default(&mut theme.panel, [0x44, 0x44, 0x44], new_theme.panel);
+            follow_default(&mut theme.field, [0x5D, 0x5D, 0x5D], new_theme.field);
+            follow_default(&mut theme.text, [0xC8, 0xC8, 0xC8], new_theme.text);
         }
         self.look = CURRENT_LOOK;
         self
@@ -788,6 +768,16 @@ mod tests {
         assert_eq!(partial.interface.ui_scale, 1.5);
         assert!(partial.interface.tooltips);
         assert_eq!(partial.viewport, ViewportSettings::default());
+    }
+
+    #[test]
+    fn an_older_file_moves_to_the_new_look_and_keeps_chosen_colors() {
+        let old = r#"{"look":3,"interface":{"shelf_tab":"View"},"theme":{"accent":[243,107,112],"panel":[68,68,68],"field":[93,93,93],"text":[10,20,30]}}"#;
+        let settings = serde_json::from_str::<Settings>(old).unwrap().upgraded();
+        let new = ThemeSettings::default();
+        assert_eq!((settings.theme.panel, settings.theme.field), (new.panel, new.field), "these were only ever the defaults");
+        assert_eq!(settings.theme.text, [10, 20, 30], "this was picked");
+        assert_eq!(settings.look, CURRENT_LOOK);
     }
 
     #[test]

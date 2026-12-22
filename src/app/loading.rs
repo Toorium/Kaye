@@ -3,7 +3,7 @@
 //! any big load after that. A load has to run a moment before the loop shows, since a
 //! flash would be worse than the wait.
 //!
-//! The `.bin` files are made by `examples/pack_loader.rs`. Only the frame on screen is
+//! The `.bin` files are made by `scripts/render-logo-animations.py`. Only the frame on screen is
 //! ever decoded, so an animation costs one small texture and nothing while hidden.
 
 use std::time::Instant;

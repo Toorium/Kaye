@@ -2,7 +2,7 @@
 //! a bigger one on each key. Picking up a key's dot goes to its frame and moves the bone
 //! there, with the path following along.
 
-use egui::{FontId, Painter, Pos2, Rect, Stroke, vec2};
+use egui::{Painter, Pos2, Rect, Stroke, vec2};
 
 use super::{KayeApp, Selection, graph, theme, viewport};
 use crate::animation::{Animation, FrameNumber};
@@ -136,7 +136,7 @@ pub fn paint(app: &KayeApp, painter: &Painter, rect: Rect) {
         }
         if let Some((dot, at)) = dots.into_iter().find(|(dot, _)| Some(*dot) == hot) {
             painter.circle_filled(at, 5.0, gizmo::hot_color());
-            viewport::overlay_text(painter, at + vec2(9.0, -20.0), dot.frame.to_string(), FontId::proportional(12.0), theme::overlay());
+            viewport::overlay_text(painter, at + vec2(9.0, -20.0), dot.frame.to_string(), theme::font(), theme::overlay());
         }
     }
 }

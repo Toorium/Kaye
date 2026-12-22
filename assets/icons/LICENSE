@@ -1,3 +1,28 @@
+Kaye's icons are its own, and are covered by the LICENSE file at the top of the project.
+These ones, which only the old copies in backups/ load, are from Phosphor Icons and
+stay under the license below:
+
+    chart-line.svg
+    circle-half.svg
+    crosshair-simple.svg
+    floppy-disk.svg
+    folder-open.svg
+    frame-corners.svg
+    globe-simple.svg
+    hand-grabbing.svg
+    key.svg
+    palette.svg
+    person-simple-walk.svg
+    rows.svg
+    square.svg
+    stack.svg
+    tree-structure.svg
+    tree-view.svg
+    upload-simple.svg
+    wrench.svg
+
+------------------------------------------------------------------------------
+
 MIT License
 
 Copyright (c) 2023 Phosphor Icons

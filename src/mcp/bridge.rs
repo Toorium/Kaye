@@ -1,7 +1,7 @@
 //! `kaye --mcp`, what an AI app starts. It speaks MCP over standard input and output, and
 //! hands each tool call to the open Kaye window, see `mcp`. It keeps one connection to the
 //! window, made as soon as the AI app says hello and made again whenever the window comes
-//! back, so the window's status bar can show who's connected.
+//! back, so the window's top bar can show who's connected.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};

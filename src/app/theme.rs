@@ -17,6 +17,10 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// The size of ordinary text, and of the quieter text beside it.
+pub const TEXT_SIZE: f32 = 12.5;
+pub const SMALL_SIZE: f32 = 11.5;
+
 /// Corner rounding shared by every control.
 pub const RADIUS: u8 = 2;
 /// Corner rounding of joined groups and menus.
@@ -86,7 +90,7 @@ macro_rules! ui_colors {
 ui_colors! {
     Window, "window", "Borders", "Panels", "The lines between panels, and around windows and menus.";
     PanelDeep, "panel_deep", "Lists", "Panels", "Behind the Workspace, the timeline's tracks and other lists.";
-    Section, "section", "Section Headers", "Panels", "The bars at the top of each part of Properties.";
+    Section, "section", "Section Headers", "Panels", "Bars that hold a title, such as a name over a list.";
     RowAlt, "row_alt", "Alternate Rows", "Panels", "Every other row in a list, so long lists are easy to follow.";
     ArtBackdrop, "art_backdrop", "Behind Artwork", "Panels", "Behind white pictures, such as the logo and the help art.";
     FieldHover, "field_hover", "Buttons Under Mouse", "Buttons and Fields", "A button while the mouse is over it.";
@@ -101,8 +105,8 @@ ui_colors! {
     Link, "link", "Links", "Text", "Text that opens a web page.";
     SelectedRow, "selected_row", "Selected Rows", "Selection", "Rows picked in the Workspace and other lists.";
     ActiveRow, "active_row", "Active Row", "Selection", "The row picked last, which the other panels show.";
-    AnimatedField, "animated_field", "Animated Values", "Keys", "A value with keys, on a frame between them.";
-    KeyedField, "keyed_field", "Keyed Values", "Keys", "A value on a frame where it has a key.";
+    AnimatedField, "animated_field", "Animated Values", "Keys", "The diamond beside a value with keys, on a frame between them.";
+    KeyedField, "keyed_field", "Keyed Values", "Keys", "The diamond beside a value on a frame where it has a key.";
     Record, "record", "Auto Key On", "Keys", "The Auto Key button while it's recording.";
     ExtremeKey, "extreme_key", "Extremes", "Keys", "Keys on the timeline marked as extremes.";
     BreakdownKey, "breakdown_key", "Breakdowns", "Keys", "Keys on the timeline marked as breakdowns.";
@@ -116,7 +120,7 @@ ui_colors! {
     OnionIcon, "onion_icon", "Onion Skins", "Icons", "The icon of an onion skin.";
     SoundIcon, "sound_icon", "Sounds", "Icons", "The icon of a sound, and its strip on the timeline.";
     Overlay, "overlay", "Text Over the View", "3D View", "Labels and icons drawn over the 3D view.";
-    ActivePanel, "active_panel", "Active Panel Outline", "3D View", "The thin line around the 3D view.";
+    ActivePanel, "active_panel", "Outline", "3D View", "The thin line around the 3D view.";
     AxisX, "axis_x", "X Axis", "3D View", "The X handle, the X curve on the Graph tab, and X on the axis gizmo.";
     AxisY, "axis_y", "Y Axis", "3D View", "The Y handle, curve and axis.";
     AxisZ, "axis_z", "Z Axis", "3D View", "The Z handle, curve and axis.";
@@ -236,12 +240,13 @@ pub fn field_hover() -> Color32 {
 pub fn field_active() -> Color32 {
     colors().get(UiColor::FieldActive)
 }
-// A field's color says how its value relates to the keys, as in Maya's Channel Box.
-/// A field on an animated value, on a frame with no key: dusty pink.
+// The diamond beside a value says how it relates to the keys: filled on a frame with one,
+// hollow between them, and hollow and faint for a value with no keys at all.
+/// The diamond of an animated value, on a frame with no key.
 pub fn animated_field() -> Color32 {
     colors().get(UiColor::AnimatedField)
 }
-/// A field on a frame with a key: red.
+/// The diamond of a value on a frame with a key.
 pub fn keyed_field() -> Color32 {
     colors().get(UiColor::KeyedField)
 }
@@ -327,11 +332,14 @@ pub fn raised(ui: &mut Ui) {
     w.open.weak_bg_fill = c.get(UiColor::FieldHover);
 }
 
-/// Makes the number fields and drop-downs that follow in this `ui` dark and sunken,
-/// which is how Maya tells a value from a button.
+/// Makes the number fields and drop-downs that follow in this `ui` dark and sunken, so a
+/// value never looks like a button.
 pub fn sunken(ui: &mut Ui) {
     let c = colors();
     let w = &mut ui.visuals_mut().widgets;
+    // The first of these is a slider's rail and a checkbox's box.
+    w.inactive.bg_fill = c.get(UiColor::Well);
+    w.hovered.bg_fill = c.get(UiColor::WellHover);
     w.inactive.weak_bg_fill = c.get(UiColor::Well);
     w.hovered.weak_bg_fill = c.get(UiColor::WellHover);
     w.active.weak_bg_fill = c.get(UiColor::WellHover);
@@ -341,7 +349,17 @@ pub fn sunken(ui: &mut Ui) {
 /// The font family behind `strong_font`.
 const STRONG: &str = "strong";
 
-/// Tahoma Bold for titles, since egui's `strong` only changes a text's color.
+/// Ordinary text.
+pub fn font() -> FontId {
+    FontId::proportional(TEXT_SIZE)
+}
+
+/// Text that's there to be glanced at, such as what kind of thing a name belongs to.
+pub fn small_font() -> FontId {
+    FontId::proportional(SMALL_SIZE)
+}
+
+/// The bold font for titles, since egui's `strong` only changes a text's color.
 pub fn strong_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(STRONG.into()))
 }
@@ -370,10 +388,8 @@ fn build(theme: &ThemeSettings, tooltips: bool) -> Colors {
     let contrast = if brightness(panel) > 380 { Color32::BLACK } else { Color32::WHITE };
     // Light panels need far less darkening to read as a step down.
     let light_theme = contrast == Color32::BLACK;
-    // Tinted fills have to be light to stay readable under dark text.
-    let dark_text = brightness(text) <= 380;
-    let panel_deep = mix(panel, Color32::BLACK, if light_theme { 0.07 } else { 0.37 });
-    let well = if light_theme { mix(panel, Color32::WHITE, 0.6) } else { panel_deep };
+    let panel_deep = mix(panel, Color32::BLACK, if light_theme { 0.07 } else { 0.35 });
+    let well = if light_theme { mix(panel, Color32::WHITE, 0.6) } else { mix(panel, Color32::BLACK, 0.29) };
     let luma = 0.2126 * accent.r() as f32 + 0.7152 * accent.g() as f32 + 0.0722 * accent.b() as f32;
     let mut rest = [Color32::BLACK; UI_COLOR_COUNT];
     for color in UiColor::ALL {
@@ -381,26 +397,26 @@ fn build(theme: &ThemeSettings, tooltips: bool) -> Colors {
         rest[*color as usize] = match color {
             Window => mix(panel, Color32::BLACK, if light_theme { 0.2 } else { 0.63 }),
             PanelDeep => panel_deep,
-            Section => field,
+            Section => opaque(theme.header),
             RowAlt => mix(panel_deep, contrast, 0.022),
             ArtBackdrop => rgb(0x2B, 0x2B, 0x2B),
             FieldHover => mix(field, contrast, 0.09),
             FieldActive => mix(field, contrast, 0.17),
             Well => well,
             WellHover => mix(well, contrast, 0.06),
-            Toggled => mix(field, accent, 0.26),
+            // Plain, so the accent is only ever the tool in use, what's picked and the playhead.
+            Toggled => mix(field, contrast, 0.06),
             Ink => mix(text, contrast, 0.6),
-            TextDim => mix(text, panel, 0.1),
-            TextFaint => mix(text, panel, 0.2),
+            TextDim => mix(text, panel, 0.25),
+            TextFaint => mix(text, panel, 0.35),
             OnAccent => if luma > 100.0 { rgb(0x14, 0x14, 0x14) } else { rgb(0xF2, 0xF2, 0xF2) },
             // A light accent is unreadable on light panels, so links go dark there.
             Link => if light_theme { mix(accent, Color32::BLACK, 0.45) } else { accent_soft },
             SelectedRow => mix(panel_deep, accent, 0.3),
             ActiveRow => mix(panel_deep, accent, 0.5),
-            // Each keeps at least 4.5:1 against `ink`, which is what's drawn on them.
-            AnimatedField => if dark_text { rgb(0xF0, 0xC8, 0xC8) } else { rgb(0x75, 0x47, 0x4B) },
-            KeyedField => if dark_text { rgb(0xE8, 0x90, 0x90) } else { rgb(0xA3, 0x3B, 0x3B) },
-            Record => rgb(0xD0, 0x3A, 0x3A),
+            AnimatedField => mix(text, panel, 0.12),
+            KeyedField => mix(text, contrast, 0.6),
+            Record => rgb(0xE5, 0x57, 0x5B),
             Warning => rgb(0xE9, 0xB9, 0x4A),
             Error => rgb(0xEF, 0x5B, 0x5B),
             RigIcon => rgb(0xF0, 0xA8, 0x60),
@@ -413,7 +429,8 @@ fn build(theme: &ThemeSettings, tooltips: bool) -> Colors {
             ExtremeKey => rgb(0xF2, 0xC1, 0x4E),
             BreakdownKey => rgb(0x6F, 0xB4, 0xEA),
             Overlay => rgb(0xEC, 0xEC, 0xEC),
-            ActivePanel => rgb(0xC4, 0xC4, 0xC4),
+            // The same line as between the panels, so the view has no frame of its own.
+            ActivePanel => mix(panel, Color32::BLACK, if light_theme { 0.2 } else { 0.63 }),
             AxisX => rgb(232, 72, 84),
             AxisY => rgb(130, 201, 60),
             AxisZ => rgb(64, 148, 235),
@@ -447,10 +464,11 @@ pub fn apply_settings(ctx: &egui::Context, theme: &ThemeSettings, tooltips: bool
         v.window_stroke = Stroke::new(1.0, c.get(Window));
         v.hyperlink_color = c.get(Link);
         v.selection.bg_fill = c.get(Toggled);
-        v.selection.stroke = Stroke::new(1.0, c.accent);
+        // The text of a picked entry, and the line around a box being typed in.
+        v.selection.stroke = Stroke::new(1.0, c.get(Ink));
         v.text_cursor.stroke = Stroke::new(1.5, c.accent_soft);
 
-        // Controls are flat fills with no outline, as in Maya.
+        // Controls are flat fills with no outline.
         let w = &mut v.widgets;
         w.noninteractive.bg_fill = c.panel;
         w.noninteractive.weak_bg_fill = c.panel;
@@ -480,9 +498,9 @@ pub fn apply(ctx: &egui::Context) {
     load_system_fonts(ctx);
     ctx.all_styles_mut(|style| {
         style.text_styles = [
-            (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
-            (TextStyle::Body, FontId::new(12.0, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(12.0, FontFamily::Proportional)),
+            (TextStyle::Small, small_font()),
+            (TextStyle::Body, font()),
+            (TextStyle::Button, font()),
             (TextStyle::Heading, FontId::new(14.0, FontFamily::Proportional)),
             (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
         ]
@@ -527,28 +545,32 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
-/// Tahoma, chosen by the owner for its desktop-tool look. Kaye still works with the
-/// bundled font when a file is missing, and titles fall back to regular.
+/// Arial, which every Windows and Mac has. The redesign was drawn in Arimo, an open font made
+/// to the same measurements. Kaye still works with the bundled font when a file is missing,
+/// and titles fall back to regular.
 fn load_system_fonts(ctx: &egui::Context) {
+    #[cfg(target_os = "macos")]
+    const FILES: [&str; 2] = ["/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"];
+    #[cfg(not(target_os = "macos"))]
+    const FILES: [&str; 2] = ["C:/Windows/Fonts/arial.ttf", "C:/Windows/Fonts/arialbd.ttf"];
+
     let mut fonts = egui::FontDefinitions::default();
     let mut load = |name: &str, path: &str| {
         let Ok(bytes) = std::fs::read(path) else {
             return false;
         };
-        // Tahoma's metrics leave it about a pixel high in egui's boxes.
-        let tweak = egui::FontTweak { y_offset_factor: 0.06, ..Default::default() };
-        fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes).tweak(tweak)));
+        fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
         true
     };
-    let regular = load("tahoma", "C:/Windows/Fonts/tahoma.ttf");
-    let bold = load("tahoma bold", "C:/Windows/Fonts/tahomabd.ttf");
+    let regular = load("arial", FILES[0]);
+    let bold = load("arial bold", FILES[1]);
     let family = fonts.families.entry(FontFamily::Proportional).or_default();
     if regular {
-        family.insert(0, "tahoma".to_owned());
+        family.insert(0, "arial".to_owned());
     }
     let mut strong = family.clone();
     if bold {
-        strong.insert(0, "tahoma bold".to_owned());
+        strong.insert(0, "arial bold".to_owned());
     }
     fonts.families.insert(FontFamily::Name(STRONG.into()), strong);
     ctx.set_fonts(fonts);

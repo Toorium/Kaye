@@ -1,9 +1,9 @@
 //! The Preferences window. Settings apply as they change and
 //! save themselves.
 
-use egui::{Align, Align2, CentralPanel, ComboBox, FontId, Frame, Layout, Margin, Panel, RichText, ScrollArea, Sense, Slider, Ui, Vec2, vec2};
+use egui::{Align, Align2, CentralPanel, Frame, Layout, Margin, Panel, RichText, ScrollArea, Sense, Slider, Ui, Vec2, vec2};
 
-use super::{KayeApp, theme};
+use super::{KayeApp, chrome, theme};
 use crate::animation::{EaseStyle, HandleType, Smoothing};
 use crate::settings::{
     Action, AnimationSettings, GraphicsApi, ImageFit, InterfaceSettings, KeyCombo, KeyMap, LightingSettings, NavigationSettings, Rgb, Shading, SystemSettings,
@@ -62,14 +62,18 @@ pub struct PrefsState {
 
 pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
     let mut open = app.prefs_open;
+    let mut closed = false;
     egui::Window::new("Preferences")
         .open(&mut open)
-        .collapsible(false)
-        .fixed_size([760.0, 540.0])
+        .title_bar(false)
+        .fixed_size([760.0, 560.0])
         .pivot(Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
         .frame(Frame::window(&ctx.global_style()).inner_margin(Margin::same(0)))
         .show(ctx, |ui| {
+            Panel::top("prefs_title").exact_size(chrome::STRIP_HEIGHT).show_separator_line(false).frame(Frame::new()).show(ui, |ui| {
+                closed = chrome::window_title(ui, "Preferences");
+            });
             Panel::left("prefs_tabs")
                 .exact_size(128.0)
                 .resizable(false)
@@ -98,8 +102,8 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
                 });
             });
         });
-    app.prefs_open = open;
-    if !open {
+    app.prefs_open = open && !closed;
+    if !app.prefs_open {
         app.prefs.capturing = None;
     }
     capture_key(app, ctx);
@@ -111,7 +115,7 @@ fn tabs(app: &mut KayeApp, ui: &mut Ui) {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
         let active = app.prefs.tab == tab;
         if active {
-            ui.painter().rect_filled(rect, theme::RADIUS, theme::active_row());
+            ui.painter().rect_filled(rect, theme::RADIUS, theme::toggled());
         } else if response.hovered() {
             ui.painter().rect_filled(rect, theme::RADIUS, theme::header());
         }
@@ -119,7 +123,7 @@ fn tabs(app: &mut KayeApp, ui: &mut Ui) {
             rect.left_center() + vec2(9.0, 0.0),
             Align2::LEFT_CENTER,
             tab.label(),
-            FontId::proportional(12.5),
+            theme::font(),
             if active { theme::ink() } else { theme::text_dim() },
         );
         if response.clicked() {
@@ -131,7 +135,7 @@ fn tabs(app: &mut KayeApp, ui: &mut Ui) {
 
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(10.0);
-    ui.label(RichText::new(text).font(theme::strong_font(12.5)).color(theme::text()));
+    ui.label(RichText::new(text).font(theme::strong_font(theme::TEXT_SIZE)).color(theme::text()));
     ui.add_space(1.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(rect.x_range(), rect.center().y, egui::Stroke::new(1.0, theme::header()));
@@ -146,7 +150,7 @@ fn row<R>(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui) -> R) -> R {
             rect.right_center(),
             Align2::RIGHT_CENTER,
             label,
-            FontId::proportional(12.0),
+            theme::font(),
             theme::text_dim(),
         );
         ui.add_space(8.0);
@@ -186,14 +190,18 @@ fn color(ui: &mut Ui, label: &str, value: &mut Rgb) {
     });
 }
 
+/// Kaye's arrow on a part that opens.
+fn caret(ui: &mut Ui, openness: f32, response: &egui::Response) {
+    chrome::paint_caret(ui.painter(), response.rect.center() - vec2(3.0, 0.0), openness > 0.5, theme::text());
+}
+
 /// A row of options side by side, for short choices.
 fn choice<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: &mut T, options: &[(T, &str)]) {
     row(ui, label, |ui| {
-        ui.spacing_mut().item_spacing.x = 1.0;
-        for (option, name) in options {
-            if ui.selectable_label(*value == *option, *name).clicked() {
-                *value = *option;
-            }
+        let names: Vec<&str> = options.iter().map(|(_, name)| *name).collect();
+        let set = options.iter().position(|(option, _)| option == value);
+        if let Some(picked) = chrome::choices(ui, &names, set, None) {
+            *value = options[picked].0;
         }
     });
 }
@@ -294,7 +302,7 @@ fn all_colors(ui: &mut Ui, s: &mut ThemeSettings) {
     for group in groups {
         let changed = theme::UiColor::ALL.iter().filter(|c| c.group() == group && s.colors.contains_key(c.key())).count();
         let title = if changed == 0 { group.to_string() } else { format!("{group} ({changed} changed)") };
-        egui::CollapsingHeader::new(RichText::new(title).color(theme::text())).id_salt(("all_colors", group)).default_open(false).show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new(title).color(theme::text())).id_salt(("all_colors", group)).default_open(false).icon(caret).show(ui, |ui| {
             for color in theme::UiColor::ALL.iter().filter(|c| c.group() == group) {
                 row(ui, color.label(), |ui| {
                     let now = theme::current(*color);
@@ -393,7 +401,7 @@ fn animation(app: &mut KayeApp, ui: &mut Ui) {
     weight(ui, &format!("Free Rotate ({rotate} {rotate})"), &mut s.free_rotate_weight);
     heading(ui, "Curves");
     row(ui, "Default Interpolation", |ui| {
-        ComboBox::from_id_salt("default_style")
+        chrome::dropdown("default_style")
             .selected_text(s.default_style.label())
             .width(FIELD_WIDTH - 20.0)
             .height(340.0)
@@ -404,7 +412,7 @@ fn animation(app: &mut KayeApp, ui: &mut Ui) {
             });
     });
     row(ui, "Default Handle Type", |ui| {
-        ComboBox::from_id_salt("default_handle")
+        chrome::dropdown("default_handle")
             .selected_text(s.default_handle.label())
             .width(FIELD_WIDTH - 20.0)
             .show_ui(ui, |ui| {
@@ -552,7 +560,7 @@ fn system(app: &mut KayeApp, ui: &mut Ui) {
     let running = app.gpu_backend.clone();
     let ai_status = match (app.ai.port(), app.ai.clients(), &app.ai.problem) {
         (_, _, Some(problem)) => Some((problem.clone(), theme::warning())),
-        (Some(_), clients, _) if !clients.is_empty() => Some((format!("{} connected", clients.join(", ")), theme::accent())),
+        (Some(_), clients, _) if !clients.is_empty() => Some((format!("{} connected", clients.join(", ")), theme::text())),
         (Some(port), _, _) => Some((format!("Listening on 127.0.0.1:{port}, for this computer only"), theme::text_dim())),
         (None, _, _) => None,
     };
@@ -563,7 +571,7 @@ fn system(app: &mut KayeApp, ui: &mut Ui) {
     row(ui, "Device", |ui| ui.label(RichText::new(device).color(theme::text_dim())));
     row(ui, "Running On", |ui| ui.label(RichText::new(running).color(theme::text_dim())));
     row(ui, "Graphics API (After Restart)", |ui| {
-        ComboBox::from_id_salt("graphics_api")
+        chrome::dropdown("graphics_api")
             .selected_text(s.graphics_api.label())
             .width(FIELD_WIDTH - 20.0)
             .show_ui(ui, |ui| {

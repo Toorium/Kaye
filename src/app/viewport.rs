@@ -1,6 +1,6 @@
 //! The 3D view: its header, input handling, drawing and overlays.
 
-use egui::{Align, Align2, CentralPanel, Color32, ComboBox, DragValue, FontId, Frame, Layout, Panel, PointerButton, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Align, Align2, CentralPanel, Color32, DragValue, FontId, Frame, Layout, Panel, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use super::chrome::{self, icon_button};
 use super::icons::{self, Icon};
 use super::rig_mode::Mode;
-use super::{FrameShape, KayeApp, Selection, ToastKind, breakdown, paths, sets, theme};
+use super::{FrameShape, KayeApp, Selection, ToastKind, breakdown, paths, theme};
 use crate::camera::{ThroughView, ViewPreset};
 use crate::gizmo::{self, GizmoView, Handle, Space, axis_colors};
 use crate::assets::TextureData;
@@ -53,68 +53,70 @@ pub fn panel(app: &mut KayeApp, ui: &mut Ui, frame: &mut eframe::Frame) {
         theme::window()
     };
     CentralPanel::default().frame(Frame::new().fill(backdrop)).show(ui, |ui| {
-        Panel::top("viewport_header").exact_size(chrome::STRIP_HEIGHT).frame(chrome::strip_frame()).show(ui, |ui| header(app, ui));
         let rect = ui.available_rect_before_wrap();
         app.viewport_rect = rect;
         scene_view(app, ui, rect, frame);
     });
 }
 
-/// The 3D view's own menus, as on a Maya panel, and what affects how it's handled.
-fn header(app: &mut KayeApp, ui: &mut Ui) {
-    ui.horizontal_centered(|ui| {
-        egui::MenuBar::new().ui(ui, |ui| {
-            chrome::view_menu(app, ui);
-            chrome::shading_menu(app, ui);
-            chrome::show_menu(app, ui);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
-                view_drag(app, ui, Icon::Pan, "Pan", false);
-                view_drag(app, ui, Icon::Search, "Zoom", true);
-                ui.add_space(8.0);
-                ui.visuals_mut().button_frame = true;
-                theme::sunken(ui);
-                let mut space = app.view.space;
-                ComboBox::from_id_salt("transform_space").selected_text(space.label()).width(76.0).show_ui(ui, |ui| {
-                    for option in [Space::Global, Space::Local] {
-                        ui.selectable_value(&mut space, option, option.label());
-                    }
+/// The 3D view's own menus, and on the right what affects how things move in it.
+pub fn header(app: &mut KayeApp, ui: &mut Ui) {
+    Panel::top("viewport_header").exact_size(chrome::STRIP_HEIGHT).show_separator_line(false).frame(chrome::strip_frame()).show(ui, |ui| {
+        ui.horizontal_centered(|ui| {
+            chrome::menu_titles(ui, |ui| {
+                chrome::view_menu(app, ui);
+                chrome::shading_menu(app, ui);
+                chrome::show_menu(app, ui);
+                if app.mode == super::rig_mode::Mode::Animation {
+                    chrome::pose_menu(app, ui);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    space_picker(app, ui);
+                    snap_controls(app, ui);
                 });
-                app.view.space = space;
-                ui.add_space(8.0);
-                snap_controls(app, ui);
             });
         });
     });
 }
 
-/// The magnet that turns snapping on, and beside it the steps, as Studio shows its Move and
-/// Rotate increments. Laid out right to left, so the steps come first.
-fn snap_controls(app: &mut KayeApp, ui: &mut Ui) {
-    let v = &mut app.settings.viewport;
-    let mut steps = Vec::new();
-    if v.snap_move {
-        let unit = if (v.move_step - 1.0).abs() < 1e-6 { "stud" } else { "studs" };
-        steps.push(format!("{} {unit}", trim_number(v.move_step)));
-    }
-    if v.snap_rotate {
-        steps.push(format!("{}\u{b0}", trim_number(v.rotate_step)));
-    }
-    let summary = if steps.is_empty() { "Off".to_string() } else { steps.join("  ") };
-    let text = RichText::new(summary).color(if v.snap { theme::text() } else { theme::text_dim() });
-    ui.menu_button(text, |ui| {
-        chrome::menu_rows(ui);
+/// Whether the handles line up with the world or with what's selected.
+fn space_picker(app: &mut KayeApp, ui: &mut Ui) {
+    ui.scope(|ui| {
+        ui.visuals_mut().button_frame = true;
         theme::sunken(ui);
-        let v = &mut app.settings.viewport;
-        egui::Grid::new("snap_steps").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-            ui.checkbox(&mut v.snap_move, "Move");
-            ui.add_enabled(v.snap_move, DragValue::new(&mut v.move_step).range(0.01..=100.0).speed(0.05).suffix(" studs").max_decimals(3));
-            ui.end_row();
-            ui.checkbox(&mut v.snap_rotate, "Rotate");
-            ui.add_enabled(v.snap_rotate, DragValue::new(&mut v.rotate_step).range(0.1..=180.0).speed(0.5).suffix("\u{b0}").max_decimals(2));
-            ui.end_row();
+        ui.spacing_mut().interact_size.y = chrome::CONTROL_HEIGHT;
+        chrome::dropdown("transform_space").selected_text(app.view.space.label()).width(68.0).show_ui(ui, |ui| {
+            for option in [Space::Global, Space::Local] {
+                ui.selectable_value(&mut app.view.space, option, option.label());
+            }
         });
     });
+}
+
+/// The magnet that turns snapping on, and beside it how far a move and a turn go at a time,
+/// as Studio has its Move and Rotate increments. At 0 that one is off. Laid out right to left.
+fn snap_controls(app: &mut KayeApp, ui: &mut Ui) {
+    fn step(ui: &mut Ui, name: &str, on: &mut bool, step: &mut f32, most: f64, suffix: &'static str, speed: f64, width: f32) {
+        let mut value = if *on { *step } else { 0.0 };
+        let field = DragValue::new(&mut value)
+            .range(0.0..=most)
+            .speed(speed)
+            .custom_formatter(move |v, _| if v == 0.0 { "Off".to_string() } else { format!("{}{}", trim_number(v as f32), if suffix == " studs" && v == 1.0 { " stud" } else { suffix }) })
+            .custom_parser(|text| {
+                let number: String = text.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-')).collect();
+                if text.trim().eq_ignore_ascii_case("off") { Some(0.0) } else { number.parse().ok() }
+            });
+        if chrome::named_number(ui, name, field, width).changed() {
+            *on = value > 0.0;
+            if *on {
+                *step = value;
+            }
+        }
+    }
+    let v = &mut app.settings.viewport;
+    step(ui, "Turn", &mut v.snap_rotate, &mut v.rotate_step, 180.0, "\u{b0}", 0.5, 67.0);
+    step(ui, "Move", &mut v.snap_move, &mut v.move_step, 100.0, " studs", 0.05, 88.0);
     let tip = app.tip(Action::ToggleSnap);
     if chrome::icon_button(ui, Icon::Snap, true, app.settings.viewport.snap, &tip).clicked() {
         app.settings.viewport.snap = !app.settings.viewport.snap;
@@ -125,31 +127,6 @@ fn snap_controls(app: &mut KayeApp, ui: &mut Ui) {
 fn trim_number(value: f32) -> String {
     let text = format!("{value:.3}");
     text.trim_end_matches('0').trim_end_matches('.').to_string()
-}
-
-/// A button that's dragged to move the view, for anyone without a middle mouse button.
-fn view_drag(app: &mut KayeApp, ui: &mut Ui, icon: Icon, tip: &str, zoom: bool) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::drag());
-    let active = response.hovered() || response.dragged();
-    if active {
-        ui.painter().rect_filled(rect, theme::RADIUS, theme::field_hover());
-        ui.ctx().set_cursor_icon(if zoom { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::Grab });
-    }
-    let color = if active { theme::ink() } else { theme::text() };
-    icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(15.0)), icon, color);
-    if response.dragged() {
-        let nav = &app.settings.navigation;
-        let (delta, zoom_speed, pan_speed) = (response.drag_delta(), nav.zoom_speed, nav.pan_speed);
-        // Moving the view means leaving the camera, as in Blender.
-        app.camera_view.through = false;
-        app.camera.through = None;
-        if zoom {
-            app.camera.zoom((delta.y * 0.008 * zoom_speed).exp());
-        } else {
-            app.camera.pan(delta.x * pan_speed, delta.y * pan_speed, app.viewport_rect);
-        }
-    }
-    chrome::tooltip(response, tip);
 }
 
 fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Frame) {
@@ -217,7 +194,7 @@ fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Fr
     paint_labels(app, &painter, rect);
     if app.settings.interface.show_fps {
         let text = format!("{:.0} fps", 1.0 / dt.max(0.001));
-        overlay_text(&painter, rect.right_bottom() - vec2(52.0, 20.0), text, FontId::proportional(11.5), theme::overlay());
+        overlay_text(&painter, rect.right_bottom() - vec2(52.0, 20.0), text, theme::small_font(), theme::overlay());
         ctx.request_repaint();
     }
     if app.camera.through.is_none() {
@@ -229,7 +206,6 @@ fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Fr
     if app.scene.is_empty() {
         import_button(app, ui, rect);
     }
-    // Maya outlines the panel being worked in.
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0, theme::active_panel()), egui::StrokeKind::Inside);
 }
 
@@ -1623,17 +1599,17 @@ pub(super) fn overlay_text(painter: &egui::Painter, at: Pos2, text: String, font
     painter.galley(at, galley, color);
 }
 
-/// The view's name along the bottom edge, where Maya puts it, and a running readout
+/// The view's name along the bottom edge, and a running readout
 /// while something is being moved.
 fn paint_labels(app: &KayeApp, painter: &egui::Painter, rect: Rect) {
     let through = app.active_camera().filter(|_| app.camera.through.is_some());
     let name = through.map_or_else(|| app.camera.label().map(str::to_string), |camera| Some(app.scene.bones[camera].name.clone()));
     if let Some(name) = name {
-        let width = painter.layout_no_wrap(name.clone(), FontId::proportional(12.0), theme::overlay()).size().x;
-        overlay_text(painter, pos2(rect.center().x - width * 0.5, rect.bottom() - 21.0), name, FontId::proportional(12.0), theme::overlay());
+        let width = painter.layout_no_wrap(name.clone(), theme::font(), theme::overlay()).size().x;
+        overlay_text(painter, pos2(rect.center().x - width * 0.5, rect.bottom() - 21.0), name, theme::font(), theme::overlay());
     }
     if let Some(session) = &app.session {
-        overlay_text(painter, rect.left_top() + vec2(10.0, 8.0), session.readout(), FontId::proportional(12.0), theme::overlay());
+        overlay_text(painter, rect.left_top() + vec2(10.0, 8.0), session.readout(), theme::font(), theme::overlay());
     }
     breakdown::paint(app, painter, rect);
 }
@@ -1689,7 +1665,7 @@ fn axis_gizmo(app: &mut KayeApp, ui: &mut Ui, painter: &egui::Painter, rect: Rec
             painter.line_segment([center, ball.at], Stroke::new(2.0, color));
         }
         let name = ["X", "Y", "Z"][ball.axis];
-        let font = theme::strong_font(11.0);
+        let font = theme::strong_font(theme::SMALL_SIZE);
         if ball.positive || is_hot {
             let fill = if is_hot { theme::lighter(color) } else { color };
             painter.circle_filled(ball.at, AXIS_BALL, fill);
@@ -1728,7 +1704,7 @@ pub fn paint_toasts(app: &KayeApp, painter: &egui::Painter, rect: Rect) {
         };
         let galley = painter.layout(
             toast.text.clone(),
-            FontId::proportional(12.5),
+            theme::font(),
             color,
             (rect.width() - 60.0).max(120.0),
         );
@@ -1759,7 +1735,7 @@ fn import_button(app: &mut KayeApp, ui: &mut Ui, rect: Rect) {
         button.left_center() + vec2(33.0, 0.0),
         Align2::LEFT_CENTER,
         "Import Rig",
-        FontId::proportional(12.5),
+        theme::font(),
         theme::ink(),
     );
     if response.clicked() {
@@ -1810,9 +1786,6 @@ fn viewport_menu(app: &mut KayeApp, response: &egui::Response, rect: Rect, mouse
                 app.frame_selection();
                 ui.close();
             }
-        }
-        if sets::menu(app, ui) {
-            ui.separator();
         }
         if ui.button("Frame All").clicked() {
             app.frame_all();
@@ -1907,7 +1880,6 @@ pub fn bone_menu(app: &mut KayeApp, ui: &mut Ui) {
         if !app.onion_rigs().is_empty() {
             onion_items(app, ui);
         }
-        sets::menu(app, ui);
         ui.separator();
     }
     if let Some(bone) = selected.filter(|b| app.scene.bones[*b].kind.is_joint()) {

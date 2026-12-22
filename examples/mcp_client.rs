@@ -105,7 +105,7 @@ async fn drive(exe: &Path, port: u16, folder: &Path, window: &mut Child) -> usiz
     bridge.args(["--mcp", "--port", &port.to_string()]);
     let transport = TokioChildProcess::new(bridge).expect("the bridge didn't start");
     let mut info = ClientConfig::default();
-    // Named as Claude Code names itself, so the status bar's label for it is tested too.
+    // Named as Claude Code names itself, so the top bar's label for it is tested too.
     info.client_info = Implementation::new("claude-code", "test");
     let client = info.serve(transport).await.expect("the bridge didn't answer");
 

@@ -1,10 +1,10 @@
 //! The popup that asks for a Roblox Open Cloud key. It comes up at launch for as long as
 //! there isn't one, since rigs stay grey boxes without it.
 
-use egui::{Align, Button, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Modal, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2, pos2, vec2};
+use egui::{CornerRadius, FontId, Frame, Id, Key, Margin, Modal, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2, pos2, vec2};
 
 use super::loading::PlayOnce;
-use super::{KayeApp, theme};
+use super::{KayeApp, chrome, theme};
 
 /// Where Roblox makes API keys, on the API Keys tab.
 const API_KEYS_PAGE: &str = "https://create.roblox.com/dashboard/credentials?activeTab=ApiKeysTab";
@@ -66,9 +66,9 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
         ui.painter().rect_filled(band, CornerRadius { nw: top, ne: top, sw: 0, se: 0 }, theme::art_backdrop());
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         ui.painter().image(art, Rect::from_center_size(band.center(), vec2(art_height * 2.0, art_height)), uv, egui::Color32::WHITE);
-        Frame::new().inner_margin(Margin { left: 20, right: 20, top: 14, bottom: 14 }).show(ui, |ui| {
+        Frame::new().inner_margin(Margin { left: 18, right: 18, top: 15, bottom: 14 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
-            ui.label(RichText::new("Connect Kaye to Roblox").font(theme::strong_font(15.0)).color(theme::ink()));
+            chrome::dialog_title(ui, "Connect Kaye to Roblox");
             ui.add_space(2.0);
             // A small window or a large UI scale scrolls this, and keeps the buttons in reach.
             ScrollArea::vertical().max_height(text_height).auto_shrink([false, true]).show(ui, |ui| {
@@ -82,11 +82,9 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
             let has_key = !app.connect.key.trim().is_empty();
             save = has_key && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.add_space(8.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                theme::raised(ui);
-                let button = Button::new(RichText::new("Save Key").color(theme::on_accent())).fill(theme::accent()).min_size(vec2(84.0, 24.0));
-                save |= ui.add_enabled(has_key, button).clicked();
-                close |= ui.add(Button::new("Later").min_size(vec2(64.0, 24.0))).clicked();
+            chrome::dialog_buttons(ui, |ui| {
+                save |= ui.add_enabled(has_key, chrome::main_button("Save Key")).clicked();
+                close |= ui.add(chrome::dialog_button("Later")).clicked();
             });
         });
     });

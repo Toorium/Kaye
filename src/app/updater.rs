@@ -6,9 +6,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use egui::{Align, Button, CentralPanel, Frame, Layout, Margin, ProgressBar, RichText, vec2};
+use egui::{Align, CentralPanel, Frame, Layout, Margin, ProgressBar, RichText};
 
-use super::theme;
+use super::{chrome, theme};
 use crate::settings::Settings;
 use crate::update::{self, Failure, Progress};
 
@@ -158,7 +158,7 @@ impl eframe::App for Updater {
         }
         let mut retry = false;
         let mut open = false;
-        let frame = Frame::new().fill(theme::panel()).inner_margin(Margin { left: 20, right: 20, top: 16, bottom: 14 });
+        let frame = Frame::new().fill(theme::panel()).inner_margin(Margin { left: 18, right: 18, top: 15, bottom: 14 });
         CentralPanel::default().frame(frame).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             let (title, detail) = match &stage {
@@ -170,7 +170,7 @@ impl eframe::App for Updater {
                 Stage::Finished => ("Updating Kaye".to_string(), "Starting Kaye".to_string()),
             };
             let detail = if self.cancelling() && busy { "Stopping".to_string() } else { detail };
-            ui.label(RichText::new(title).font(theme::strong_font(15.0)).color(theme::ink()));
+            chrome::dialog_title(ui, title);
             ui.add_space(2.0);
             if let Stage::Failed { text, changed } = &stage {
                 ui.label(RichText::new(text).size(TEXT_SIZE).color(theme::text()));
@@ -196,16 +196,14 @@ impl eframe::App for Updater {
                 ui.add(bar.animate(matches!(stage, Stage::Checking)));
             }
             ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    theme::raised(ui);
+                chrome::dialog_buttons(ui, |ui| {
                     if matches!(stage, Stage::Failed { .. }) {
-                        let again = Button::new(RichText::new("Try Again").color(theme::on_accent())).fill(theme::accent()).min_size(vec2(84.0, 24.0));
-                        retry = ui.add(again).clicked();
-                        open = ui.add(Button::new("Open Kaye").min_size(vec2(84.0, 24.0))).clicked();
+                        retry = ui.add(chrome::main_button("Try Again")).clicked();
+                        open = ui.add(chrome::dialog_button("Open Kaye")).clicked();
                     } else {
                         // Once files start moving, stopping halfway isn't offered.
                         let can_cancel = matches!(stage, Stage::Checking | Stage::Downloading(_) | Stage::Waiting(_)) && !self.cancelling();
-                        if ui.add_enabled(can_cancel, Button::new("Cancel").min_size(vec2(72.0, 24.0))).clicked() {
+                        if ui.add_enabled(can_cancel, chrome::dialog_button("Cancel")).clicked() {
                             self.cancel();
                         }
                     }

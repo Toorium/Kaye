@@ -1,26 +1,26 @@
-//! Everything around the viewport: menu bar, shelf, tool column and status bar, plus
-//! dialogs and the controls every editor shares. It has Maya's look, kept short enough
-//! that a new user can read all of it.
+//! Everything around the viewport: the top bar, the left toolbar and the menus, plus dialogs
+//! and the controls every editor shares. Each command has one place, and nothing here is
+//! only for looks.
 
-use egui::{Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Label, Layout, Margin, Panel, Pos2, RichText, Sense, Shape, Stroke, Ui, Vec2, vec2};
+use egui::{
+    Align, Align2, Button, Color32, ComboBox, CornerRadius, DragValue, Frame, Label, Layout, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
+};
 
 use super::icons::{self, Icon};
+use super::rig_mode::{self, Mode};
 use super::theme;
 use super::{KayeApp, Leave, Selection, Tool};
-use crate::animation::Priority;
 use crate::camera::ViewPreset;
 use crate::export::{self, Pack};
 use crate::modifiers;
-use crate::scene::{BoneId, BoneKind, PartShape, RigId, RigKind, Scene};
-use crate::settings::{Action, Shading, ShelfTab};
+use crate::scene::{BoneId, BoneKind, PartShape, Scene};
+use crate::settings::{Action, Shading};
 
 /// The strip along the top of an editor, holding its tabs or menus.
-pub const STRIP_HEIGHT: f32 = 24.0;
-const MENU_BAR_HEIGHT: f32 = 24.0;
-const SHELF_HEIGHT: f32 = 34.0;
-const SHELF_ICON: f32 = 20.0;
-const TOOL_COLUMN_WIDTH: f32 = 38.0;
-const STATUS_BAR_HEIGHT: f32 = 22.0;
+pub const STRIP_HEIGHT: f32 = 30.0;
+const TOP_BAR_HEIGHT: f32 = 30.0;
+/// How tall a control in one of those strips is.
+pub const CONTROL_HEIGHT: f32 = 22.0;
 
 pub fn bar_frame(fill: Color32, x: i8, y: i8) -> Frame {
     Frame::new().fill(fill).inner_margin(Margin::symmetric(x, y))
@@ -28,21 +28,31 @@ pub fn bar_frame(fill: Color32, x: i8, y: i8) -> Frame {
 
 /// The frame of an editor's strip.
 pub fn strip_frame() -> Frame {
-    bar_frame(theme::panel(), 4, 0)
+    bar_frame(theme::panel(), 7, 0)
 }
 
-/// A flat text tab. The active one is a lighter block, as in Maya's panel headers.
+/// How far a tab's fill goes past its text.
+const TAB_PADDING: f32 = 11.0;
+
+fn tab_width(ui: &Ui, label: &str) -> f32 {
+    ui.painter().layout_no_wrap(label.to_string(), theme::font(), theme::text()).size().x + TAB_PADDING * 2.0
+}
+
+/// A flat text tab. The active one is a lighter block.
 pub fn editor_tab(ui: &mut Ui, label: &str, active: bool) -> egui::Response {
-    let color = if active { theme::ink() } else { theme::text_dim() };
-    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.0), color);
-    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 20.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(tab_width(ui, label), 20.0), Sense::click());
     if active {
-        ui.painter().rect_filled(rect, 0.0, theme::section());
-    } else if response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, theme::header());
+        ui.painter().rect_filled(rect, theme::RADIUS, theme::toggled());
     }
-    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, color);
+    let color = if active || response.hovered() { theme::ink() } else { theme::text_dim() };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, theme::font(), color);
     response
+}
+
+/// The name of a panel that has no tabs.
+pub fn strip_title(ui: &mut Ui, title: &str) {
+    ui.add_space(5.0);
+    ui.label(RichText::new(title).font(theme::strong_font(theme::TEXT_SIZE)).color(theme::ink()));
 }
 
 /// The icon and icon color for anything stored as a bone.
@@ -61,24 +71,43 @@ pub fn object_icon(scene: &Scene, bone: BoneId) -> (Icon, Color32) {
     (if modifiers::is_lock_target(scene, bone) { Icon::FootLock } else { icon }, tint)
 }
 
-/// A small filled triangle, the marker Maya puts on collapsible frames.
-pub fn paint_triangle(painter: &egui::Painter, center: Pos2, open: bool, color: Color32) {
-    let points = if open {
-        vec![center + vec2(-4.0, -2.5), center + vec2(4.0, -2.5), center + vec2(0.0, 3.0)]
-    } else {
-        vec![center + vec2(-2.5, -4.0), center + vec2(3.0, 0.0), center + vec2(-2.5, 4.0)]
-    };
-    painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+/// The arrow on anything that opens: a row, a part of Properties or a drop-down.
+pub fn paint_caret(painter: &egui::Painter, center: Pos2, open: bool, color: Color32) {
+    let icon = if open { Icon::CaretDown } else { Icon::CaretRight };
+    icons::paint(painter, Rect::from_center_size(center, Vec2::splat(12.0)), icon, color);
+}
+
+/// A drop-down with Kaye's arrow on it.
+pub fn dropdown(id: impl std::hash::Hash + std::fmt::Debug) -> ComboBox<'static> {
+    ComboBox::from_id_salt(id).icon(|ui, rect, visuals, _open| paint_caret(ui.painter(), rect.center(), true, visuals.fg_stroke.color))
+}
+
+/// A number with its name inside the field, which is dim so the value stands out.
+pub fn named_number(ui: &mut Ui, name: &str, field: DragValue<'_>, width: f32) -> egui::Response {
+    ui.scope(|ui| {
+        theme::sunken(ui);
+        let name = RichText::new(format!("{name}  ")).color(theme::text_dim());
+        ui.add(field.prefix(name).min_size(vec2(width, CONTROL_HEIGHT)))
+    })
+    .inner
 }
 
 /// Square icon button. The tooltip names it, for anyone who doesn't know the icon.
 pub fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool, active: bool, tip: &str) -> egui::Response {
     let highlight = active.then_some((theme::toggled(), theme::ink()));
-    sized_icon_button(ui, icon, enabled, highlight, tip, Vec2::splat(22.0), 15.0)
+    sized_icon_button(ui, icon, enabled, None, highlight, tip, Vec2::splat(CONTROL_HEIGHT), 15.0)
 }
 
-/// `highlight` is the fill and icon color for an active button.
-fn sized_icon_button(ui: &mut Ui, icon: Icon, enabled: bool, highlight: Option<(Color32, Color32)>, tip: &str, size: Vec2, icon_size: f32) -> egui::Response {
+/// The same, a little wider, for the row of buttons over the timeline.
+pub fn wide_icon_button(ui: &mut Ui, icon: Icon, enabled: bool, active: bool, tip: &str) -> egui::Response {
+    let highlight = active.then_some((theme::toggled(), theme::ink()));
+    sized_icon_button(ui, icon, enabled, None, highlight, tip, vec2(26.0, CONTROL_HEIGHT), 15.0)
+}
+
+/// `tint` is the icon's color, or the text's for `None`. `highlight` is the fill and icon color
+/// for an active button.
+#[allow(clippy::too_many_arguments)]
+fn sized_icon_button(ui: &mut Ui, icon: Icon, enabled: bool, tint: Option<Color32>, highlight: Option<(Color32, Color32)>, tip: &str, size: Vec2, icon_size: f32) -> egui::Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     let painter = ui.painter();
@@ -96,6 +125,8 @@ fn sized_icon_button(ui: &mut Ui, icon: Icon, enabled: bool, highlight: Option<(
         color
     } else if !enabled {
         theme::text_faint().gamma_multiply(0.45)
+    } else if let Some(tint) = tint {
+        tint
     } else if response.hovered() {
         theme::ink()
     } else {
@@ -105,14 +136,49 @@ fn sized_icon_button(ui: &mut Ui, icon: Icon, enabled: bool, highlight: Option<(
     tooltip(response, tip)
 }
 
-/// An icon button whose on state has its own color, as Auto Key's red does.
-pub fn colored_icon_button(ui: &mut Ui, icon: Icon, on: Option<Color32>, tip: &str) -> egui::Response {
-    let highlight = on.map(|fill| (fill, theme::ink()));
-    sized_icon_button(ui, icon, true, highlight, tip, Vec2::splat(22.0), 15.0)
+/// Auto Key's button, red while it's on, as a recording light is.
+pub fn record_button(ui: &mut Ui, on: bool, tip: &str) -> egui::Response {
+    sized_icon_button(ui, Icon::AutoKey, true, on.then(theme::record), None, tip, vec2(26.0, CONTROL_HEIGHT), 15.0)
+}
+
+/// Joined buttons, one for each choice, with the one that's set lighter than the rest. They
+/// share `width`, or are as wide as their names without one. Returns which was clicked.
+pub fn choices(ui: &mut Ui, names: &[&str], set: Option<usize>, width: Option<f32>) -> Option<usize> {
+    let mut picked = None;
+    theme::sunken(ui);
+    ui.spacing_mut().item_spacing.x = 1.0;
+    let each = width.map_or(0.0, |width| (width - (names.len() - 1) as f32) / names.len() as f32);
+    for (i, name) in names.iter().enumerate() {
+        let corners = joined_corners(i, names.len());
+        ui.scope(|ui| {
+            round_widgets(ui, corners);
+            if width.is_none() {
+                ui.spacing_mut().button_padding.x = 10.0;
+            }
+            let on = set == Some(i);
+            let text = RichText::new(*name).color(if on { theme::ink() } else { theme::text_dim() });
+            if ui.add(Button::new(text).selected(on).corner_radius(corners).min_size(vec2(each, 20.0))).clicked() {
+                picked = Some(i);
+            }
+        });
+    }
+    picked
+}
+
+/// The strip along the top of a window: its name, and an X. Returns true when that's clicked.
+pub fn window_title(ui: &mut Ui, title: &str) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), STRIP_HEIGHT), Sense::hover());
+    let painter = ui.painter();
+    let r = theme::WINDOW_RADIUS;
+    painter.rect_filled(rect, CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, theme::header());
+    painter.hline(rect.x_range(), painter.round_to_pixel_center(rect.bottom() - 1.0), Stroke::new(1.0, theme::border()));
+    painter.text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, title, theme::strong_font(theme::TEXT_SIZE), theme::ink());
+    let mut side = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(4.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
+    icon_button(&mut side, Icon::Close, true, false, "Close").clicked()
 }
 
 /// The corners of button `index` in a joined row of `count`.
-pub fn joined_corners(index: usize, count: usize) -> CornerRadius {
+fn joined_corners(index: usize, count: usize) -> CornerRadius {
     let r = theme::SECTION_RADIUS;
     CornerRadius {
         nw: if index == 0 { r } else { 0 },
@@ -135,17 +201,18 @@ pub fn tooltip(response: egui::Response, text: &str) -> egui::Response {
     if theme::tooltips() { response.on_hover_text(text) } else { response }
 }
 
-/// A thin etched line between groups of controls.
+/// A thin line between groups of controls.
 pub fn divider(ui: &mut Ui, height: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(9.0, height), Sense::hover());
     let x = ui.painter().round_to_pixel_center(rect.center().x);
-    ui.painter().vline(x, rect.y_range(), Stroke::new(1.0, theme::window()));
-    ui.painter().vline(x + 1.0, rect.y_range(), Stroke::new(1.0, theme::field()));
+    ui.painter().vline(x, rect.y_range(), Stroke::new(1.0, theme::toggled()));
 }
 
-/// Menu rows light up in the accent, as Maya's do in blue.
+/// Menu rows light up in the color of a picked row.
 pub fn menu_rows(ui: &mut Ui) {
     ui.set_min_width(190.0);
+    ui.spacing_mut().interact_size.y = 22.0;
+    ui.spacing_mut().button_padding = vec2(8.0, 2.0);
     let visuals = ui.visuals_mut();
     visuals.override_text_color = None;
     let w = &mut visuals.widgets;
@@ -153,6 +220,17 @@ pub fn menu_rows(ui: &mut Ui) {
         state.weak_bg_fill = theme::active_row();
         state.bg_fill = theme::active_row();
     }
+}
+
+/// A row of menu titles.
+pub fn menu_titles<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::MenuBar::new()
+        .ui(ui, |ui| {
+            ui.spacing_mut().button_padding = vec2(8.0, 3.0);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            content(ui)
+        })
+        .inner
 }
 
 /// A menu title that opens rows styled by `menu_rows`.
@@ -180,6 +258,16 @@ pub fn pick(ui: &mut Ui, label: &str, selected: bool) -> bool {
     clicked
 }
 
+/// A menu entry that's on or off, lined up with the ones around it. Returns true when changed.
+pub fn switch(ui: &mut Ui, enabled: bool, on: &mut bool, label: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.add_space(ui.spacing().button_padding.x);
+        theme::sunken(ui);
+        ui.add_enabled(enabled, egui::Checkbox::new(on, label)).changed()
+    })
+    .inner
+}
+
 /// A menu entry with its shortcut right-aligned. Returns true when clicked.
 pub fn item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
     let clicked = ui
@@ -191,46 +279,106 @@ pub fn item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
     clicked
 }
 
-pub fn menu_bar(app: &mut KayeApp, ui: &mut Ui) {
-    Panel::top("menu_bar")
-        .exact_size(MENU_BAR_HEIGHT)
-        .frame(bar_frame(theme::panel(), 6, 0))
-        .show_separator_line(false)
-        .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                logo(ui);
-                ui.add_space(2.0);
-                // MenuBar claims the whole row, so the rest of the bar lives inside it.
-                egui::MenuBar::new().ui(ui, |ui| {
-                    file_menu(app, ui);
-                    // The rest work on what's in the viewport, which the home page hides.
-                    if !app.home.open {
-                        edit_menu(app, ui);
-                        create_menu(app, ui);
-                        animation_menu(app, ui);
-                        plugins_menu(app, ui);
-                    }
-                    help_menu(app, ui);
-                    if app.home.open {
-                        return;
-                    }
-                    super::rig_mode::mode_tabs(app, ui);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(4.0);
-                        let title = app.project_name().unwrap_or_else(|| "Untitled".to_string());
-                        ui.label(RichText::new(title).color(theme::text_dim()));
-                        if app.is_importing() || app.is_saving() {
-                            ui.spinner();
-                        }
-                    });
-                });
+/// The menus, the Animation and Rigging tabs, and what's true of the whole project.
+pub fn top_bar(app: &mut KayeApp, ui: &mut Ui) {
+    Panel::top("top_bar").exact_size(TOP_BAR_HEIGHT).frame(bar_frame(theme::panel(), 8, 0)).show(ui, |ui| {
+        ui.horizontal_centered(|ui| {
+            logo(ui);
+            // MenuBar claims the whole row, so the rest of the bar lives inside it.
+            menu_titles(ui, |ui| {
+                file_menu(app, ui);
+                // The rest work on what's in the viewport, which the home page hides.
+                if !app.home.open {
+                    edit_menu(app, ui);
+                }
+                help_menu(app, ui);
+                let left = if app.home.open { ui.cursor().left() } else { mode_tabs(app, ui) };
+                let bar = ui.max_rect();
+                let place = Rect::from_min_max(pos2(left + 12.0, bar.top()), bar.max);
+                let mut side = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::right_to_left(Align::Center)));
+                project_side(app, &mut side);
             });
         });
+    });
 }
 
 fn logo(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-    icons::paint_logo(ui.painter(), rect, theme::ink());
+    let (rect, _) = ui.allocate_exact_size(vec2(22.0, 18.0), Sense::hover());
+    // The picture has a margin around the K, so it's drawn past the K's own size.
+    icons::paint_logo(ui.painter(), Rect::from_center_size(rect.left_center() + vec2(8.0, 0.0), Vec2::splat(25.0)), theme::ink());
+}
+
+/// The Animation and Rigging tabs, in the middle of the window. Returns where they end.
+fn mode_tabs(app: &mut KayeApp, ui: &mut Ui) -> f32 {
+    const TABS: [(Mode, &str); 2] = [(Mode::Animation, "Animation"), (Mode::Rigging, "Rigging")];
+    let width: f32 = TABS.iter().map(|(_, label)| tab_width(ui, label)).sum::<f32>() + 1.0;
+    let row = ui.max_rect();
+    let middle = ui.ctx().content_rect().center().x;
+    let place = Rect::from_min_size(pos2(middle - width * 0.5, row.top()), vec2(width, row.height()));
+    let mut tabs = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center)));
+    tabs.spacing_mut().item_spacing.x = 1.0;
+    for (mode, label) in TABS {
+        if editor_tab(&mut tabs, label, app.mode == mode).clicked() {
+            app.set_mode(mode);
+        }
+    }
+    place.right()
+}
+
+/// The right of the top bar, laid out right to left.
+fn project_side(app: &mut KayeApp, ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let tip = app.tip(Action::Preferences);
+    if icon_button(ui, Icon::Settings, true, app.prefs_open, &tip).clicked() {
+        app.prefs_open = !app.prefs_open;
+    }
+    if !app.home.open {
+        let (undo, redo) = (app.tip(Action::Undo), app.tip(Action::Redo));
+        if icon_button(ui, Icon::Redo, app.history.can_redo(), false, &redo).clicked() {
+            app.redo();
+        }
+        if icon_button(ui, Icon::Undo, app.history.can_undo(), false, &undo).clicked() {
+            app.undo();
+        }
+        ui.add_space(4.0);
+        let title = app.project_name().unwrap_or_else(|| "Untitled".to_string());
+        ui.scope(|ui| {
+            ui.set_max_width(ui.available_width().min(220.0));
+            ui.add(Label::new(RichText::new(title).color(theme::text_dim())).truncate());
+        });
+        if app.is_importing() || app.is_saving() {
+            ui.spinner();
+        }
+    }
+    ui.add_space(8.0);
+    // After Later, the update stays a click away until Kaye closes.
+    if let Some(version) = app.update.waiting().map(str::to_string) {
+        let link = Button::new(RichText::new(format!("Update to {version}")).color(theme::accent_soft())).frame(false);
+        if ui.add(link).clicked() {
+            app.update.reopen();
+        }
+        ui.add_space(8.0);
+    }
+    if !app.home.open {
+        ai_sign(app, ui);
+    }
+}
+
+/// Shows while an AI app is connected over MCP, or when AI Apps is on but can't listen.
+/// Laid out right to left, like the rest of its side of the bar.
+fn ai_sign(app: &KayeApp, ui: &mut Ui) {
+    let clients = app.ai.clients();
+    let (text, color, tip) = if !clients.is_empty() {
+        let who = clients.join(", ");
+        let last = app.ai.last.as_ref().map_or_else(String::new, |last| format!("\n\nLast: {last}"));
+        let tip = format!("{who} can work in Kaye. Each change it makes is one undo step.\nTurn this off in Preferences > System > AI Apps.{last}");
+        (format!("{who} connected"), theme::text(), tip)
+    } else if let Some(problem) = &app.ai.problem {
+        ("AI Apps can't connect".to_string(), theme::warning(), problem.clone())
+    } else {
+        return;
+    };
+    ui.add(Label::new(RichText::new(text).color(color)).truncate()).on_hover_text(tip);
 }
 
 fn file_menu(app: &mut KayeApp, ui: &mut Ui) {
@@ -316,23 +464,13 @@ fn edit_menu(app: &mut KayeApp, ui: &mut Ui) {
         if item(ui, "Paste Mirrored", &app.key_text(Action::PasteMirrored), can_paste) {
             app.paste_mirrored();
         }
-        if item(ui, "Mirror Pose", &app.key_text(Action::MirrorPose), can_copy) {
-            app.mirror_pose();
-        }
         ui.separator();
         if item(ui, "Delete", &app.key_text(Action::Delete), app.selection != Selection::None) {
-            app.delete_selection();
-        }
-        ui.separator();
-        let has_bone = app.selected_bone().is_some() || app.movable_rig().is_some();
-        if item(ui, "Clear Position", &app.key_text(Action::ClearPosition), has_bone) {
-            app.reset_selected(true, false);
-        }
-        if item(ui, "Clear Rotation", &app.key_text(Action::ClearRotation), has_bone) {
-            app.reset_selected(false, true);
-        }
-        if item(ui, "Clear All Poses", "", !app.scene.bones.is_empty()) {
-            app.reset_all_poses();
+            if app.mode == Mode::Rigging {
+                app.rig_delete();
+            } else {
+                app.delete_selection();
+            }
         }
         ui.separator();
         if item(ui, "Preferences...", &app.key_text(Action::Preferences), true) {
@@ -341,132 +479,50 @@ fn edit_menu(app: &mut KayeApp, ui: &mut Ui) {
     });
 }
 
-fn create_menu(app: &mut KayeApp, ui: &mut Ui) {
-    menu(ui, "Create", |ui| {
-        if item(ui, "Camera", &app.key_text(Action::AddCamera), true) {
-            app.add_camera();
+/// What changes the pose, beside the 3D view's other menus. Each of the last two adds the
+/// first time and takes it away the next.
+pub fn pose_menu(app: &mut KayeApp, ui: &mut Ui) {
+    menu(ui, "Pose", |ui| {
+        let posable = app.selected_bone().is_some() || app.movable_rig().is_some();
+        if item(ui, "Clear Pose", "", posable) {
+            app.reset_selected(true, true);
+        }
+        if item(ui, "Clear Position", &app.key_text(Action::ClearPosition), posable) {
+            app.reset_selected(true, false);
+        }
+        if item(ui, "Clear Rotation", &app.key_text(Action::ClearRotation), posable) {
+            app.reset_selected(false, true);
+        }
+        if item(ui, "Clear All Poses", "", !app.scene.bones.is_empty()) {
+            app.reset_all_poses();
         }
         ui.separator();
-        shape_items(app, ui);
-        ui.separator();
-        if item(ui, "Reference...", "", true) {
-            super::references::pick_files(app, ui.ctx());
-        }
-        if item(ui, "Sound...", "", true) {
-            super::sounds::pick_files(app, ui.ctx());
-        }
-        ui.separator();
-        let bone = app.modifier_bone();
-        let has_ik = bone.is_some_and(|b| app.has_ik(b));
-        let has_unparent = bone.is_some_and(|b| app.has_unparent(b));
-        if item(ui, "Inverse Kinematics", "", bone.is_some() && !has_ik) {
-            if let Some(bone) = bone {
-                app.add_ik(bone);
-            }
-        }
-        if item(ui, "Unparent", "", bone.is_some() && !has_unparent) {
-            if let Some(bone) = bone {
-                app.add_unparent(bone);
-            }
-        }
-        if item(ui, "Foot Lock", &app.key_text(Action::FootLock), !app.lockable_bones().is_empty() && !app.all_locked()) {
-            app.toggle_foot_lock();
-        }
-    });
-}
-
-fn shape_items(app: &mut KayeApp, ui: &mut Ui) {
-    for shape in PartShape::ALL {
-        if item(ui, shape.label(), "", true) {
-            app.add_shape(shape);
-        }
-    }
-    ui.separator();
-    if item(ui, "Baseplate", "", true) {
-        app.add_baseplate();
-    }
-}
-
-fn animation_menu(app: &mut KayeApp, ui: &mut Ui) {
-    menu(ui, "Animation", |ui| {
-        let can_key = !app.key_targets().is_empty();
-        if item(ui, "Set Key", &app.key_text(Action::InsertKey), can_key) {
-            app.insert_key();
-        }
-        if item(ui, "Delete Key", &app.key_text(Action::DeleteKey), can_key) {
-            app.delete_keys_at_frame();
+        if item(ui, "Mirror Pose", &app.key_text(Action::MirrorPose), !app.key_targets().is_empty()) {
+            app.mirror_pose();
         }
         if item(ui, "Breakdown", &app.key_text(Action::Breakdown), !app.breakdown_bones().is_empty()) {
             app.start_breakdown();
         }
-        ui.checkbox(&mut app.settings.animation.auto_key, "Auto Key");
         ui.separator();
-        let has_keys = !app.timeline.selected.is_empty();
-        if item(ui, "Duplicate Selected Keys", &app.key_text(Action::DuplicateKeys), has_keys) {
-            app.duplicate_selected_keys();
-        }
-        if item(ui, "Delete Selected Keys", &app.key_text(Action::DeleteSelectedKeys), has_keys) {
-            app.delete_selected_keys();
-        }
-        if item(ui, "Copy Selected Keys", &app.key_text(Action::CopyPose), has_keys) {
-            app.copy_keys(ui.ctx());
-        }
-        if item(ui, "Paste Keys", &app.key_text(Action::PastePose), !app.key_clipboard.is_empty()) {
-            app.paste_keys();
-        }
-        if item(ui, "Scale Selected Keys", &app.key_text(Action::ScaleKeys), has_keys) {
-            app.scale_selected_keys();
-        }
-        ui.add_enabled_ui(has_keys, |ui| menu(ui, "Key Type", |ui| super::timeline::key_types(app, ui)));
-        ui.separator();
-        for (name, action, insert) in [("Insert Frames", Action::InsertFrames, true), ("Remove Frames", Action::RemoveFrames, false)] {
-            if item(ui, name, &app.key_text(action), app.focused_rig().is_some()) {
-                app.change_frames(insert);
+        if app.can_add_onion() || !app.can_delete_onion() {
+            if item(ui, "Add Onion Skin", &app.key_text(Action::AddOnionSkin), app.can_add_onion()) {
+                app.add_onion_skins();
             }
+        } else if item(ui, "Delete Onion Skin", &app.key_text(Action::DeleteOnionSkin), true) {
+            app.delete_onion_skins();
         }
-        ui.separator();
-        if item(ui, if app.playing { "Pause" } else { "Play" }, &app.key_text(Action::PlayPause), true) {
-            app.toggle_play();
+        let bones = app.selected_bones();
+        if !bones.is_empty() && bones.iter().all(|b| app.motion_paths.contains(b)) {
+            if item(ui, "Clear Motion Path", "", true) {
+                app.clear_motion_paths();
+            }
+        } else if item(ui, "Create Motion Path", "", app.selected_bone().is_some()) {
+            app.create_motion_paths();
         }
-        let mut looping = app.animation.looping;
-        if ui.checkbox(&mut looping, "Loop").changed() {
-            app.edit_animation("Loop", |a| a.looping = looping);
-        }
-        if ui.checkbox(&mut app.view.stepped, "Stepped Preview").changed() {
-            app.show_frame();
-        }
-        let shown = app.animation.shown.is_some();
-        ui.add_enabled_ui(shown, |ui| {
-            menu(ui, "Priority", |ui| {
-                let current = app.animation.priority();
-                for priority in Priority::ALL {
-                    if pick(ui, priority.label(), current == priority) {
-                        app.edit_animation("Priority", |a| a.set_priority(priority));
-                    }
-                }
-            });
-        });
-        ui.separator();
-        if item(ui, "Add Marker", &app.key_text(Action::AddMarker), shown) {
-            app.add_marker();
-        }
-        menu(ui, "Preview Range", |ui| preview_items(app, ui));
-        ui.separator();
-        let focus = app.focused_rig().filter(|r| !app.scene.rigs[*r].kind.is_single());
-        let others: Vec<RigId> = (0..app.scene.rigs.len()).filter(|r| Some(*r) != focus && !app.scene.rigs[*r].removed && !app.scene.rigs[*r].kind.is_single()).collect();
-        ui.add_enabled_ui(focus.is_some() && !others.is_empty(), |ui| {
-            menu(ui, "Copy Animation To", |ui| {
-                for rig in others {
-                    if item(ui, &app.scene.rigs[rig].name.clone(), "", true) {
-                        app.copy_animation_to(rig);
-                    }
-                }
-            });
-        });
     });
 }
 
-/// The entries for the preview range, here and on the timeline's ruler.
+/// The entries for the preview range, on the timeline's ruler.
 pub fn preview_items(app: &mut KayeApp, ui: &mut Ui) {
     if item(ui, "Set Preview Range", &app.key_text(Action::MarkPreview), app.animation.shown.is_some()) {
         app.mark_preview();
@@ -477,29 +533,6 @@ pub fn preview_items(app: &mut KayeApp, ui: &mut Ui) {
     if item(ui, "Clear Preview Range", &app.key_text(Action::ClearPreview), app.animation.preview().is_some()) {
         app.clear_preview();
     }
-}
-
-fn plugins_menu(app: &mut KayeApp, ui: &mut Ui) {
-    menu(ui, "Plugins", |ui| {
-        let commands = app.plugin_commands();
-        for (index, name) in commands.iter().enumerate() {
-            if item(ui, name, "", true) {
-                app.run_plugin(index);
-            }
-        }
-        if !commands.is_empty() {
-            ui.separator();
-        }
-        if item(ui, "Reload Plugins", "", true) {
-            app.reload_plugins();
-        }
-        if item(ui, "Open Plugins Folder", "", crate::settings::plugins_folder().is_some()) {
-            if let Some(folder) = crate::settings::plugins_folder() {
-                let _ = std::fs::create_dir_all(&folder);
-                let _ = std::process::Command::new("explorer").arg(folder).spawn();
-            }
-        }
-    });
 }
 
 fn help_menu(app: &mut KayeApp, ui: &mut Ui) {
@@ -514,7 +547,7 @@ fn help_menu(app: &mut KayeApp, ui: &mut Ui) {
     });
 }
 
-/// In the 3D view's own menu row, as in Maya.
+/// In the 3D view's own row of menus.
 pub fn view_menu(app: &mut KayeApp, ui: &mut Ui) {
     menu(ui, "View", |ui| {
         if item(ui, "Frame All", &app.key_text(Action::FrameAll), true) {
@@ -546,7 +579,7 @@ pub fn view_menu(app: &mut KayeApp, ui: &mut Ui) {
             app.toggle_camera_preview();
         }
         ui.separator();
-        ui.checkbox(&mut app.camera.ortho, "Orthographic");
+        switch(ui, true, &mut app.camera.ortho, "Orthographic");
         if item(ui, "Fullscreen", &app.key_text(Action::Fullscreen), true) {
             app.toggle_fullscreen(ui.ctx());
         }
@@ -565,192 +598,115 @@ pub fn shading_menu(app: &mut KayeApp, ui: &mut Ui) {
             }
         }
         ui.separator();
-        ui.checkbox(&mut app.settings.viewport.part_colors, "Part Colors");
-        ui.checkbox(&mut app.settings.lighting.shadows, "Shadows");
+        switch(ui, true, &mut app.settings.viewport.part_colors, "Part Colors");
+        switch(ui, true, &mut app.settings.lighting.shadows, "Shadows");
     });
 }
 
 pub fn show_menu(app: &mut KayeApp, ui: &mut Ui) {
     menu(ui, "Show", |ui| {
-        ui.checkbox(&mut app.view.show_parts, "Parts");
-        ui.checkbox(&mut app.view.show_bones, "Bones");
-        ui.checkbox(&mut app.view.bones_on_top, "Bones on Top");
-        ui.checkbox(&mut app.settings.viewport.show_grid, "Grid");
+        switch(ui, true, &mut app.view.show_parts, "Parts");
+        switch(ui, true, &mut app.view.show_bones, "Bones");
+        switch(ui, true, &mut app.view.bones_on_top, "Bones on Top");
+        switch(ui, true, &mut app.settings.viewport.show_grid, "Grid");
     });
 }
 
-/// Tabs of icons, one for each kind of work, as Maya's shelf has, named by their
-/// tooltips. Undo, Redo and Preferences stay on the right whichever tab is open. Copy
-/// and paste aren't here, since everyone uses their keys, saving and opening are in the
-/// File menu, and playback lives with the timeline.
-pub fn shelf(app: &mut KayeApp, ui: &mut Ui) {
-    Panel::top("shelf").exact_size(SHELF_HEIGHT).frame(bar_frame(theme::header(), 6, 2)).show(ui, |ui| {
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 1.0;
-            if app.mode == super::rig_mode::Mode::Rigging {
-                shelf_tab(ui, "Rigging", true);
-                shelf_gap(ui);
-                super::rig_mode::tools(app, ui);
-            } else {
-                for tab in ShelfTab::ALL {
-                    if shelf_tab(ui, tab.label(), app.settings.interface.shelf_tab == tab).clicked() {
-                        app.settings.interface.shelf_tab = tab;
-                    }
-                }
-                shelf_gap(ui);
-                match app.settings.interface.shelf_tab {
-                    ShelfTab::Animation => animation_tools(app, ui),
-                    ShelfTab::Modifiers => modifier_tools(app, ui),
-                    ShelfTab::Objects => object_tools(app, ui),
-                    ShelfTab::View => view_tools(app, ui),
+/// One button of the left toolbar.
+pub struct ToolButton {
+    icon: Icon,
+    /// Which family it belongs to, or `None` for the text's color.
+    tint: Option<Color32>,
+    enabled: bool,
+    /// Something it added is on for what's selected, so another click switches that off.
+    on: bool,
+    tip: String,
+    run: Box<dyn FnOnce(&mut KayeApp, &egui::Context)>,
+}
+
+impl ToolButton {
+    pub fn new(icon: Icon, tint: Option<Color32>, enabled: bool, tip: impl Into<String>, run: impl FnOnce(&mut KayeApp, &egui::Context) + 'static) -> Self {
+        Self { icon, tint, enabled, on: false, tip: tip.into(), run: Box::new(run) }
+    }
+
+    fn lit(self, on: bool) -> Self {
+        Self { on, ..self }
+    }
+}
+
+const TOOL_SIZE: Vec2 = vec2(29.0, 28.0);
+const TOOL_ICON: f32 = 18.0;
+const TOOL_GAP: f32 = 3.0;
+const TOOL_MARGIN: f32 = 5.0;
+/// From the last button of one group to the first of the next, with a line halfway.
+const TOOL_GROUP_GAP: f32 = 15.0;
+/// How many buttons side by side the toolbar goes to in a short window.
+const TOOL_COLUMNS: usize = 3;
+
+/// How tall the toolbar is with this many buttons side by side.
+fn tools_height(groups: &[usize], columns: usize) -> f32 {
+    let rows: usize = groups.iter().map(|count| count.div_ceil(columns)).sum();
+    let gaps = groups.len().saturating_sub(1);
+    rows as f32 * TOOL_SIZE.y + (rows - groups.len()) as f32 * TOOL_GAP + gaps as f32 * TOOL_GROUP_GAP + TOOL_MARGIN * 2.0
+}
+
+/// Select, Move and Rotate, then everything there is to add. In the Rigging tab, what joins
+/// parts. A window too short for one column of them gets two or three.
+pub fn toolbar(app: &mut KayeApp, ui: &mut Ui) {
+    let groups = if app.mode == Mode::Rigging { rig_mode::tools(app) } else { vec![add_tools(app), import_tools(), modifier_tools(app)] };
+    let counts: Vec<usize> = std::iter::once(3).chain(groups.iter().map(Vec::len)).collect();
+    let room = ui.available_height();
+    let columns = (1..TOOL_COLUMNS).find(|c| tools_height(&counts, *c) <= room).unwrap_or(TOOL_COLUMNS);
+    let width = columns as f32 * (TOOL_SIZE.x + TOOL_GAP) - TOOL_GAP + TOOL_MARGIN * 2.0;
+    Panel::left("toolbar").exact_size(width).resizable(false).frame(Frame::new().fill(theme::panel())).show(ui, |ui| {
+        ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink(false).show(ui, |ui| {
+            let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), tools_height(&counts, columns)), Sense::hover());
+            let mut top = all.top() + TOOL_MARGIN;
+            let place = |top: f32, index: usize| {
+                let (row, column) = ((index / columns) as f32, (index % columns) as f32);
+                Rect::from_min_size(pos2(all.left() + TOOL_MARGIN + column * (TOOL_SIZE.x + TOOL_GAP), top + row * (TOOL_SIZE.y + TOOL_GAP)), TOOL_SIZE)
+            };
+            let tools = [
+                (Tool::Select, Icon::Select, Action::ToolSelect),
+                (Tool::Move, Icon::Move, Action::ToolMove),
+                (Tool::Rotate, Icon::Rotate, Action::ToolRotate),
+            ];
+            for (index, (tool, icon, action)) in tools.into_iter().enumerate() {
+                // The current tool is the one button on screen with a full accent fill.
+                let highlight = (app.tool == tool).then(|| (theme::accent(), theme::on_accent()));
+                if tool_at(ui, place(top, index), icon, true, None, highlight, &app.tip(action)).clicked() {
+                    app.tool = tool;
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let prefs_tip = app.tip(Action::Preferences);
-                if shelf_button(ui, Icon::Settings, theme::text(), true, app.prefs_open, &prefs_tip).clicked() {
-                    app.prefs_open = !app.prefs_open;
+            top = place(top, 2).bottom();
+            let mut clicked = None;
+            for group in groups {
+                let line = ui.painter().round_to_pixel_center(top + TOOL_GROUP_GAP * 0.5);
+                ui.painter().hline(all.shrink2(vec2(8.0, 0.0)).x_range(), line, Stroke::new(1.0, theme::toggled()));
+                top += TOOL_GROUP_GAP;
+                let last = group.len().saturating_sub(1);
+                for (index, button) in group.into_iter().enumerate() {
+                    let highlight = button.on.then(|| (theme::toggled(), button.tint.unwrap_or(theme::ink())));
+                    if tool_at(ui, place(top, index), button.icon, button.enabled, button.tint, highlight, &button.tip).clicked() {
+                        clicked = Some(button.run);
+                    }
                 }
-                shelf_gap(ui);
-                let (undo_tip, redo_tip) = (app.tip(Action::Undo), app.tip(Action::Redo));
-                if shelf_button(ui, Icon::Redo, theme::text(), app.history.can_redo(), false, &redo_tip).clicked() {
-                    app.redo();
-                }
-                if shelf_button(ui, Icon::Undo, theme::text(), app.history.can_undo(), false, &undo_tip).clicked() {
-                    app.undo();
-                }
-            });
+                top = place(top, last).bottom();
+            }
+            if let Some(run) = clicked {
+                run(app, ui.ctx());
+            }
         });
     });
 }
 
-/// A flat text tab on the shelf. The open one is a lighter block.
-fn shelf_tab(ui: &mut Ui, label: &str, active: bool) -> egui::Response {
-    let font = FontId::proportional(12.0);
-    let width = ui.painter().layout_no_wrap(label.to_string(), font.clone(), theme::text()).size().x;
-    let (rect, response) = ui.allocate_exact_size(vec2(width + 16.0, 22.0), Sense::click());
-    if active {
-        ui.painter().rect_filled(rect, theme::RADIUS, theme::section());
-    } else if response.hovered() {
-        ui.painter().rect_filled(rect, theme::RADIUS, theme::panel());
-    }
-    let color = if active || response.hovered() { theme::ink() } else { theme::text_dim() };
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
-    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, color);
-    response
+fn tool_at(ui: &mut Ui, rect: Rect, icon: Icon, enabled: bool, tint: Option<Color32>, highlight: Option<(Color32, Color32)>, tip: &str) -> egui::Response {
+    let mut spot = ui.new_child(UiBuilder::new().max_rect(rect));
+    sized_icon_button(&mut spot, icon, enabled, tint, highlight, tip, rect.size(), TOOL_ICON)
 }
 
-/// Keys, clearing and mirroring poses, and seeing motion over time.
-fn animation_tools(app: &mut KayeApp, ui: &mut Ui) {
-    let tint = theme::rig_icon();
-    let can_key = !app.key_targets().is_empty();
-    if shelf_button(ui, Icon::Key, tint, can_key, false, &app.tip(Action::InsertKey)).clicked() {
-        app.insert_key();
-    }
-    if shelf_button(ui, Icon::Eraser, tint, can_key, false, &app.tip(Action::DeleteKey)).clicked() {
-        app.delete_keys_at_frame();
-    }
-    if shelf_button(ui, Icon::Breakdown, tint, !app.breakdown_bones().is_empty(), false, &app.tip(Action::Breakdown)).clicked() {
-        app.start_breakdown();
-    }
-    shelf_gap(ui);
-    let posable = app.selected_bone().is_some() || app.movable_rig().is_some();
-    if shelf_button(ui, Icon::Reset, tint, posable, false, "Clear Pose").clicked() {
-        app.reset_selected(true, true);
-    }
-    if shelf_button(ui, Icon::ClearPosition, tint, posable, false, &app.tip(Action::ClearPosition)).clicked() {
-        app.reset_selected(true, false);
-    }
-    if shelf_button(ui, Icon::ClearRotation, tint, posable, false, &app.tip(Action::ClearRotation)).clicked() {
-        app.reset_selected(false, true);
-    }
-    if shelf_button(ui, Icon::Mirror, tint, can_key, false, &app.tip(Action::MirrorPose)).clicked() {
-        app.mirror_pose();
-    }
-    shelf_gap(ui);
-    // Each of these adds the first time and takes it away the next, lit while it's there.
-    let (can_add, can_delete) = (app.can_add_onion(), app.can_delete_onion());
-    let onion_tip = if can_add { app.tip(Action::AddOnionSkin) } else { app.tip(Action::DeleteOnionSkin) };
-    if shelf_button(ui, Icon::Onion, theme::onion_icon(), can_add || can_delete, !can_add && can_delete, &onion_tip).clicked() {
-        if can_add {
-            app.add_onion_skins();
-        } else {
-            app.delete_onion_skins();
-        }
-    }
-    let bones = app.selected_bones();
-    let all_have_path = !bones.is_empty() && bones.iter().all(|b| app.motion_paths.contains(b));
-    let path_tip = if all_have_path { "Clear Motion Path" } else { "Create Motion Path" };
-    if shelf_button(ui, Icon::MotionPath, tint, app.selected_bone().is_some(), all_have_path, path_tip).clicked() {
-        if all_have_path {
-            app.clear_motion_paths();
-        } else {
-            app.create_motion_paths();
-        }
-    }
-}
-
-/// Every modifier, for the selected bone, then baking them all into keys.
-fn modifier_tools(app: &mut KayeApp, ui: &mut Ui) {
-    let tint = theme::bone_icon();
-    let bone = app.modifier_bone();
-    let has_ik = bone.is_some_and(|b| app.has_ik(b));
-    let has_unparent = bone.is_some_and(|b| app.has_unparent(b));
-    let ik_on = bone.is_some_and(|b| app.ik_is_on(b));
-    let unparent_on = bone.is_some_and(|b| app.unparent_is_on(b));
-    // Once a bone has one of these, the button switches it, leaving the limb put.
-    let ik_tip = if !has_ik { "Inverse Kinematics" } else if ik_on { "Switch to FK" } else { "Switch to IK" };
-    if shelf_button(ui, Icon::Chain, tint, bone.is_some(), ik_on, ik_tip).clicked() {
-        if let Some(bone) = bone {
-            if has_ik {
-                app.switch_ik(bone, !ik_on);
-            } else {
-                app.add_ik(bone);
-            }
-        }
-    }
-    let unparent_tip = if has_unparent && unparent_on { "Parent" } else { "Unparent" };
-    if shelf_button(ui, Icon::Unparent, tint, bone.is_some(), unparent_on, unparent_tip).clicked() {
-        if let Some(bone) = bone {
-            if has_unparent {
-                app.switch_unparent(bone, !unparent_on);
-            } else {
-                app.add_unparent(bone);
-            }
-        }
-    }
-    // Every selected foot at once, lit while they're all locked.
-    if shelf_button(ui, Icon::FootLock, tint, !app.lockable_bones().is_empty(), app.all_locked(), &app.tip(Action::FootLock)).clicked() {
-        app.toggle_foot_lock();
-    }
-    // The rest can only be added once, as in the Add Modifier menu.
-    let add: [(Icon, &str, u8, fn(&mut KayeApp, BoneId)); 6] = [
-        (Icon::Target, "Look At", 2, KayeApp::add_look_at),
-        (Icon::Copy, "Copy Bone", 3, KayeApp::add_copy),
-        (Icon::Limit, "Limit Rotation", 4, KayeApp::add_limit),
-        (Icon::Rotate, "Inherit Rotation", 5, KayeApp::add_inherit),
-        (Icon::Ragdoll, "Ragdoll", modifiers::RAGDOLL_KIND, KayeApp::add_ragdoll),
-        (Icon::Spring, "Spring", modifiers::SPRING_KIND, KayeApp::add_spring),
-    ];
-    for (icon, tip, kind, add) in add {
-        let free = bone.filter(|b| !app.has_modifier(*b, kind));
-        if shelf_button(ui, icon, tint, free.is_some(), false, tip).clicked() {
-            if let Some(bone) = free {
-                add(app, bone);
-            }
-        }
-    }
-    shelf_gap(ui);
-    if shelf_button(ui, Icon::Bake, tint, !app.scene.modifiers.is_empty(), false, "Bake Animation").clicked() {
-        app.bake_all_modifiers();
-    }
-}
-
-/// Cameras, shapes and folders to add, and deleting what's selected.
-fn object_tools(app: &mut KayeApp, ui: &mut Ui) {
-    if shelf_button(ui, Icon::Camera, theme::camera_icon(), true, false, &app.tip(Action::AddCamera)).clicked() {
-        app.add_camera();
-    }
-    shelf_gap(ui);
+fn add_tools(app: &KayeApp) -> Vec<ToolButton> {
+    let mut tools = vec![ToolButton::new(Icon::Camera, Some(theme::camera_icon()), true, app.tip(Action::AddCamera), |app, _| app.add_camera())];
     for shape in PartShape::ALL {
         let icon = match shape {
             PartShape::Block => Icon::Part,
@@ -759,211 +715,104 @@ fn object_tools(app: &mut KayeApp, ui: &mut Ui) {
             PartShape::Wedge => Icon::Wedge,
             PartShape::CornerWedge => Icon::CornerWedge,
         };
-        if shelf_button(ui, icon, theme::part_icon(), true, false, shape.label()).clicked() {
-            app.add_shape(shape);
-        }
+        tools.push(ToolButton::new(icon, Some(theme::part_icon()), true, shape.label(), move |app, _| app.add_shape(shape)));
     }
-    if shelf_button(ui, Icon::Baseplate, theme::part_icon(), true, false, "Baseplate").clicked() {
-        app.add_baseplate();
-    }
-    shelf_gap(ui);
-    if shelf_button(ui, Icon::Image, theme::text(), true, false, "Reference").clicked() {
-        super::references::pick_files(app, ui.ctx());
-    }
-    if shelf_button(ui, Icon::Sound, theme::text(), true, false, "Sound").clicked() {
-        super::sounds::pick_files(app, ui.ctx());
-    }
-    if shelf_button(ui, Icon::NewFolder, theme::text(), true, false, "New Folder").clicked() {
-        let parent = app.selected_folder();
-        app.new_folder(parent);
-    }
-    if shelf_button(ui, Icon::Trash, theme::text(), app.selection != Selection::None, false, &app.tip(Action::Delete)).clicked() {
-        app.delete_selection();
-    }
+    tools.push(ToolButton::new(Icon::Baseplate, Some(theme::part_icon()), true, "Baseplate", |app, _| app.add_baseplate()));
+    tools
 }
 
-/// Framing, views, what's drawn, and looking through a camera.
-fn view_tools(app: &mut KayeApp, ui: &mut Ui) {
-    let tint = theme::text();
-    if shelf_button(ui, Icon::Frame, tint, true, false, &app.tip(Action::FrameAll)).clicked() {
-        app.frame_all();
-    }
-    if shelf_button(ui, Icon::ZoomIn, tint, app.selection != Selection::None, false, &app.tip(Action::FrameSelected)).clicked() {
-        app.frame_selection();
-    }
-    let views = shelf_button(ui, Icon::Views, tint, true, false, "Views");
-    egui::Popup::menu(&views).show(|ui| {
-        menu_rows(ui);
-        for (preset, action) in [
-            (ViewPreset::Front, Action::ViewFront),
-            (ViewPreset::Back, Action::ViewBack),
-            (ViewPreset::Right, Action::ViewRight),
-            (ViewPreset::Left, Action::ViewLeft),
-            (ViewPreset::Top, Action::ViewTop),
-            (ViewPreset::Bottom, Action::ViewBottom),
-        ] {
-            if item(ui, preset.label(), &app.key_text(action), true) {
-                app.camera_view.through = false;
-                app.camera.set_preset(preset);
-            }
-        }
-        ui.separator();
-        ui.checkbox(&mut app.camera.ortho, "Orthographic");
-    });
-    shelf_gap(ui);
-    let shaded = app.settings.viewport.shading == Shading::Shaded;
-    if shelf_button(ui, Icon::Sun, tint, true, shaded, "Shaded").clicked() {
-        app.settings.viewport.shading = if shaded { Shading::Studio } else { Shading::Shaded };
-    }
-    if shelf_button(ui, Icon::Rig, tint, true, app.view.show_parts, "Show Parts").clicked() {
-        app.view.show_parts = !app.view.show_parts;
-    }
-    if shelf_button(ui, Icon::Bone, tint, true, app.view.show_bones, "Show Bones").clicked() {
-        app.view.show_bones = !app.view.show_bones;
-    }
-    if shelf_button(ui, Icon::Grid, tint, true, app.settings.viewport.show_grid, "Show Grid").clicked() {
-        app.settings.viewport.show_grid = !app.settings.viewport.show_grid;
-    }
-    shelf_gap(ui);
-    let has_camera = app.active_camera().is_some();
-    if shelf_button(ui, Icon::Aperture, theme::camera_icon(), has_camera, app.camera_view.through, &app.tip(Action::CameraView)).clicked() {
-        app.toggle_camera_view();
-    }
-    if shelf_button(ui, Icon::PictureInPicture, theme::camera_icon(), has_camera, app.camera_view.preview, &app.tip(Action::CameraPreview)).clicked() {
-        app.toggle_camera_preview();
-    }
+fn import_tools() -> Vec<ToolButton> {
+    vec![
+        ToolButton::new(Icon::Image, None, true, "Reference", super::references::pick_files),
+        ToolButton::new(Icon::Sound, None, true, "Sound", super::sounds::pick_files),
+    ]
 }
 
-/// A colored icon. The color says what family it belongs to.
-pub(super) fn shelf_button(ui: &mut Ui, icon: Icon, tint: Color32, enabled: bool, on: bool, tip: &str) -> egui::Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(vec2(32.0, SHELF_HEIGHT - 4.0), sense);
-    let fill = if on {
-        theme::toggled()
-    } else if enabled && response.is_pointer_button_down_on() {
-        theme::field_active()
-    } else if enabled && response.hovered() {
-        theme::field()
-    } else {
-        Color32::TRANSPARENT
+/// The three modifiers that switch on and off as an animation goes. The rest are added on the
+/// Modifiers tab.
+fn modifier_tools(app: &KayeApp) -> Vec<ToolButton> {
+    let tint = Some(theme::modifier_icon());
+    let bone = app.modifier_bone();
+    let has_ik = bone.is_some_and(|b| app.has_ik(b));
+    let has_unparent = bone.is_some_and(|b| app.has_unparent(b));
+    let ik_on = bone.is_some_and(|b| app.ik_is_on(b));
+    let unparent_on = bone.is_some_and(|b| app.unparent_is_on(b));
+    // Once a bone has one of these, the button switches it, leaving the limb put.
+    let ik_tip = if !has_ik { "Inverse Kinematics" } else if ik_on { "Switch to FK" } else { "Switch to IK" };
+    let unparent_tip = if has_unparent && unparent_on { "Parent" } else { "Unparent" };
+    let ik = move |app: &mut KayeApp, _: &egui::Context| match bone {
+        Some(bone) if has_ik => app.switch_ik(bone, !ik_on),
+        Some(bone) => app.add_ik(bone),
+        None => {}
     };
-    ui.painter().rect_filled(rect, theme::RADIUS, fill);
-    let color = if enabled { tint } else { theme::text_faint().gamma_multiply(0.45) };
-    icons::paint(ui.painter(), egui::Rect::from_center_size(rect.center(), Vec2::splat(SHELF_ICON)), icon, color);
-    tooltip(response, tip)
-}
-
-pub(super) fn shelf_gap(ui: &mut Ui) {
-    ui.add_space(3.0);
-    divider(ui, SHELF_HEIGHT - 14.0);
-    ui.add_space(3.0);
-}
-
-/// Select, Move and Rotate, where Maya keeps them.
-pub fn tool_column(app: &mut KayeApp, ui: &mut Ui) {
-    Panel::left("tool_column").exact_size(TOOL_COLUMN_WIDTH).resizable(false).frame(bar_frame(theme::panel(), 4, 6)).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for (tool, icon, action) in [
-            (Tool::Select, Icon::Select, Action::ToolSelect),
-            (Tool::Move, Icon::Move, Action::ToolMove),
-            (Tool::Rotate, Icon::Rotate, Action::ToolRotate),
-        ] {
-            let tip = app.tip(action);
-            // The current tool is the one thing on screen that gets a full accent fill.
-            let highlight = (app.tool == tool).then_some((theme::accent(), theme::on_accent()));
-            if sized_icon_button(ui, icon, true, highlight, &tip, Vec2::splat(30.0), 19.0).clicked() {
-                app.tool = tool;
-            }
-        }
-    });
-}
-
-pub fn status_bar(app: &mut KayeApp, ui: &mut Ui) {
-    Panel::bottom("status_bar").exact_size(STATUS_BAR_HEIGHT).frame(bar_frame(theme::panel(), 8, 0)).show(ui, |ui| {
-        ui.horizontal_centered(|ui| {
-            let s = &app.scene;
-            let (icon, tint, path) = match app.selection {
-                Selection::Bone(b) if s.rigs[s.bones[b].rig].kind.is_single() => {
-                    let (icon, tint) = bone_icon(s.bones[b].kind);
-                    (Some(icon), tint, s.bones[b].name.clone())
-                }
-                Selection::Bone(b) => (Some(Icon::Bone), theme::bone_icon(), format!("{}  /  {}", s.rigs[s.bones[b].rig].name, s.bones[b].name)),
-                Selection::Part(p) => (Some(Icon::Part), theme::part_icon(), format!("{}  /  {}", s.rigs[s.parts[p].rig].name, s.parts[p].name)),
-                Selection::Rig(r) if s.rigs[r].kind == RigKind::Camera => (Some(Icon::Part), theme::part_icon(), format!("{}  /  Root", s.rigs[r].name)),
-                Selection::Rig(r) => (Some(Icon::Rig), theme::rig_icon(), s.rigs[r].name.clone()),
-                Selection::Folder(f) => (Some(Icon::Folder), theme::text_dim(), s.folders[f].name.clone()),
-                Selection::Onion(r) => (Some(Icon::Onion), theme::onion_icon(), format!("{}  /  Onion Skin", s.rigs[r].name)),
-                Selection::Attachment(a) => {
-                    let part = &s.parts[s.attachments[a].part];
-                    (Some(Icon::Attachment), theme::bone_icon(), format!("{}  /  {}  /  {}", s.rigs[part.rig].name, part.name, s.attachments[a].name))
-                }
-                Selection::None => (None, theme::text_dim(), String::new()),
-            };
-            if let Some(icon) = icon {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                icons::paint(ui.painter(), rect, icon, tint);
-            }
-            ui.add(Label::new(RichText::new(path).small().color(theme::text_dim())).truncate());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).small().color(theme::text_faint()));
-                ai_sign(app, ui);
-                // After Later, the update stays a click away until Kaye closes.
-                if let Some(version) = app.update.waiting().map(str::to_string) {
-                    divider(ui, 12.0);
-                    let link = Button::new(RichText::new(format!("Update to {version}")).small().color(theme::accent())).frame(false);
-                    if ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        app.update.reopen();
-                    }
-                }
-                let counts = app.counts();
-                if counts.parts > 0 || counts.bones > 0 {
-                    divider(ui, 12.0);
-                    ui.label(RichText::new(format!("{} parts", counts.parts)).small().color(theme::text_dim()));
-                    divider(ui, 12.0);
-                    ui.label(RichText::new(format!("{} bones", counts.bones)).small().color(theme::text_dim()));
-                }
-            });
-        });
-    });
-}
-
-/// Shows while an AI app is connected over MCP, or when AI Apps is on but can't listen.
-/// Laid out right to left, like the rest of its side of the bar.
-fn ai_sign(app: &KayeApp, ui: &mut Ui) {
-    let clients = app.ai.clients();
-    let (text, color, tip) = if !clients.is_empty() {
-        let who = clients.join(", ");
-        let last = app.ai.last.as_ref().map_or_else(String::new, |last| format!("\n\nLast: {last}"));
-        let tip = format!("{who} can work in Kaye. Each change it makes is one undo step.\nTurn this off in Preferences > System > AI Apps.{last}");
-        (format!("{who} connected"), theme::accent(), tip)
-    } else if let Some(problem) = &app.ai.problem {
-        ("AI Apps can't connect".to_string(), theme::warning(), problem.clone())
-    } else {
-        return;
+    let unparent = move |app: &mut KayeApp, _: &egui::Context| match bone {
+        Some(bone) if has_unparent => app.switch_unparent(bone, !unparent_on),
+        Some(bone) => app.add_unparent(bone),
+        None => {}
     };
-    divider(ui, 12.0);
-    let label = ui.label(RichText::new(text).small().color(color));
-    let (dot, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
-    ui.painter().circle_filled(dot.center(), 3.0, color);
-    label.on_hover_text(tip);
+    vec![
+        ToolButton::new(Icon::Chain, tint, bone.is_some(), ik_tip, ik).lit(ik_on),
+        ToolButton::new(Icon::Unparent, tint, bone.is_some(), unparent_tip, unparent).lit(unparent_on),
+        // Every selected foot at once, lit while they're all locked.
+        ToolButton::new(Icon::FootLock, tint, !app.lockable_bones().is_empty(), app.tip(Action::FootLock), |app, _| app.toggle_foot_lock()).lit(app.all_locked()),
+    ]
 }
 
 pub fn windows(app: &mut KayeApp, ctx: &egui::Context) {
-    let mut about_open = app.about_open;
-    egui::Window::new("About")
-        .open(&mut about_open)
-        .collapsible(false)
-        .resizable(false)
-        .pivot(Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
-            ui.label(RichText::new(concat!("Kaye ", env!("CARGO_PKG_VERSION"))).font(theme::strong_font(13.0)));
-            ui.label(RichText::new("Icons: Phosphor (MIT)").small().color(theme::text_dim()));
-        });
-    app.about_open = about_open;
+    if app.about_open {
+        egui::Window::new("About")
+            .title_bar(false)
+            .resizable(false)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .frame(Frame::window(&ctx.global_style()).inner_margin(Margin::ZERO))
+            .show(ctx, |ui| {
+                ui.set_width(240.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                app.about_open = !window_title(ui, "About");
+                Frame::new().inner_margin(Margin::same(18)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                        icons::paint_logo(ui.painter(), rect.expand(6.0), theme::ink());
+                        ui.label(RichText::new(concat!("Kaye ", env!("CARGO_PKG_VERSION"))).font(theme::strong_font(14.0)));
+                    });
+                });
+            });
+    }
 
     super::preferences::window(app, ctx);
     unsaved_dialog(app, ctx);
+}
+
+/// The frame every dialog has.
+pub fn dialog_frame(ctx: &egui::Context) -> Frame {
+    Frame::window(&ctx.global_style()).inner_margin(Margin { left: 18, right: 18, top: 15, bottom: 14 })
+}
+
+pub fn dialog_title(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text).font(theme::strong_font(14.0)).color(theme::ink()));
+}
+
+/// The row of buttons that ends a dialog. The first one added goes furthest right.
+pub fn dialog_buttons<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        theme::raised(ui);
+        ui.spacing_mut().button_padding.x = 12.0;
+        ui.spacing_mut().item_spacing.x = 6.0;
+        content(ui)
+    })
+    .inner
+}
+
+/// The button that does what a dialog is for, the only colored one in it.
+pub fn main_button(text: &str) -> Button<'static> {
+    Button::new(RichText::new(text).font(theme::strong_font(theme::TEXT_SIZE)).color(theme::on_accent())).fill(theme::accent()).min_size(vec2(84.0, 24.0))
+}
+
+/// Any other button of a dialog.
+pub fn dialog_button(text: &str) -> Button<'static> {
+    Button::new(text.to_string()).min_size(vec2(72.0, 24.0))
 }
 
 fn unsaved_dialog(app: &mut KayeApp, ctx: &egui::Context) {
@@ -971,20 +820,20 @@ fn unsaved_dialog(app: &mut KayeApp, ctx: &egui::Context) {
         return;
     };
     let name = app.project_name().unwrap_or_else(|| "this project".to_string());
-    let modal = egui::Modal::new(egui::Id::unique("unsaved_work")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("unsaved_work")).frame(dialog_frame(ctx)).show(ctx, |ui| {
         ui.set_width(320.0);
-        ui.label(RichText::new(format!("Save changes to {name}?")).font(theme::strong_font(12.5)));
-        ui.add_space(12.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add(Button::new(RichText::new("Save").color(theme::on_accent())).fill(theme::accent())).clicked() {
+        dialog_title(ui, format!("Save changes to {name}?"));
+        ui.add_space(14.0);
+        dialog_buttons(ui, |ui| {
+            if ui.add(main_button("Save")).clicked() {
                 app.leaving = None;
                 app.save_then(ctx, leave.clone());
             }
-            if ui.button("Don't Save").clicked() {
+            if ui.add(dialog_button("Don't Save")).clicked() {
                 app.leaving = None;
                 app.leave_now(ctx, leave.clone());
             }
-            if ui.button("Cancel").clicked() {
+            if ui.add(dialog_button("Cancel")).clicked() {
                 app.leaving = None;
             }
         });

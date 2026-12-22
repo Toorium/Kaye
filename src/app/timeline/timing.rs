@@ -199,7 +199,7 @@ pub(super) fn paint_amount(app: &KayeApp, painter: &egui::Painter, layout: &Layo
     if let Some(scaling) = &app.timeline.scaling {
         let typed = if scaling.typed.is_empty() { String::new() } else { format!(" [{}]", scaling.typed) };
         let text = format!("Scale {:.3}{typed}", scaling.amount);
-        viewport::overlay_text(painter, layout.area.left_bottom() + vec2(10.0, -22.0), text, egui::FontId::proportional(12.0), theme::overlay());
+        viewport::overlay_text(painter, layout.area.left_bottom() + vec2(10.0, -22.0), text, theme::font(), theme::overlay());
     }
 }
 

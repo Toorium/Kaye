@@ -11,6 +11,7 @@ use kaye::scene::Scene;
 
 const POS_X: usize = 0;
 const ROT_Y: usize = 4;
+const BONE: usize = 3;
 
 fn rig() -> Scene {
     import_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/R15Rig.rbxm")).unwrap().scene
@@ -268,4 +269,27 @@ fn a_bone_spinning_round_a_loop_keeps_its_numbers() {
     assert_eq!(values(wrap), [0.0, 120.0, 240.0, 360.0], "turning Smooth Loop on doesn't add a turn");
     let curves = track.curves_looped(Smoothing::None, wrap);
     assert!((curves.at(10.0).unwrap()[5] - 120.0).abs() < 1e-2 && (curves.at(30.0).unwrap()[5] - 360.0).abs() < 1e-2);
+}
+
+#[test]
+fn one_number_is_keyed_and_unkeyed_on_its_own() {
+    let mut a = Animation::default();
+    let turned = |x: f32, y: f32, z: f32| Xf::new(Quat::from_euler(EulerRot::XYZ, x.to_radians(), y.to_radians(), z.to_radians()), Vec3::new(1.0, 2.0, 3.0));
+    // On a frame with no key, only that number goes in.
+    a.key_channel(BONE, 10, 3, turned(40.0, 0.0, 0.0), 1.0);
+    let key = *a.key_at(BONE, 10).unwrap();
+    assert_eq!(key.channels, 1 << 3);
+    // One that's there keeps the numbers it holds, whatever's posed since.
+    a.key_channel(BONE, 10, 4, turned(70.0, 20.0, 5.0), 1.0);
+    let key = *a.key_at(BONE, 10).unwrap();
+    assert_eq!(key.channels, 0b11000);
+    let angles = a.tracks[&BONE].key_channels()[0];
+    assert!((angles[3] - 40.0).abs() < 0.01 && (angles[4] - 20.0).abs() < 0.01 && angles[5].abs() < 0.01, "{angles:?}");
+    // The last number out takes the key with it.
+    a.drop_channel(BONE, 10, 0);
+    assert_eq!(a.key_at(BONE, 10).unwrap().channels, 0b11000, "it wasn't keyed");
+    a.drop_channel(BONE, 10, 3);
+    assert_eq!(a.key_at(BONE, 10).unwrap().channels, 1 << 4);
+    a.drop_channel(BONE, 10, 4);
+    assert!(a.key_at(BONE, 10).is_none() && !a.tracks.contains_key(&BONE));
 }

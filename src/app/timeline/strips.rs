@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use egui::{Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Shape, Slider, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, Mesh, Painter, Pos2, Rect, Shape, Slider, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use super::{Drag, Layout2, ROW_HEIGHT, TrackRow, hit_row, row_y, track_rows};
 use crate::app::icons::{self, Icon};
@@ -233,12 +233,11 @@ fn start_here(app: &mut KayeApp, owner: Owner) {
     }
 }
 
-/// A row's icon, name and the switch at its right.
-fn paint_name(painter: &Painter, list: Rect, y: f32, icon: Icon, tint: Color32, name: &str, switch: Icon) {
-    icons::paint(painter, Rect::from_center_size(pos2(list.left() + 22.0, y), Vec2::splat(13.0)), icon, tint);
+/// A row's name and the switch at its right.
+fn paint_name(painter: &Painter, list: Rect, y: f32, name: &str, switch: Icon) {
     // Clipped short of the switch.
     let room = Rect::from_x_y_ranges(list.left()..=list.right() - TOGGLE_WIDTH, painter.clip_rect().y_range());
-    painter.with_clip_rect(room.intersect(painter.clip_rect())).text(pos2(list.left() + 33.0, y), Align2::LEFT_CENTER, name, FontId::proportional(12.0), theme::text_dim());
+    painter.with_clip_rect(room.intersect(painter.clip_rect())).text(pos2(list.left() + super::NAME_X, y), Align2::LEFT_CENTER, name, theme::font(), theme::text());
     icons::paint(painter, Rect::from_center_size(pos2(list.right() - TOGGLE_WIDTH * 0.5, y), Vec2::splat(13.0)), switch, theme::text_dim());
 }
 
@@ -256,20 +255,18 @@ fn paint_strip(app: &KayeApp, painter: &Painter, owner: Owner, rect: Rect, color
 
 /// Text along a strip, or nothing when it's too short for any.
 fn paint_label(painter: &Painter, layout: &Layout2, rect: Rect, y: f32, text: &str) {
-    // Only clipped at the sides, since Tahoma sits a little low in its line.
+    // Only clipped at the sides, so a tall letter isn't cut.
     let area = Rect::from_x_y_ranges(rect.shrink2(vec2(8.0, 0.0)).x_range(), (y - ROW_HEIGHT * 0.5)..=(y + ROW_HEIGHT * 0.5)).intersect(layout.area);
     if area.width() > 8.0 {
-        painter.with_clip_rect(area).text(pos2(area.left(), y - 1.0), Align2::LEFT_CENTER, text, FontId::proportional(11.0), theme::ink());
+        painter.with_clip_rect(area).text(pos2(area.left(), y), Align2::LEFT_CENTER, text, theme::small_font(), theme::ink());
     }
 }
 
 /// A reference's row: its name and eye on the left, and its strip on the timeline.
 pub(super) fn paint_reference(app: &KayeApp, list_painter: &Painter, key_painter: &Painter, layout: &Layout2, list: Rect, y: f32, index: usize) {
     let reference = &app.scene.references[index];
-    let picture = reference.is_picture() && MediaKind::of(Path::new(&reference.path)) == Some(MediaKind::Picture);
-    let icon = if picture { Icon::Image } else { Icon::Animations };
     let eye = if app.references.is_open(reference.id) { Icon::Eye } else { Icon::EyeOff };
-    paint_name(list_painter, list, y, icon, theme::camera_icon(), &reference.name, eye);
+    paint_name(list_painter, list, y, &reference.name, eye);
 
     let rect = strip_rect(layout, &reference.strip, references::rate(app, reference), y, ROW_HEIGHT);
     let color = theme::camera_icon();
@@ -297,7 +294,7 @@ fn sound_color(muted: bool) -> Color32 {
 pub(super) fn paint_sound(app: &KayeApp, list_painter: &Painter, key_painter: &Painter, layout: &Layout2, list: Rect, y: f32, index: usize) {
     let sound = &app.scene.sounds[index];
     let speaker = if sound.muted { Icon::SpeakerOff } else { Icon::Speaker };
-    paint_name(list_painter, list, y, Icon::Sound, theme::sound_icon(), &sound.name, speaker);
+    paint_name(list_painter, list, y, &sound.name, speaker);
     for (place, strip) in sound.strips.iter().enumerate() {
         let rect = strip_rect(layout, strip, sounds::rate(app), y, ROW_HEIGHT * 2.0);
         paint_strip(app, key_painter, Owner::Sound(sound.id, place), rect, sound_color(sound.muted));

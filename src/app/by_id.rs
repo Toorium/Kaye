@@ -1,8 +1,8 @@
 //! The popup that brings in an animation from Roblox, by the ID it has there.
 
-use egui::{Align, Button, Frame, Id, Key, Layout, Margin, Modal, RichText, TextEdit, vec2};
+use egui::{Id, Key, Modal, TextEdit};
 
-use super::{KayeApp, theme};
+use super::{KayeApp, chrome, theme};
 
 const WIDTH: f32 = 320.0;
 
@@ -37,10 +37,9 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
     let Some(mut typed) = app.by_id.typed.take() else { return };
     let id = asset_id(&typed);
     let mut import = false;
-    let frame = Frame::window(&ctx.global_style()).inner_margin(Margin { left: 20, right: 20, top: 16, bottom: 14 });
-    let modal = Modal::new(Id::unique("animation_by_id")).frame(frame).show(ctx, |ui| {
+    let modal = Modal::new(Id::unique("animation_by_id")).frame(chrome::dialog_frame(ctx)).show(ctx, |ui| {
         ui.set_width(WIDTH);
-        ui.label(RichText::new("Import Animation").font(theme::strong_font(15.0)).color(theme::ink()));
+        chrome::dialog_title(ui, "Import Animation");
         ui.add_space(6.0);
         theme::sunken(ui);
         let field = ui.add(TextEdit::singleline(&mut typed).hint_text("Animation ID or link").desired_width(f32::INFINITY));
@@ -49,13 +48,10 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
         }
         import = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         ui.add_space(8.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            theme::raised(ui);
-            let button = Button::new(RichText::new("Import").color(theme::on_accent())).fill(theme::accent()).min_size(vec2(84.0, 24.0));
-            import |= ui.add_enabled(id.is_some(), button).clicked();
-            ui.add(Button::new("Cancel").min_size(vec2(64.0, 24.0))).clicked()
+        chrome::dialog_buttons(ui, |ui| {
+            import |= ui.add_enabled(id.is_some(), chrome::main_button("Import")).clicked();
+            ui.add(chrome::dialog_button("Cancel")).clicked()
         })
-        .inner
     });
     if let Some(id) = id.filter(|_| import) {
         app.import_animation(ctx, id);

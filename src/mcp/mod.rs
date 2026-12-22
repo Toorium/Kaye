@@ -45,7 +45,7 @@ pub const VERSION: u32 = 1;
 pub struct Hello {
     pub hello: String,
     pub version: u32,
-    /// The AI app, such as "Claude Code", for the status bar.
+    /// The AI app, such as "Claude Code", for the top bar.
     #[serde(default)]
     pub client: String,
 }
@@ -75,7 +75,7 @@ pub struct Answer {
     pub image: Option<String>,
 }
 
-/// What the status bar calls an AI app, from the name and title it gives itself.
+/// What the top bar calls an AI app, from the name and title it gives itself.
 pub fn client_label(name: &str, title: Option<&str>) -> String {
     let known = match name {
         "claude-code" => Some("Claude Code"),

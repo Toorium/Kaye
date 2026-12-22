@@ -15,7 +15,6 @@ mod paths;
 pub mod preferences;
 mod references;
 mod rig_mode;
-mod sets;
 mod side;
 mod sounds;
 pub mod theme;
@@ -48,7 +47,7 @@ use crate::library;
 use crate::math::Xf;
 use crate::modifiers::{self, ModifierKind, Spring};
 use crate::onion::{self, OnionSkin};
-use crate::plugins::{Plugins, Workspace};
+use crate::plugins::Workspace;
 use crate::posing::{self, KeyCopy, PoseCopy};
 use crate::project::{self, Project};
 use crate::render::ViewportRenderer;
@@ -182,8 +181,6 @@ impl Default for CameraView {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Named {
     Folder(FolderId),
-    /// A rig's selection set, by its place in the rig's list.
-    Set(RigId, usize),
 }
 
 /// A name being typed in its row.
@@ -291,7 +288,7 @@ pub enum Leave {
     Update,
 }
 
-/// What's left in the scene, for the status bar and the Statistics section.
+/// What's left in the scene, for the Statistics section.
 #[derive(Clone, Copy, Debug)]
 pub struct SceneCounts {
     pub parts: usize,
@@ -441,7 +438,6 @@ pub struct KayeApp {
     rest_pose: RefCell<Option<Rc<RestPose>>>,
     /// Roblox's refusal of the key has been shown, so it isn't said on every asset.
     key_warned: bool,
-    plugins: Option<Plugins>,
     /// AI apps working in Kaye over MCP, see `ai.rs`.
     pub ai: ai::Ai,
     pub scroll_to_selection: bool,
@@ -452,7 +448,7 @@ pub struct KayeApp {
     pub references: references::References,
     /// What the sounds on the timeline play. Where they lie is in the scene too.
     pub sounds: sounds::Sounds,
-    /// Animation or Rigging, the tabs in the menu bar.
+    /// Animation or Rigging, the tabs in the top bar.
     pub mode: rig_mode::Mode,
     pub rigging: rig_mode::Rigging,
     /// Where those paths run, from the last replay.
@@ -465,7 +461,7 @@ pub struct KayeApp {
     replay_rx: Receiver<ReplayResult>,
     /// Where each onion skin's copies stand, see `sync_onion`.
     onion: OnionCache,
-    /// How many parts and bones are left. The status bar shows it every frame, and counting a
+    /// How many parts and bones are left. Properties shows it every frame, and counting a
     /// big model means a whole pass over it, so it's kept until something is added or taken out.
     counts: std::cell::Cell<Option<SceneCounts>>,
     /// The 3D view's list of parts from the last frame, handed back to be filled again.
@@ -596,7 +592,6 @@ impl KayeApp {
             assets,
             rest_pose: RefCell::new(None),
             key_warned: false,
-            plugins: None,
             ai: ai::Ai::default(),
             scroll_to_selection: false,
             viewport_rect: Rect::NOTHING,
@@ -636,49 +631,13 @@ impl KayeApp {
         if let Some(api) = graphics_failed {
             app.toast(ToastKind::Warning, format!("{} couldn't start, so the graphics API went back to Auto.", api.label()));
         }
-        app.reload_plugins();
         app.import_paths(&cc.egui_ctx, open);
         app
     }
 
-    /// Starts fresh, so a plugin that's been edited or removed doesn't linger.
-    pub fn reload_plugins(&mut self) {
-        match Plugins::new() {
-            Ok(mut plugins) => {
-                if let Some(folder) = crate::settings::plugins_folder() {
-                    for failure in plugins.load_folder(&folder) {
-                        self.toast(ToastKind::Error, failure);
-                    }
-                }
-                self.plugins = Some(plugins);
-            }
-            Err(error) => self.toast(ToastKind::Error, format!("Plugins couldn't start: {error}")),
-        }
-    }
-
-    pub fn plugin_commands(&self) -> Vec<String> {
-        self.plugins.as_ref().map_or_else(Vec::new, Plugins::command_names)
-    }
-
-    /// Runs a plugin's command as one undo step. If it fails, nothing it did stays.
-    pub fn run_plugin(&mut self, command: usize) {
-        let Some(mut plugins) = self.plugins.take() else {
-            return;
-        };
-        let result = self.run_workspace("Run plugin", |workspace| {
-            let (back, result) = plugins.run(command, std::mem::take(workspace));
-            *workspace = back;
-            result
-        });
-        self.plugins = Some(plugins);
-        if let Err(error) = result {
-            self.toast(ToastKind::Error, error);
-        }
-    }
-
     /// Hands the scene and keys to `run` as a plugin `Workspace`, and makes whatever it did
-    /// one undo step called `label`. If it fails, nothing it did stays. Plugins and AI apps
-    /// both change the work this way.
+    /// one undo step called `label`. If it fails, nothing it did stays. AI apps change the work
+    /// this way.
     pub fn run_workspace<T>(&mut self, label: &str, run: impl FnOnce(&mut Workspace) -> Result<T, String>) -> Result<T, String> {
         // Anything can be taken out, so what's left gets counted again.
         self.counts.set(None);
@@ -1898,7 +1857,6 @@ impl KayeApp {
     pub fn start_rename(&mut self, of: Named) {
         let text = match of {
             Named::Folder(folder) => self.scene.folders[folder].name.clone(),
-            Named::Set(rig, set) => self.scene.rigs[rig].sets[set].name.clone(),
         };
         self.renaming = Some(Rename { of, text, focus: true });
         if matches!(of, Named::Folder(_)) {
@@ -1909,7 +1867,6 @@ impl KayeApp {
     pub fn finish_rename(&mut self, rename: Rename) {
         match rename.of {
             Named::Folder(folder) => self.rename_folder(folder, rename.text),
-            Named::Set(rig, set) => self.rename_set(rig, set, rename.text),
         }
     }
 
@@ -3104,6 +3061,38 @@ impl KayeApp {
         });
     }
 
+    /// The diamond beside one number of a bone's pose: keys only that one here, or takes it
+    /// out of the key on this frame.
+    pub fn toggle_channel_key(&mut self, bone: BoneId, channel: usize) {
+        let control = modifiers::control_of(&self.scene, bone);
+        let frame = self.whole_frame();
+        // What IK or a lock holds is keyed on its target, whole.
+        if control != bone || modifiers::is_lock_target(&self.scene, bone) {
+            if self.animation.key_at(control, frame).is_some() {
+                self.delete_keys_at_frame();
+            } else {
+                self.insert_key();
+            }
+            return;
+        }
+        self.pause();
+        let b = &self.scene.bones[bone];
+        let (rig, pose, value) = (b.rig, b.pose, b.value);
+        let keyed = self.animation.key_at(bone, frame).is_some_and(|k| k.sets(channel));
+        self.edit_animation("Toggle keyframe", |a| {
+            if keyed {
+                a.drop_channel(bone, frame, channel);
+            } else {
+                a.key_channel(bone, frame, channel, pose, value);
+                a.close_loop(rig, bone, frame, 1 << channel);
+            }
+        });
+        if !keyed {
+            // With Auto Key off, the other numbers can be posed and not keyed yet.
+            self.scene.bones[bone].pose = pose;
+        }
+    }
+
     pub fn delete_keys_at_frame(&mut self) {
         self.pause();
         let frame = self.whole_frame();
@@ -3130,16 +3119,7 @@ impl KayeApp {
         let keys: Vec<KeyId> = self.timeline.selected.iter().copied().collect();
         self.edit_animation("Delete channel keys", |a| {
             for (bone, frame) in keys {
-                let Some(track) = a.tracks.get_mut(&bone) else {
-                    continue;
-                };
-                let Some(index) = track.index(frame).filter(|i| track.keys[*i].sets(channel)) else {
-                    continue;
-                };
-                track.keys[index].channels &= !(1 << channel);
-                if track.keys[index].channels == 0 {
-                    a.remove_key(bone, frame);
-                }
+                a.drop_channel(bone, frame, channel);
             }
         });
     }
@@ -3861,14 +3841,13 @@ impl eframe::App for KayeApp {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
 
-        // Panels take their space in this order, so the bars and the timeline run the
-        // full width of the window.
-        chrome::menu_bar(self, ui);
+        // Panels take their space in this order: the top bar over everything, the Workspace
+        // and Properties down the whole right side, and the timeline under the 3D view.
+        chrome::top_bar(self, ui);
         if self.home.open {
             home::panel(self, ui);
         } else {
-            chrome::shelf(self, ui);
-            chrome::status_bar(self, ui);
+            side::panel(self, ui);
             // Rigging works on the rig at rest, with no keys to show.
             if self.mode == rig_mode::Mode::Animation {
                 timeline::panel(self, ui);
@@ -3877,8 +3856,8 @@ impl eframe::App for KayeApp {
                 self.keys_picked_last = !self.timeline.selected.is_empty();
                 self.keys_seen = self.timeline.selected.clone();
             }
-            chrome::tool_column(self, ui);
-            side::panel(self, ui);
+            viewport::header(self, ui);
+            chrome::toolbar(self, ui);
             viewport::panel(self, ui, frame);
             dragout::check(self, &ctx, frame);
             references::windows(self, &ctx);

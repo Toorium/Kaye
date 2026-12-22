@@ -1584,6 +1584,40 @@ impl Animation {
         self.key_at(bone, other).map(|_| other)
     }
 
+    /// Keys one channel on `frame` as `pose` and `value` have it. A key that's already there
+    /// keeps the rest of what it holds.
+    pub fn key_channel(&mut self, bone: BoneId, frame: FrameNumber, channel: usize, pose: Xf, value: f32) {
+        let easing = self.default_easing;
+        let track = self.tracks.entry(bone).or_default();
+        let Some(index) = track.index(frame) else {
+            track.set_key_channels(frame, pose, value, easing, 1 << channel);
+            return;
+        };
+        let held = track.key_channels()[index];
+        let angles = angles_near(pose.rot, [held[3], held[4], held[5]]);
+        let shown = match channel {
+            VALUE_CHANNEL => value,
+            3..VALUE_CHANNEL => angles[channel - 3],
+            axis => pose.pos[axis],
+        };
+        track.set_channel(index, channel, shown);
+    }
+
+    /// Takes one channel out of the key on `frame`, leaving the rest of it. A key with no
+    /// channel left goes.
+    pub fn drop_channel(&mut self, bone: BoneId, frame: FrameNumber, channel: usize) {
+        let Some(track) = self.tracks.get_mut(&bone) else {
+            return;
+        };
+        let Some(index) = track.index(frame).filter(|i| track.keys[*i].sets(channel)) else {
+            return;
+        };
+        track.keys[index].channels &= !(1 << channel);
+        if track.keys[index].channels == 0 {
+            self.remove_key(bone, frame);
+        }
+    }
+
     /// Carries a change to some channels of a key on one end of a loop over to the other end's.
     pub fn close_loop(&mut self, rig: RigId, bone: BoneId, frame: FrameNumber, channels: u8) {
         let twin = self.loop_twin(rig, bone, frame);

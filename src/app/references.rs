@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::Arc;
 
-use egui::{Align2, Color32, ColorImage, FontId, Frame, Id, Margin, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
+use egui::{Align2, Color32, ColorImage, Frame, Id, Margin, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
 use super::chrome;
 use super::icons::{self, Icon};
@@ -494,12 +494,12 @@ fn contents(app: &mut KayeApp, ui: &mut Ui, index: usize, place: &mut Place) {
                 Some(error) => error,
                 None => "Loading".to_string(),
             };
-            let galley = painter.layout(text, FontId::proportional(12.0), theme::text_dim(), area.width() - 16.0);
+            let galley = painter.layout(text, theme::font(), theme::text_dim(), area.width() - 16.0);
             painter.galley(area.center() - galley.size() * 0.5, galley, theme::text_dim());
         }
     }
     if let Some(cut) = player.and_then(|p| p.cut) {
         let text = format!("Only the first {cut:.0} seconds fit in memory");
-        painter.text(area.left_bottom() + vec2(6.0, -6.0), Align2::LEFT_BOTTOM, text, FontId::proportional(11.0), theme::warning());
+        painter.text(area.left_bottom() + vec2(6.0, -6.0), Align2::LEFT_BOTTOM, text, theme::small_font(), theme::warning());
     }
 }

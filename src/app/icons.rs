@@ -1,4 +1,4 @@
-//! Phosphor icons (MIT, see assets/icons/LICENSE). Each is rasterized at the exact
+//! Kaye's own icons, solid shapes on a 24 by 24 grid. Each is rasterized at the exact
 //! pixel size it is drawn at, then tinted, so they stay crisp at any display scale.
 
 use std::cell::RefCell;
@@ -42,7 +42,6 @@ icons! {
     KeyOutline => "diamond-outline",
     Pause => "pause",
     Loop => "repeat",
-    SmoothLoop => "infinity",
     AutoKey => "record",
     PrevKey => "caret-double-left",
     NextKey => "caret-double-right",
@@ -50,8 +49,9 @@ icons! {
     Play => "play",
     SkipStart => "skip-back",
     SkipEnd => "skip-forward",
-    StepBack => "caret-left",
-    StepForward => "caret-right",
+    CaretLeft => "caret-left",
+    CaretRight => "caret-right",
+    CaretDown => "caret-down",
     Search => "magnifying-glass",
     Folder => "folder-simple",
     Frame => "corners-out",
@@ -60,51 +60,24 @@ icons! {
     Unparent => "link-break",
     Target => "target",
     Close => "x",
-    Pan => "hand",
-    Copy => "copy",
-    Limit => "sliders-horizontal",
-    Plus => "plus",
     Animations => "film-strip",
-    Ragdoll => "arrow-line-down",
-    Spring => "spring",
-    // Kaye's own, drawn to match.
     FootLock => "foot-lock",
-    Home => "house",
     File => "file",
-    // Kaye's own, drawn to match: a figure with two fading copies behind it.
     Onion => "onion",
-    // The shelf's tabs.
     Eraser => "eraser",
-    ClearPosition => "arrows-in-cardinal",
-    ClearRotation => "arrow-arc-left",
-    Mirror => "flip-horizontal",
-    MotionPath => "path",
-    Bake => "fire",
     Sphere => "sphere",
     Cylinder => "cylinder",
-    // Kaye's own, drawn to match, since Phosphor has no wedge or baseplate.
     Wedge => "wedge",
     CornerWedge => "corner-wedge",
     Baseplate => "baseplate",
-    NewFolder => "folder-simple-plus",
-    Trash => "trash",
-    ZoomIn => "magnifying-glass-plus",
-    Views => "perspective",
-    Sun => "sun",
-    Grid => "grid-four",
-    Aperture => "aperture",
-    PictureInPicture => "picture-in-picture",
     Snap => "magnet",
     Image => "image",
     PopOut => "arrow-square-out",
     PopIn => "arrow-square-in",
     Attachment => "push-pin-simple",
-    // Kaye's own, drawn to match.
     Sound => "waveform",
     Speaker => "speaker",
     SpeakerOff => "speaker-x",
-    Stepped => "stairs",
-    Breakdown => "breakdown",
 }
 
 thread_local! {
