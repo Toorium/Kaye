@@ -39,7 +39,7 @@ use crate::animation::angles_near;
 use crate::dynamics;
 use crate::math::Xf;
 use crate::posing::mirrored_name;
-use crate::scene::{BoneId, BoneKind, BoneLink, Drive, FolderId, PartId, Placement, RigId, Scene};
+use crate::scene::{Bone, BoneId, BoneKind, BoneLink, Drive, FolderId, PartId, Placement, RigId, Scene};
 use crate::spring::spring_bones;
 
 const FABRIK_PASSES: usize = 24;
@@ -54,6 +54,9 @@ const CLEAR_BEND: f32 = 0.08;
 /// would stick out. Much more and the top of the limb comes out of the side of the
 /// body it leans toward.
 const DEFAULT_LEAN: f32 = 0.5;
+/// How far a one-bone limb would turn out if it leaned right over, in degrees. Knees and
+/// elbows go apart as they bend, and two legs that didn't would run into each other.
+const OPENS: f32 = 25.0;
 pub const MAX_LEAN: f32 = 2.0;
 /// How far a new chain's knees and elbows can fold, in degrees.
 const DEFAULT_FOLD: f32 = 150.0;
@@ -764,6 +767,7 @@ pub fn add_pole(scene: &mut Scene, index: usize) {
     } else {
         (bone.head(), (goal - bone.head()).try_normalize().unwrap_or(Vec3::NEG_Y))
     };
+    let tail = bone.tail_local;
     let chain = chain_of(scene, modifier.bone, &ik);
     let along = scene.bones[chain[chain.len() / 2]].head() - start;
     let off_line = along - toward * along.dot(toward);
@@ -773,7 +777,9 @@ pub fn add_pole(scene: &mut Scene, index: usize) {
     } else if !ik.is_one_bone() && chain.len() > 1 && off_line.length() > 1e-3 {
         off_line
     } else {
-        bend_space(scene, root, &ik) * ik.bend
+        let bend = bend_space(scene, root, &ik) * ik.bend;
+        let leaning = lean_of(&ik, tail.length(), goal - start);
+        Quat::from_axis_angle(toward, opening(&scene.bones[root], &ik, toward, bend, leaning)) * bend
     };
     let bend = square_to(wanted, toward);
     let reach = start.distance(goal).max(1.0);
@@ -2006,6 +2012,47 @@ fn put(scene: &mut Scene, bone: BoneId, wanted: Xf, placement: Option<&Placement
     place_again(scene, placement);
 }
 
+/// How far a one-bone limb leans with its end `offset` from its top, and how much of that
+/// counts. It's blended in over the last stretch of reach, so nothing jumps at full stretch.
+fn lean_of(ik: &Ik, length: f32, offset: Vec3) -> (f32, f32) {
+    let lean = (length * length - offset.length_squared()).max(0.0).sqrt() * ik.lean;
+    (lean, ((length - offset.length()) / length * 4.0).clamp(0.0, 1.0))
+}
+
+/// How far a leaning limb turns on its own length, so the side it bends to faces away from
+/// the middle of the body. In radians, and none with a pole, which says where it faces.
+fn opening(bone: &Bone, ik: &Ik, along: Vec3, bend: Vec3, (lean, counts): (f32, f32)) -> f32 {
+    let joint = match bone.link {
+        BoneLink::Joint { c0, .. } => c0,
+        BoneLink::Skinned { local, .. } => local,
+        BoneLink::Free { .. } => return 0.0,
+    };
+    if !ik.smooth || ik.pole.is_some() {
+        return 0.0;
+    }
+    let length = bone.tail_local.length();
+    let from_middle = bone.joint_base.rot * (joint.rot.inverse() * joint.pos);
+    // A limb hanging from the middle has no outside to open to.
+    let side = (from_middle.dot(along.cross(square_to(bend, along))) / (length * 0.2)).clamp(-1.0, 1.0);
+    OPENS.to_radians() * side * counts * lean / lean.hypot(length)
+}
+
+/// The turn that swings `from` onto `to` without turning the limb on its own length. A joint
+/// at a limb's corner has `from` run across the limb, and just taking the shortest way there
+/// turns a leg in as it goes back and out as it goes forward.
+fn swing(from: Vec3, to: Vec3, along: Vec3) -> Quat {
+    let turn = Quat::from_rotation_arc(from, to);
+    let (spun, rest) = (turn.xyz().dot(along), turn.w * to.dot(along) + to.cross(turn.xyz()).dot(along));
+    // With the limb pointing the other way, such as an arm held up high, there's no telling
+    // which way round it went. So this fades out from level to there.
+    let left = (1.0 + to.dot(along) / from.dot(along).max(1e-4)).clamp(0.0, 1.0);
+    let counts = left * left * (3.0 - 2.0 * left);
+    if counts <= 0.0 || rest <= 1e-6 {
+        return turn;
+    }
+    (Quat::from_axis_angle(to, -2.0 * (spun / rest).atan() * counts) * turn).normalize()
+}
+
 /// An R6 limb is one solid bone with nothing to bend. Out of reach, it points at the
 /// target, and a locked one comes out of its joint sooner than let its end go. Closer than
 /// its length, it slides into the body so its end stays on the
@@ -2035,14 +2082,15 @@ fn plant_one_bone(scene: &mut Scene, tip: BoneId, ik: &Ik, planted: Xf, loose: f
     let spare = length - offset.length();
     let along = turned * long_axis(bone.tail_local);
     let wanted = aim_at.map_or(rest_bend, |pole| pole - head);
-    let bend = Quat::from_axis_angle(along, ik.twist.to_radians()) * square_to(wanted, along);
+    let (lean, counts) = lean_of(ik, length, offset);
+    let opens = opening(bone, ik, along, rest_bend, (lean, counts));
+    let bend = Quat::from_axis_angle(along, ik.twist.to_radians() + opens) * square_to(wanted, along);
     let across = (target - end) - along * (target - end).dot(along);
-    let lean = (length * length - offset.length_squared()).max(0.0).sqrt() * ik.lean;
     let close = (end - head) + across - bend * lean;
-    // Blended in over the last stretch of reach, so nothing jumps at full stretch.
-    let aim = offset.lerp(close, (spare / length * 4.0).clamp(0.0, 1.0)).try_normalize().unwrap_or(keyed);
+    let aim = offset.lerp(close, counts).try_normalize().unwrap_or(keyed);
     let face = carry(along, square_to(rest_bend, along), along, bend);
-    let mut rot = (Quat::from_rotation_arc(keyed, aim) * face * turned).normalize();
+    let swung = if ik.smooth { swing(keyed, aim, along) } else { Quat::from_rotation_arc(keyed, aim) };
+    let mut rot = (swung * face * turned).normalize();
     if over_ik && ik.takes_rotation() {
         let points = |rot: Quat| (rot * bone.tail_local).normalize();
         rot = (Quat::from_rotation_arc(points(planted.rot), points(rot)) * planted.rot).normalize();

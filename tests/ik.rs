@@ -548,3 +548,98 @@ fn a_foot_lock_becomes_ik_that_can_be_changed_like_any_other() {
     let ik = ik_at(&p.scene, index);
     assert!(!ik.lock && !ik.stays_planted() && ik.smooth);
 }
+
+/// How far a limb has turned on its own length since `rest`, in degrees, with the side that
+/// bends going away from the other limb as more than 0. Legs bend forward, and arms back.
+fn opened(rest: &Scene, now: &Scene, name: &str) -> f32 {
+    let body = rest.parts.iter().find(|p| p.name == "HumanoidRootPart").unwrap().world.rot;
+    let bends = body * if name.contains("Hip") { Vec3::NEG_Z } else { Vec3::Z };
+    let out = body * if name.contains("Left") { Vec3::NEG_X } else { Vec3::X };
+    let rot = |s: &Scene| s.bones[bone(s, name)].frame.rot;
+    let faces = rot(now) * rot(rest).inverse() * bends;
+    faces.dot(out).atan2(faces.dot(bends)).to_degrees()
+}
+
+const R6_LIMBS: [&str; 4] = ["Right Hip", "Left Hip", "Right Shoulder", "Left Shoulder"];
+
+/// An R6 rig with IK on one limb.
+fn r6_with_ik(name: &str) -> (Scene, BoneId, BoneId) {
+    let mut s = rig("R6Rig.rbxm");
+    let limb = bone(&s, name);
+    let target = modifiers::add_ik(&mut s, limb);
+    (s, limb, target)
+}
+
+#[test]
+fn r6_limbs_open_outward_as_the_body_comes_down() {
+    for name in R6_LIMBS {
+        let (rest, limb, target) = r6_with_ik(name);
+        let sole = rest.bones[target].head();
+        let lowered = |lean: Option<f32>, down: f32| {
+            let mut s = rest.clone();
+            if let Some(lean) = lean {
+                change(&mut s, |ik| ik.lean = lean);
+            }
+            let body = bone(&s, "RootJoint");
+            shift(&mut s, body, Quat::IDENTITY, Vec3::NEG_Y * down);
+            assert!(s.bones[limb].tail().distance(sole) < 1e-3, "{name}, {down} down: its end left its place");
+            assert_plays_back(&s, name);
+            s
+        };
+        let mut last = 0.0;
+        for down in 1..=15 {
+            let now = opened(&rest, &lowered(None, down as f32 * 0.1), name);
+            assert!(now >= last && now - last < 3.0, "{name}: {last} to {now} at {down}");
+            last = now;
+        }
+        assert!((8.0..15.0).contains(&last), "{name} opened by {last}");
+        // One that doesn't lean has no reason to turn, and a pole says which way it faces.
+        assert!(opened(&rest, &lowered(Some(0.0), 1.0), name).abs() < 0.1, "{name} turned with no lean");
+        let mut s = rest.clone();
+        modifiers::add_pole(&mut s, 0);
+        let body = bone(&s, "RootJoint");
+        shift(&mut s, body, Quat::IDENTITY, Vec3::NEG_Y);
+        assert!(opened(&rest, &s, name).abs() < 1.0, "{name} turned off its pole");
+    }
+}
+
+#[test]
+fn stepping_forward_or_back_doesnt_turn_an_r6_leg() {
+    for name in ["Right Hip", "Left Hip"] {
+        for by in [-1.2, -0.6, 0.6, 1.2] {
+            let (rest, limb, target) = r6_with_ik(name);
+            let mut s = rest.clone();
+            // As far from the hip as it was, so there's no lean in it.
+            let (hip, sole) = (s.bones[limb].head(), s.bones[target].head());
+            let swung = Quat::from_rotation_x(by * 0.5) * (sole - hip);
+            shift(&mut s, target, Quat::IDENTITY, hip + swung - sole);
+            assert!(s.bones[limb].tail().distance(hip + swung) < 1e-3);
+            assert!(opened(&rest, &s, name).abs() < 0.1, "{name}, {by}: turned by {}", opened(&rest, &s, name));
+        }
+    }
+}
+
+/// Everywhere an end can go, including behind the body and overhead. Pointing exactly opposite
+/// to how it hangs is left out, since a limb can have got there any way round.
+#[test]
+fn an_r6_limb_never_jumps_wherever_its_end_goes() {
+    for name in R6_LIMBS {
+        let (rest, limb, target) = r6_with_ik(name);
+        let joint = rest.bones[limb].head();
+        let reach = rest.bones[target].head() - joint;
+        for (turns, far) in [(Vec3::X, 1.0), (Vec3::X, 0.6), (Vec3::Z, 1.0), (Vec3::Z, 0.6), (Vec3::new(1.0, 0.0, 0.4), 0.8), (Vec3::new(1.0, 0.3, -0.4), 1.1)] {
+            let mut s = rest.clone();
+            let mut last: Option<Quat> = None;
+            for step in 0..=720 {
+                let to = joint + Quat::from_axis_angle(turns.normalize(), (step as f32 * 0.5).to_radians()) * reach * far;
+                let from = s.bones[target].head();
+                shift(&mut s, target, Quat::IDENTITY, to - from);
+                let rot = s.bones[limb].frame.rot;
+                let opposite = (to - joint).normalize().dot(reach.normalize()) < -0.98;
+                let by = last.map_or(0.0, |last| rot.angle_between(last).to_degrees());
+                assert!(opposite || by < 3.0, "{name} round {turns}, {far} out: turned {by} at step {step}");
+                last = (!opposite).then_some(rot);
+            }
+        }
+    }
+}
