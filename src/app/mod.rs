@@ -2379,6 +2379,11 @@ impl KayeApp {
         let nothing_to_lose = self.project_path.is_none() && !self.has_unsaved_work();
         let (first_new_rig, focus) = (self.scene.rigs.len(), self.focused_rig());
         let (has_animations, has_rigs) = (!imported.sequences.is_empty(), !imported.scene.rigs.is_empty());
+        self.commit_open_edits();
+        // The steps so far know nothing of this rig, so undoing one of them would take it away
+        // for good. A step of its own keeps it.
+        let steps = self.history.can_undo() || self.history.can_redo() || !nothing_to_lose;
+        let before = (has_rigs && steps).then(|| (self.scene.rig_state(), self.animation.clone()));
         self.scene.append(imported.scene);
         self.scene.evaluate();
         let mut warnings = imported.warnings;
@@ -2388,6 +2393,8 @@ impl KayeApp {
             // Undo steps hold whole animations, and the ones so far don't have these.
             self.history.clear();
             self.show_frame();
+        } else if let Some(before) = before {
+            self.history.push_rig("Import rig", before, (self.scene.rig_state(), self.animation.clone()));
         }
         for warning in warnings {
             self.toast(ToastKind::Warning, warning);
