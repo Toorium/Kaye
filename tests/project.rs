@@ -7,7 +7,6 @@ use kaye::animation::{Animation, Handles, Smoothing};
 use kaye::import::import_file;
 use kaye::math::Xf;
 use kaye::modifiers;
-use kaye::posing;
 use kaye::project::{self, View};
 use kaye::scene::Scene;
 
@@ -97,38 +96,6 @@ fn busy_scene() -> (Scene, Animation) {
     animation.tracks.get_mut(&shoulder).unwrap().keys[1].handles[3] = Some(Handles { left: [-2.0, 1.5], right: [3.0, -1.0], aligned: false });
     animation.apply(&mut scene, 17.5);
     (scene, animation)
-}
-
-#[test]
-fn locks_come_back_and_a_project_from_before_them_has_none() {
-    let temp = Temp::new("locks");
-    let path = temp.file("locks.kaye");
-    let (mut scene, mut animation) = busy_scene();
-    animation.ensure_clips(&scene);
-    let foot = bone(&scene, "LeftAnkle");
-    animation.apply(&mut scene, 20.0);
-    posing::set_locks(&mut scene, &mut animation, &[foot], true, Some(20));
-    animation.apply(&mut scene, 35.0);
-    posing::set_locks(&mut scene, &mut animation, &[foot], false, Some(35));
-    project::save(&path, &scene, &animation, &view()).unwrap();
-    let opened = project::load(&path).unwrap();
-    assert_eq!(opened.scene.modifiers, scene.modifiers);
-    assert_eq!(opened.animation, animation);
-    let mut again = opened.scene;
-    for frame in [19.0, 20.0, 27.5, 35.0, 60.0] {
-        opened.animation.apply(&mut again, frame);
-        animation.apply(&mut scene, frame);
-        assert_eq!(again.bones[foot].frame, scene.bones[foot].frame, "frame {frame}");
-        assert_eq!(modifiers::is_locked(&again, foot), (20.0..35.0).contains(&frame), "frame {frame}");
-    }
-
-    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let chains = json["scene"]["modifiers"].as_array_mut().unwrap().iter_mut().filter_map(|m| m["kind"].get_mut("Ik"));
-    let saved = chains.filter_map(|ik| ik.as_object_mut().unwrap().remove("lock")).count();
-    assert_eq!(saved, 2, "the IK under it says it isn't one");
-    std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-    let older = project::load(&path).unwrap();
-    assert!(older.scene.modifiers.iter().all(|m| m.kind.index() != modifiers::LOCK_KIND));
 }
 
 #[test]

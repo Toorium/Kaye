@@ -130,9 +130,7 @@ fn switching_works_on_a_long_chain() {
     let wrist = bone(&s, "LeftWrist");
     let target = modifiers::add_ik(&mut s, wrist);
     let index = s.modifiers.len() - 1;
-    if let ModifierKind::Ik(ik) = &mut s.modifiers[index].kind {
-        ik.chain = 3;
-    }
+    modifiers::set_limb(&mut s, index, 3, IkEnd::Joint);
     let at = s.bones[target].head();
     place(&mut s, target, at + Vec3::new(0.3, 0.6, -0.4));
     let posed = parts(&s);
@@ -795,8 +793,8 @@ fn a_limited_long_chain_stays_within_it() {
     let wrist = bone(&s, "LeftWrist");
     let target = modifiers::add_ik(&mut s, wrist);
     let index = s.modifiers.len() - 1;
+    modifiers::set_limb(&mut s, index, 3, IkEnd::Joint);
     if let ModifierKind::Ik(ik) = &mut s.modifiers[index].kind {
-        ik.chain = 3;
         ik.limit = Some(70.0);
     }
     let chain = {

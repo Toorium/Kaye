@@ -626,6 +626,11 @@ macro_rules! actions {
                 KeyCombo::parse(text).expect("built-in shortcut is valid")
             }
 
+            /// The action a settings file means, or nothing for one this version doesn't have.
+            fn named(name: String) -> Option<Self> {
+                serde_json::from_value(serde_json::Value::String(name)).ok()
+            }
+
             /// Holding the key keeps triggering this action.
             pub fn repeats(self) -> bool {
                 match self { $(Action::$variant => $repeats,)* }
@@ -655,7 +660,6 @@ actions! {
     ToolRotate: "Tools", "Rotate Tool", "E", false;
     Grab: "Posing", "Grab", "G", false;
     Rotate: "Posing", "Rotate, Free Rotate", "R", false;
-    FootLock: "Posing", "Foot Lock", "L", false;
     AxisX: "Posing", "Lock X", "X", false;
     AxisY: "Posing", "Lock Y", "Y", false;
     AxisZ: "Posing", "Lock Z", "Z", false;
@@ -704,9 +708,19 @@ actions! {
 }
 
 /// Only stores what someone changed. Everything else follows the defaults.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct KeyMap(pub BTreeMap<Action, KeyCombo>);
+
+/// Shortcuts this version doesn't have are skipped, since one of those would lose every other
+/// setting along with it.
+impl<'de> Deserialize<'de> for KeyMap {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let saved = BTreeMap::<String, serde_json::Value>::deserialize(from)?;
+        let known = |(action, combo): (String, serde_json::Value)| Some((Action::named(action)?, serde_json::from_value::<KeyCombo>(combo).ok()?));
+        Ok(Self(saved.into_iter().filter_map(known).collect()))
+    }
+}
 
 impl KeyMap {
     pub fn get(&self, action: Action) -> KeyCombo {
@@ -738,6 +752,16 @@ impl KeyMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortcut_from_another_version_loses_only_itself() {
+        let saved = r#"{"interface":{"ui_scale":1.5},"keys":{"FootLock":"K","InsertKey":"Shift+K","Undo":"Nonsense"}}"#;
+        let loaded: Settings = serde_json::from_str(saved).unwrap();
+        assert_eq!(loaded.interface.ui_scale, 1.5);
+        assert_eq!(loaded.keys.0.keys().copied().collect::<Vec<_>>(), [Action::InsertKey]);
+        assert_eq!(loaded.keys.get(Action::InsertKey).to_string(), "Shift+K");
+        assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&loaded).unwrap()).unwrap(), loaded);
+    }
 
     #[test]
     fn every_default_shortcut_parses_and_round_trips() {

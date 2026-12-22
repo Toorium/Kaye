@@ -1142,20 +1142,61 @@ impl KayeApp {
     }
 
     pub fn ik_is_on(&self, bone: BoneId) -> bool {
-        self.modifier_of(bone, 0).is_some_and(|i| modifiers::is_on(&self.scene, i))
+        modifiers::ik_moving(&self.scene, bone).is_some_and(|i| modifiers::is_on(&self.scene, i))
     }
 
     pub fn unparent_is_on(&self, bone: BoneId) -> bool {
         self.modifier_of(bone, 1).is_some_and(|i| modifiers::is_on(&self.scene, i))
     }
 
-    /// Hands a limb to IK or FK, leaving it exactly where it is.
-    pub fn switch_ik(&mut self, bone: BoneId, on: bool) {
-        let Some(index) = self.modifier_of(bone, 0).filter(|i| modifiers::is_on(&self.scene, *i) != on) else {
+    /// The end of the limb a bone is part of, where that limb's IK is or goes.
+    pub fn limb_of(&self, bone: BoneId) -> BoneId {
+        modifiers::ik_moving(&self.scene, bone).map_or_else(|| modifiers::limb_tip(&self.scene, bone), |i| self.scene.modifiers[i].bone)
+    }
+
+    /// The limbs the IK button works on: those of everything selected, or every arm and leg
+    /// when that's a whole rig.
+    pub fn ik_limbs(&self) -> Vec<BoneId> {
+        let scene = &self.scene;
+        if let Selection::Rig(rig) = self.selection {
+            return modifiers::limb_tips(scene, rig);
+        }
+        let picked = self.selected_bones();
+        if let Some(rig) = picked.first().map(|b| scene.bones[*b].rig) {
+            let joints = scene.joints(rig);
+            if joints.len() > 1 && joints.iter().all(|b| picked.contains(b)) {
+                return modifiers::limb_tips(scene, rig);
+            }
+        }
+        let mut limbs = Vec::new();
+        for bone in self.selection_bone().into_iter().chain(self.extra_bones.iter().copied()) {
+            let owner = modifiers::owner_of(scene, bone);
+            let limb = self.limb_of(owner);
+            if scene.bones[owner].kind.is_joint() && !limbs.contains(&limb) {
+                limbs.push(limb);
+            }
+        }
+        limbs
+    }
+
+    /// Hands limbs to IK or FK, leaving them exactly where they are.
+    pub fn switch_ik(&mut self, bones: &[BoneId], on: bool) {
+        let found: Vec<usize> = bones.iter().filter_map(|b| modifiers::ik_moving(&self.scene, *b)).collect();
+        self.switch_ik_at(&found, on);
+    }
+
+    /// `switch_ik`, by each IK's place among the modifiers.
+    pub fn switch_ik_at(&mut self, modifiers: &[usize], on: bool) {
+        let changing: Vec<usize> = modifiers.iter().copied().filter(|i| modifiers::is_on(&self.scene, *i) != on).collect();
+        if changing.is_empty() {
             return;
-        };
+        }
         let label = if on { "Switch to IK" } else { "Switch to FK" };
-        self.edit_switch(label, |scene, animation, keyed| posing::switch_ik(scene, animation, index, on, keyed));
+        self.edit_switch(label, |scene, animation, keyed| {
+            for index in changing {
+                posing::switch_ik(scene, animation, index, on, keyed);
+            }
+        });
     }
 
     /// Lets a bone go of its parent or takes it back, leaving it exactly where it is.
@@ -1165,58 +1206,6 @@ impl KayeApp {
         };
         let label = if on { "Unparent" } else { "Parent" };
         self.edit_switch(label, |scene, animation, keyed| posing::switch_unparent(scene, animation, index, on, keyed));
-    }
-
-    /// The bones Foot Lock works on: every selected one with an end to hold. A target
-    /// stands for the bone it drives.
-    pub fn lockable_bones(&self) -> Vec<BoneId> {
-        let mut bones = Vec::new();
-        for bone in self.selection_bone().into_iter().chain(self.extra_bones.iter().copied()) {
-            let owner = modifiers::owner_of(&self.scene, bone);
-            if modifiers::can_lock(&self.scene, owner) && !bones.contains(&owner) {
-                bones.push(owner);
-            }
-        }
-        bones
-    }
-
-    pub fn lock_is_on(&self, bone: BoneId) -> bool {
-        modifiers::lock_of(&self.scene, bone).is_some_and(|i| modifiers::is_on(&self.scene, i))
-    }
-
-    /// Whether everything Foot Lock would work on is locked, so using it lets go.
-    pub fn all_locked(&self) -> bool {
-        let bones = self.lockable_bones();
-        !bones.is_empty() && bones.iter().all(|b| self.lock_is_on(*b))
-    }
-
-    pub fn toggle_foot_lock(&mut self) {
-        let on = !self.all_locked();
-        self.set_foot_lock(&self.lockable_bones(), on);
-    }
-
-    /// Locks limbs' ends where they are or lets them go, leaving them exactly where they are.
-    pub fn set_foot_lock(&mut self, bones: &[BoneId], on: bool) {
-        let tips: Vec<BoneId> = bones.iter().copied().filter(|b| self.lock_is_on(*b) != on).collect();
-        if tips.is_empty() {
-            return;
-        }
-        if tips.iter().any(|b| modifiers::lock_of(&self.scene, *b).is_none()) {
-            self.props_tab = PropsTab::Modifiers;
-        }
-        let label = if on { "Lock foot" } else { "Unlock foot" };
-        self.edit_switch(label, |scene, animation, keyed| posing::set_locks(scene, animation, &tips, on, keyed));
-        // A lock's target hides once it lets go, so the bone it held takes over from it.
-        let picked = self.selected_bones();
-        if picked.iter().any(|b| modifiers::is_lock_target(&self.scene, *b) && modifiers::control_is_idle(&self.scene, *b)) {
-            let owners = picked.iter().map(|b| modifiers::owner_of(&self.scene, *b)).collect();
-            self.select_bones(owners, false);
-        }
-    }
-
-    pub fn add_foot_lock(&mut self, bone: BoneId) {
-        self.set_foot_lock(&[bone], true);
-        self.props_tab = PropsTab::Modifiers;
     }
 
     /// Turns a modifier's result into plain keys, and takes it off.
@@ -1533,17 +1522,24 @@ impl KayeApp {
         }
     }
 
-    pub fn add_ik(&mut self, bone: BoneId) {
-        if !self.has_ik(bone) {
-            let partway = self.adds_partway(bone);
-            let frame = self.whole_frame();
+    /// Puts IK on these limbs, named by their ends, as one step.
+    pub fn add_ik(&mut self, limbs: &[BoneId]) {
+        let frame = self.whole_frame();
+        let new: Vec<(BoneId, bool)> = limbs.iter().filter(|b| !self.has_ik(**b)).map(|b| (*b, self.adds_partway(*b))).collect();
+        if !new.is_empty() {
             self.edit_rig("Add IK", |scene, animation| {
-                let target = modifiers::add_ik(scene, bone);
-                if partway {
-                    let pose = scene.bones[target].pose;
-                    animation.key_step(target, frame, pose, 0.0, pose, 1.0);
+                for (limb, partway) in &new {
+                    let target = modifiers::add_ik(scene, *limb);
+                    if *partway {
+                        let pose = scene.bones[target].pose;
+                        animation.key_step(target, frame, pose, 0.0, pose, 1.0);
+                    }
                 }
             });
+        }
+        // Added from a thigh or a knee, it's the foot's.
+        if let ([limb], Selection::Bone(_)) = (limbs, self.selection) {
+            self.select(Selection::Bone(*limb));
         }
         self.props_tab = PropsTab::Modifiers;
     }
@@ -1827,7 +1823,7 @@ impl KayeApp {
     }
 
     pub fn has_ik(&self, bone: BoneId) -> bool {
-        self.has_modifier(bone, 0)
+        modifiers::ik_moving(&self.scene, bone).is_some()
     }
 
     pub fn has_unparent(&self, bone: BoneId) -> bool {
@@ -3014,11 +3010,6 @@ impl KayeApp {
         let before = self.animation.clone();
         let frame = self.whole_frame();
         for c in &changes {
-            // A lock is one place for as long as it's closed, so moving it moves all of that.
-            if modifiers::is_lock_target(&self.scene, c.bone) {
-                self.animation.move_lock(self.scene.bones[c.bone].rig, c.bone, frame, c.after);
-                continue;
-            }
             // Skip a key that wouldn't change the curve, as Blender's option does.
             let value = self.scene.bones[c.bone].value;
             let unneeded = only_needed && self.animation.sample(c.bone, frame as f32).is_some_and(|p| p.approx_eq(c.after));
@@ -3158,21 +3149,15 @@ impl KayeApp {
         self.pause();
         let frame = self.whole_frame();
         let bones = self.key_targets();
-        // A foot's lock is keyed along with it, in its own way.
-        let locks: BTreeSet<BoneId> = bones.iter().filter_map(|b| modifiers::lock_target(&self.scene, *b)).collect();
         let shown = |id: &BoneId| {
             let b = &self.scene.bones[*id];
             (*id, b.rig, b.pose, b.value)
         };
-        let poses: Vec<(BoneId, RigId, Xf, f32)> = bones.iter().filter(|b| !locks.contains(b)).map(shown).collect();
-        let locks: Vec<(BoneId, RigId, Xf, f32)> = locks.iter().map(shown).collect();
+        let poses: Vec<(BoneId, RigId, Xf, f32)> = bones.iter().map(shown).collect();
         self.edit_animation("Insert keyframe", |a| {
             for (bone, rig, pose, value) in poses {
                 a.key_shown(bone, frame, pose, value);
                 a.close_loop(rig, bone, frame, ALL_CHANNELS);
-            }
-            for (bone, rig, pose, value) in locks {
-                a.key_lock_shown(rig, bone, frame, (pose, value));
             }
         });
     }
@@ -3198,8 +3183,8 @@ impl KayeApp {
     pub fn toggle_channel_key(&mut self, bone: BoneId, channel: usize) {
         let control = modifiers::control_of(&self.scene, bone);
         let frame = self.whole_frame();
-        // What IK or a lock holds is keyed on its target, whole.
-        if control != bone || modifiers::is_lock_target(&self.scene, bone) {
+        // What IK holds is keyed on its control, whole.
+        if control != bone {
             if self.animation.key_at(control, frame).is_some() {
                 self.delete_keys_at_frame();
             } else {
@@ -3709,9 +3694,6 @@ impl KayeApp {
         }
         if animating && self.pressed(ctx, Action::AddMarker) {
             self.add_marker();
-        }
-        if animating && self.pressed(ctx, Action::FootLock) {
-            self.toggle_foot_lock();
         }
         if animating && self.pressed(ctx, Action::InsertFrames) {
             self.change_frames(true);

@@ -362,6 +362,9 @@ pub fn change_settings(settings: &mut Settings, changes: &Value) -> Result<Strin
     }
     let new: Settings = serde_json::from_value(value).map_err(|e| format!("That doesn't fit Preferences: {e}."))?;
     let check = serde_json::to_value(&new).map_err(|e| e.to_string())?;
+    if let Some(unknown) = changed.iter().filter_map(|c| c.strip_prefix("keys.")).find(|k| check["keys"].get(k).is_none() && !changes["keys"][*k].is_null()) {
+        return Err(format!("keys can't take {unknown}. A shortcut is one get_settings lists, such as {{\"InsertKey\": \"Shift+K\"}}."));
+    }
     for (path, low, high) in LIMITS {
         let pointer = format!("/{}", path.replace('.', "/"));
         if let Some(number) = check.pointer(&pointer).and_then(Value::as_f64) {

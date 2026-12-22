@@ -63,7 +63,6 @@ icons! {
     Target => "target",
     Close => "x",
     Animations => "film-strip",
-    FootLock => "foot-lock",
     File => "file",
     Onion => "onion",
     Eraser => "eraser",

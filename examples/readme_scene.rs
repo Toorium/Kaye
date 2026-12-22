@@ -106,6 +106,7 @@ fn main() {
         target: if onion { center + Vec3::new(0.0, 0.0, -4.5) } else { center },
         yaw: yaw.unwrap_or(if onion { std::f32::consts::FRAC_PI_2 + 0.35 } else { std::f32::consts::PI - 0.6 }),
         pitch: -0.18,
+        roll: 0.0,
         dist: (high - low).length() * if onion { 2.6 } else { 1.85 },
         ortho: false,
         floor_y: low.y,

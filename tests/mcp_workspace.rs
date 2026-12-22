@@ -240,8 +240,18 @@ fn every_kind_of_modifier_can_be_added_set_and_read() {
     said(&mut ws, "add_modifier", json!({ "bone": "LeftWrist", "kind": "spring", "stiffness": 0.2, "damping": 0.6, "gravity": 50 }));
     said(&mut ws, "add_modifier", json!({ "bone": "RightElbow", "kind": "unparent", "rotation": false, "follow": "UpperTorso" }));
     said(&mut ws, "add_modifier", json!({ "bone": "Root", "kind": "ragdoll", "gravity": 100, "affects_body": true }));
-    let text = said(&mut ws, "add_modifier", json!({ "bone": "RightAnkle", "kind": "foot_lock" }));
-    assert!(text.contains("locked where it is on frame 0"), "{text}");
+    // Any part of a limb will do for IK, and either of its controls stands for it.
+    let text = said(&mut ws, "add_modifier", json!({ "bone": "RightKnee", "kind": "ik", "planted": true }));
+    assert!(text.starts_with("Added Inverse Kinematics to RightAnkle, kept planted.") && text.contains("\"RightHip Top\" moves the top of it."), "{text}");
+    assert!(refused(&mut ws, "add_modifier", json!({ "bone": "RightAnkle", "kind": "foot_lock" })).starts_with("There's no modifier called \"foot_lock\"."));
+    let read = json_of(&mut ws, "get_modifiers", json!({ "bones": ["RightHip Top"] }));
+    let ik = &read["modifiers"][0];
+    assert_eq!((ik["bone"].as_str(), ik["top"].as_str(), ik["planted"].as_bool()), (Some("RightAnkle"), Some("RightHip Top"), Some(true)));
+    let text = said(&mut ws, "set_modifier", json!({ "bone": "RightHip", "kind": "ik", "top_follows": "world", "planted": false }));
+    assert!(text.contains("its top control following the world") && text.contains("let off its target"), "{text}");
+    said(&mut ws, "set_modifier", json!({ "bone": "RightAnkle", "kind": "ik", "top": false }));
+    assert!(json_of(&mut ws, "get_modifiers", json!({ "bones": ["RightAnkle"] }))["modifiers"][0]["top"].is_null());
+    assert!(refused(&mut ws, "set_modifier", json!({ "bone": "RightAnkle", "kind": "ik", "top_follows": "world" })).starts_with("It has no top control"));
 
     let all = json_of(&mut ws, "get_modifiers", json!({}));
     let kind_on = |kind: &str| all["modifiers"].as_array().unwrap().iter().find(|m| m["kind"] == kind).unwrap().clone();
@@ -252,7 +262,6 @@ fn every_kind_of_modifier_can_be_added_set_and_read() {
     assert_eq!((kind_on("spring")["stiffness"].as_f64(), kind_on("spring")["gravity"].as_f64()), (Some(0.2), Some(50.0)));
     assert_eq!((kind_on("unparent")["rotation"].as_bool(), kind_on("unparent")["follow"].as_str()), (Some(false), Some("Waist")), "a part stands for the joint it hangs from");
     assert_eq!(kind_on("ragdoll")["affects_body"], true);
-    assert_eq!(kind_on("foot_lock")["mode"], "locked");
     assert!(refused(&mut ws, "add_modifier", json!({ "bone": "RightElbow", "kind": "unparent", "follow": "RightWrist" })).contains("has Unparent already"));
     assert!(refused(&mut ws, "add_modifier", json!({ "bone": "Head", "kind": "unparent", "follow": "Head" })).contains("chase its own tail"));
     assert!(refused(&mut ws, "add_modifier", json!({ "bone": "Head", "kind": "teleport" })).starts_with("There's no modifier called \"teleport\"."));
@@ -288,6 +297,8 @@ fn preferences_change_when_everything_fits() {
     assert!(wrong(json!({ "viewport": { "show_grid": "maybe" } })).starts_with("That doesn't fit Preferences:"));
     assert!(wrong(json!({ "viewport": { "shading": "Cartoon" } })).contains("unknown variant"));
     assert!(wrong(json!({ "viewport": 3 })).starts_with("viewport is a section."));
+    assert!(wrong(json!({ "keys": { "FootLock": "K" } })).starts_with("keys can't take FootLock."));
+    assert!(wrong(json!({ "keys": { "InsertKey": "Nothing" } })).starts_with("keys can't take InsertKey."));
     assert_eq!(wrong(json!({ "system": { "shadow_resolution": 3000 } })), "system.shadow_resolution is 1024, 2048 or 4096.");
     // Interface colors are a map, which takes any color's key.
     tools::change_settings(&mut settings, &json!({ "theme": { "colors": { "timeline": [10, 20, 30] } } })).unwrap();

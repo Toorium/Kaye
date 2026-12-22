@@ -16,11 +16,11 @@ use serde::{Deserialize, Serialize};
 use crate::animation::{Animation, Easing, FrameNumber, LAST_FRAME};
 use crate::math::Xf;
 use crate::modifiers::{Modifier, ModifierKind};
-use crate::scene::{BoneId, BoneLink, BuiltShape, Drive, MeshFit, Scene};
+use crate::scene::{BoneId, BoneKind, BoneLink, BuiltShape, Drive, MeshFit, Scene};
 
 pub const EXTENSION: &str = "kaye";
 /// 2 added a list of animations for each rig, and dropped layers.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// Where the view was left, which isn't part of the work itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,10 +93,20 @@ pub fn with_extension(path: PathBuf) -> PathBuf {
     if is_project(&path) { path } else { path.with_added_extension(EXTENSION) }
 }
 
+/// The oldest Kaye that can open this, as the number a project carries. Older ones say it was
+/// saved by a newer version, rather than that it's damaged.
+fn version_of(scene: &Scene, animation: &Animation) -> u32 {
+    let newer = |m: &Modifier| matches!(m.kind, ModifierKind::Ik(ik) if ik.smooth || ik.planted || ik.top.is_some());
+    let modifiers = scene.modifiers.iter().chain(animation.clips.iter().filter_map(|c| c.setup.as_ref()).flat_map(|s| &s.modifiers));
+    // A control that's been deleted is still in the file.
+    let tops = scene.bones.iter().any(|b| b.kind == BoneKind::IkTop);
+    if tops || modifiers.into_iter().any(newer) { VERSION } else { VERSION - 1 }
+}
+
 /// Writes a project. The old file is only replaced once the new one is known to open,
 /// so a failed save can't cost anything that was already saved.
 pub fn save(path: &Path, scene: &Scene, animation: &Animation, view: &View) -> Result<(), String> {
-    let bytes = serde_json::to_vec(&Outgoing { kaye_project: VERSION, scene, animation, view }).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&Outgoing { kaye_project: version_of(scene, animation), scene, animation, view }).map_err(|e| e.to_string())?;
     parse(&bytes)?;
     // Each save writes its own file first, so two at once can't mix their bytes.
     static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -136,6 +146,7 @@ fn parse(bytes: &[u8]) -> Result<Project, String> {
     project.animation.ensure_clips(&project.scene);
     upgrade_heads(&mut project.scene);
     upgrade_joints(&mut project.scene);
+    upgrade_locks(&project.scene, &mut project.animation);
     project.scene.evaluate();
     Ok(project)
 }
@@ -240,6 +251,20 @@ fn upgrade_heads(scene: &mut Scene) {
                 part.texture_asset.get_or_insert_with(|| "rbxasset://textures/face.png".to_string());
             }
         }
+    }
+}
+
+/// A Foot Lock held from each of its keys to the next whatever their easing, since one that
+/// eased would slide. It's IK like any other now, so its keys have to say so themselves.
+fn upgrade_locks(scene: &Scene, animation: &mut Animation) {
+    let modifiers = scene.modifiers.iter().chain(animation.clips.iter().filter_map(|c| c.setup.as_ref()).flat_map(|s| &s.modifiers));
+    let target = |m: &Modifier| match m.kind {
+        ModifierKind::Ik(ik) if ik.lock => Some(ik.target),
+        _ => None,
+    };
+    let locked: Vec<BoneId> = modifiers.filter_map(target).collect();
+    if !locked.is_empty() {
+        animation.hold_keys(&locked);
     }
 }
 
@@ -352,7 +377,7 @@ fn check(project: &Project) -> Result<(), String> {
         match m.kind {
             ModifierKind::Ik(ik) => {
                 bone(ik.target)?;
-                ik.pole.map_or(Ok(()), bone)
+                ik.pole.iter().chain(&ik.top).try_for_each(|b| bone(*b))
             }
             ModifierKind::Unparent(u) => u.anchor.map_or(Ok(()), bone),
             ModifierKind::LookAt(look) => bone(look.target),

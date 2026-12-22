@@ -259,7 +259,7 @@ fn ik_is_added_posed_and_baked() {
     let mut ws = workspace();
     said(&mut ws, "set_range", json!({ "end": 10 }));
     let text = said(&mut ws, "add_modifier", json!({ "bone": "LeftWrist", "kind": "ik" }));
-    assert_eq!(text, "Added Inverse Kinematics to LeftWrist. Pose and key \"LeftWrist IK\" to move the limb.");
+    assert_eq!(text, "Added Inverse Kinematics to LeftWrist. Pose and key \"LeftWrist IK\" to move the limb. \"LeftShoulder Top\" moves the top of it.");
     assert_eq!(refused(&mut ws, "add_modifier", json!({ "bone": "LeftWrist", "kind": "ik" })), "LeftWrist has Inverse Kinematics already. Change it with set_modifier.");
     let bones = said(&mut ws, "list_bones", json!({}));
     assert!(bones.contains("LeftWrist IK") && bones.contains("Inverse Kinematics"), "{bones}");

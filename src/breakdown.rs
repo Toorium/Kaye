@@ -3,7 +3,6 @@
 //! anticipation or an overshoot.
 
 use crate::animation::{Animation, CHANNELS, EaseStyle, Easing, FrameNumber, Key, KeyKind, Track, VALUE_CHANNEL, Wrap, pose_from_channels};
-use crate::modifiers;
 use crate::scene::{BoneId, Scene};
 
 /// A key for `frame` that's `amount` of the way from the key before it to the one after. It
@@ -77,12 +76,10 @@ fn both((before, after): Sides) -> Option<(usize, usize)> {
     before.zip(after).filter(|(a, b)| a != b)
 }
 
-/// Whether this bone has anything to mix on a frame. A Foot Lock is closed or it's open, with
-/// nothing in between.
+/// Whether this bone has anything to mix on a frame.
 pub fn has_both_sides(animation: &Animation, scene: &Scene, bone: BoneId, frame: FrameNumber) -> bool {
     let wrap = animation.wrap_of(scene.bones[bone].rig);
-    !modifiers::is_lock_target(scene, bone)
-        && animation.tracks.get(&bone).is_some_and(|track| sides(track, frame, wrap).into_iter().any(|s| both(s).is_some()))
+    animation.tracks.get(&bone).is_some_and(|track| sides(track, frame, wrap).into_iter().any(|s| both(s).is_some()))
 }
 
 /// Keys a breakdown on `frame` for each of these bones that has something to mix there.

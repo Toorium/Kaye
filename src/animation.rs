@@ -1523,13 +1523,16 @@ impl Default for Animation {
     }
 }
 
-/// A bone's keys as they play. A Foot Lock's hold from each to the next whatever their
-/// easing is set to, since a lock that eased in or out would slide.
-fn played<'a>(scene: &Scene, bone: BoneId, track: &'a Track) -> &'a Track {
-    if modifiers::is_lock_target(scene, bone) { track.held() } else { track }
-}
-
 impl Animation {
+    /// Has every key of these bones hold until the next, in every animation.
+    pub fn hold_keys(&mut self, bones: &[BoneId]) {
+        for (bone, track) in self.tracks.iter_mut().chain(self.clips.iter_mut().flat_map(|c| &mut c.tracks)) {
+            if bones.contains(bone) {
+                *track = track.held().clone();
+            }
+        }
+    }
+
     pub fn key_at(&self, bone: BoneId, frame: FrameNumber) -> Option<&Key> {
         self.tracks.get(&bone).and_then(|t| t.key_at(frame))
     }
@@ -1712,60 +1715,6 @@ impl Animation {
                 key.pose = change * key.pose;
                 key.value = new_value;
             }
-        }
-    }
-
-    /// Keys a Foot Lock's target closing or opening on `frame`, where `before` is how it was
-    /// up to there. Each of its keys holds until the next, see `played`, so this is one key,
-    /// and one on the first frame when nothing's keyed ahead of it.
-    pub fn key_lock(&mut self, rig: RigId, bone: BoneId, frame: FrameNumber, before: (Xf, f32), now: (Xf, f32)) {
-        let (first, wrap) = (self.range_of(rig).0, self.wrap_of(rig));
-        let track = self.tracks.entry(bone).or_default();
-        let before = track.held().sample_looped(frame as f32 - 0.5, Smoothing::None, before, wrap).unwrap_or(before);
-        let easing = Easing { style: EaseStyle::Constant, ..self.default_easing };
-        if frame > first && track.key_before(frame as f32 - 0.5).is_none() {
-            track.set_key_full(first, before.0, before.1, easing);
-        }
-        // Closing where it's closed already, or opening where it's open, changes nothing.
-        let open = |value: f32| value < 0.5;
-        if frame > first && open(before.1) == open(now.1) && (open(now.1) || before.0.approx_eq(now.0)) {
-            track.remove(frame);
-            return;
-        }
-        let kind = track.key_at(frame).map_or_else(KeyKind::default, |k| k.kind);
-        track.insert(Key { frame, pose: now.0, value: now.1, easing, handles: [None; CHANNELS], channels: ALL_CHANNELS, kind });
-        self.close_loop(rig, bone, frame, ALL_CHANNELS);
-    }
-
-    /// Keys a Foot Lock as it shows, for Insert Keyframe. Its keys are only where it closes
-    /// and opens, so there's a new one just when it was switched with Auto Key off. One more
-    /// would close it again there once it's opened any sooner.
-    pub fn key_lock_shown(&mut self, rig: RigId, bone: BoneId, frame: FrameNumber, now: (Xf, f32)) {
-        let wrap = self.wrap_of(rig);
-        let closed = now.1 >= 0.5;
-        match self.tracks.get(&bone).and_then(|t| t.held().sample_looped(frame as f32, Smoothing::None, now, wrap)) {
-            Some(was) if (was.1 >= 0.5) != closed => self.key_lock(rig, bone, frame, was, now),
-            Some(_) if closed => self.move_lock(rig, bone, frame, now.0),
-            Some(_) => {}
-            // With nothing keyed it's like this all the way along, and stays so.
-            None => self.key_lock(rig, bone, self.range_of(rig).0, now, now),
-        }
-    }
-
-    /// Moves a closed Foot Lock to a new place for as long as it's held there, by changing the
-    /// key it's held by. With no keys, it's held there all the way along as it is.
-    pub fn move_lock(&mut self, rig: RigId, bone: BoneId, frame: FrameNumber, place: Xf) {
-        let wrap = self.wrap_of(rig);
-        let Some(track) = self.tracks.get_mut(&bone) else {
-            return;
-        };
-        let round = || wrap.and_then(|w| track.keys.iter().rev().find(|k| (w.start..=w.end).contains(&k.frame)));
-        let Some(held) = track.key_before(frame as f32).or_else(round).or(track.keys.first()).map(|k| k.frame) else {
-            return;
-        };
-        if let Some(index) = track.index(held) {
-            (track.keys[index].pose, track.keys[index].channels) = (place, ALL_CHANNELS);
-            self.close_loop(rig, bone, held, ALL_CHANNELS);
         }
     }
 
@@ -2274,7 +2223,7 @@ impl Animation {
                 }
             };
             let own = (scene.bones[*bone].pose, scene.bones[*bone].value);
-            let track = if held { track.held() } else { played(scene, *bone, track) };
+            let track = if held { track.held() } else { track };
             if let Some((pose, value)) = track.sample_looped(frame, self.smoothing, own, wrap) {
                 scene.bones[*bone].pose = pose;
                 scene.bones[*bone].value = value;
@@ -2312,7 +2261,7 @@ impl Animation {
 
     /// A bone's curves as they play, wrapping round its rig's loop with Smooth Loop on.
     pub fn curves_of<'a>(&self, scene: &Scene, bone: BoneId, track: &'a Track) -> Curves<'a> {
-        played(scene, bone, track).curves_looped(self.smoothing, self.wrap_of(scene.bones[bone].rig))
+        track.curves_looped(self.smoothing, self.wrap_of(scene.bones[bone].rig))
     }
 
     /// Takes a bone out of every animation, along with any of their own modifiers that

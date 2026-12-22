@@ -4,14 +4,13 @@
 use serde_json::{Value, json};
 
 use super::{Args, Kind, Outcome, Spec, bone_names, count, find_bone, find_bones, find_rig, flag, focus, frame, go, list, number, plain, pretty, round, schema, text, within};
-use crate::modifiers::{self, IkEnd, LOCK_KIND, MAX_LEAN, MAX_OBJECTS, Modifier, ModifierKind, RAGDOLL_KIND, SPRING_KIND};
+use crate::modifiers::{self, Ik, IkEnd, MAX_LEAN, MAX_OBJECTS, Modifier, ModifierKind, RAGDOLL_KIND, SPRING_KIND};
 use crate::plugins::Workspace;
 use crate::posing;
 use crate::scene::{BoneId, BoneLink, RigId, Scene};
 
-const KINDS: [(&str, u8); 9] = [
+const KINDS: [(&str, u8); 8] = [
     ("ik", 0),
-    ("foot_lock", LOCK_KIND),
     ("unparent", 1),
     ("look_at", 2),
     ("copy_bone", 3),
@@ -24,8 +23,7 @@ const KINDS: [(&str, u8); 9] = [
 /// What each kind's card has, beyond enabled, which every one has.
 fn takes(kind: u8) -> &'static [&'static str] {
     match kind {
-        0 => &["influence", "mode", "chain", "end", "match_rotation", "pole", "twist", "lean", "bend_limit", "target_follows", "pole_follows", "snap_target"],
-        LOCK_KIND => &["mode", "match_rotation", "pole", "twist", "lean", "target_follows", "pole_follows"],
+        0 => &["influence", "mode", "chain", "end", "match_rotation", "pole", "twist", "lean", "bend_limit", "target_follows", "pole_follows", "snap_target", "top", "top_follows", "planted"],
         1 => &["influence", "mode", "position", "rotation", "follow", "hold_here"],
         2 => &["influence", "target_follows"],
         3 => &["source", "position", "rotation", "amount"],
@@ -39,7 +37,7 @@ fn takes(kind: u8) -> &'static [&'static str] {
 const SETTINGS: [&str; 26] = [
     "enabled", "influence", "mode", "chain", "end", "match_rotation", "pole", "twist", "lean", "bend_limit", "target_follows", "pole_follows", "snap_target", "position", "rotation", "follow", "hold_here", "source", "amount", "x", "y", "z", "gravity", "affects_body", "objects", "stiffness",
 ];
-const MORE_SETTINGS: [&str; 1] = ["damping"];
+const MORE_SETTINGS: [&str; 4] = ["damping", "top", "top_follows", "planted"];
 
 fn kind_names() -> String {
     list(KINDS.iter().map(|(name, _)| *name))
@@ -48,7 +46,6 @@ fn kind_names() -> String {
 fn kind_of(name: &str) -> Result<u8, String> {
     let kind = match plain(name).as_str() {
         "ik" | "inversekinematics" => 0,
-        "footlock" | "lock" => LOCK_KIND,
         "unparent" => 1,
         "lookat" => 2,
         "copybone" | "copy" => 3,
@@ -69,7 +66,6 @@ fn kind_name(kind: u8) -> &'static str {
 fn label(kind: u8) -> &'static str {
     match kind {
         0 => "Inverse Kinematics",
-        LOCK_KIND => "Foot Lock",
         1 => "Unparent",
         2 => "Look At",
         3 => "Copy Bone",
@@ -91,16 +87,19 @@ pub(super) fn specs() -> Vec<Spec> {
             "kind": kind,
             "enabled": { "type": "boolean", "description": "Any kind. Off hides its effect, as the eye on its card does, without taking it off." },
             "influence": { "type": "number", "description": "ik, unparent, look_at, inherit_rotation, ragdoll and spring: how strongly it acts, from 0 to 1. It's animated, and keyed unless key is false." },
-            "mode": { "type": "string", "enum": ["ik", "fk", "unparent", "parent", "locked", "free"], "description": "Switches a limb with nothing moving, keyed unless key is false: ik or fk for ik, unparent or parent for unparent, locked or free for foot_lock." },
+            "mode": { "type": "string", "enum": ["ik", "fk", "unparent", "parent"], "description": "Switches a limb with nothing moving, keyed unless key is false: ik or fk for ik, unparent or parent for unparent." },
             "chain": { "type": "integer", "description": "ik: how many bones bend." },
             "end": { "type": "string", "enum": ["joint", "tip"], "description": "ik: which point of the bone goes to the target. tip is for one-bone limbs such as R6's." },
-            "match_rotation": { "type": "boolean", "description": "ik and foot_lock: the bone takes the target's rotation, so a planted foot stays flat." },
-            "pole": { "type": "boolean", "description": "ik and foot_lock: adds or takes away a pole, which the knee or elbow points toward." },
-            "twist": { "type": "number", "description": "ik and foot_lock: turns the bend about the limb, in degrees from -180 to 180. With a pole, it's the pole angle." },
-            "lean": { "type": "number", "description": "ik and foot_lock: how hard a one-bone limb leans as its end comes closer, from 0 to 2." },
+            "match_rotation": { "type": "boolean", "description": "ik: the bone takes the target's rotation, so a planted foot stays flat." },
+            "pole": { "type": "boolean", "description": "ik: adds or takes away a pole, which the knee or elbow points toward." },
+            "twist": { "type": "number", "description": "ik: turns the bend about the limb, in degrees from -180 to 180. With a pole, it's the pole angle." },
+            "lean": { "type": "number", "description": "ik: how hard a one-bone limb leans as its end comes closer, from 0 to 2." },
             "bend_limit": { "description": "ik: the most a joint in the chain folds, in degrees from 10 to 180, or false for no limit." },
-            "target_follows": { "type": "string", "description": "ik, foot_lock and look_at: a bone of the rig for the target to move with, or \"world\". It stays where it is now." },
-            "pole_follows": { "type": "string", "description": "ik and foot_lock: a bone of the rig for the pole to move with, or \"world\"." },
+            "target_follows": { "type": "string", "description": "ik and look_at: a bone of the rig for the target to move with, or \"world\". It stays where it is now." },
+            "pole_follows": { "type": "string", "description": "ik: a bone of the rig for the pole to move with, or \"world\"." },
+            "top": { "type": "boolean", "description": "ik: adds or takes away the control at the hip or shoulder, named after the limb's first bone, such as \"LeftHip Top\". The limb hangs from it, so moving it takes the limb off the body, and turning it turns the knee." },
+            "top_follows": { "type": "string", "description": "ik: a bone of the rig for the top control to move with, or \"world\"." },
+            "planted": { "type": "boolean", "description": "ik: the foot stays on its target even out of reach, with the gap shared between hip, knee and ankle. A one-bone limb always does." },
             "snap_target": { "type": "boolean", "description": "ik: true moves the target onto the end of the limb, for switching to IK without a jump." },
             "position": { "type": "boolean", "description": "unparent: lets go of the parent's position. copy_bone: copies the source's position." },
             "rotation": { "type": "boolean", "description": "unparent: lets go of the parent's rotation. copy_bone: copies the source's rotation." },
@@ -124,7 +123,7 @@ pub(super) fn specs() -> Vec<Spec> {
         Spec {
             name: "add_modifier",
             title: "Add modifier",
-            description: "Add a modifier to a bone, as the Modifiers tab does, and set anything it takes right away. ik bends a limb to reach a target named after the bone, such as \"LeftWrist IK\": pose and key the target with set_pose. foot_lock holds the end of a limb where it is while the body moves. unparent frees a bone from its parent, look_at keeps it aimed at a target, copy_bone copies another bone, limit_rotation keeps turns in a range, inherit_rotation keeps a head looking the same way, ragdoll hands a limb or the body to gravity, and spring has a bone and the chain below it swing behind, for hair and capes.",
+            description: "Add a modifier to a bone, as the Modifiers tab does, and set anything it takes right away. ik has a foot or hand stay on a target named after it, such as \"LeftWrist IK\", while the body moves, and gives the hip or shoulder a control such as \"LeftShoulder Top\": pose and key either with set_pose. Any part of the limb will do for it. unparent frees a bone from its parent, look_at keeps it aimed at a target, copy_bone copies another bone, limit_rotation keeps turns in a range, inherit_rotation keeps a head looking the same way, ragdoll hands a limb or the body to gravity, and spring has a bone and the chain below it swing behind, for hair and capes.",
             kind: Kind::Change,
             schema: schema(settings(&rig, &bone, &kind), &["bone", "kind"]),
         },
@@ -145,7 +144,7 @@ pub(super) fn specs() -> Vec<Spec> {
         Spec {
             name: "remove_modifier",
             title: "Remove modifier",
-            description: "Take a bone's modifier of a kind off, with its target and pole. The keys stay as they are.",
+            description: "Take a bone's modifier of a kind off, with its controls. The keys stay as they are.",
             kind: Kind::Change,
             schema: schema(json!({ "rig": rig, "bone": bone, "kind": kind }), &["bone", "kind"]),
         },
@@ -178,13 +177,18 @@ pub(super) fn run(name: &str, args: &Args, ws: &mut Workspace) -> Option<Result<
     Some(text.map(Outcome::Done))
 }
 
-/// The bone and kind named. A target or pole stands for the bone it drives, as clicking one
-/// shows that bone's modifiers.
+/// The bone and kind named. A control stands for the bone it drives, as clicking one shows
+/// that bone's modifiers, and any part of a limb stands for its end when it's IK.
 fn bone_and_kind(ws: &Workspace, args: &Args) -> Result<(RigId, BoneId, u8), String> {
     let rig = find_rig(ws, args)?;
     let bone = find_bone(ws, rig, &text(args, "bone")?.unwrap_or_default())?;
     let bone = modifiers::owner_of(&ws.scene, bone);
     let kind = kind_of(&text(args, "kind")?.unwrap_or_default())?;
+    let bone = match modifiers::ik_moving(&ws.scene, bone) {
+        _ if kind != 0 => bone,
+        Some(index) => ws.scene.modifiers[index].bone,
+        None => modifiers::limb_tip(&ws.scene, bone),
+    };
     if !ws.scene.bones[bone].kind.is_joint() {
         return Err(format!("{} is an {}, and modifiers go on joints.", ws.scene.bones[bone].name, ws.scene.bones[bone].kind.label()));
     }
@@ -192,7 +196,7 @@ fn bone_and_kind(ws: &Workspace, args: &Args) -> Result<(RigId, BoneId, u8), Str
 }
 
 fn index_of(scene: &Scene, bone: BoneId, kind: u8) -> Option<usize> {
-    scene.modifiers.iter().position(|m| m.bone == bone && m.kind.index() == kind)
+    if kind == 0 { modifiers::ik_of(scene, bone) } else { scene.modifiers.iter().position(|m| m.bone == bone && m.kind.index() == kind) }
 }
 
 fn find_modifier(ws: &Workspace, bone: BoneId, kind: u8) -> Result<usize, String> {
@@ -227,18 +231,10 @@ fn add_modifier(ws: &mut Workspace, args: &Args) -> Result<String, String> {
     }
     focus(ws, rig);
     go(ws, frame(args, "frame")?);
-    let key = flag(args, "key")?.unwrap_or(true);
     let scene = &mut ws.scene;
     match kind {
         0 => {
             modifiers::add_ik(scene, bone);
-        }
-        LOCK_KIND => {
-            if !modifiers::can_lock(scene, bone) {
-                return Err(format!("{name} has no end of a limb to hold."));
-            }
-            let keyed = key.then_some(ws.frame);
-            posing::set_locks(&mut ws.scene, &mut ws.animation, &[bone], true, keyed);
         }
         1 => modifiers::add_unparent(scene, bone),
         2 => {
@@ -253,16 +249,18 @@ fn add_modifier(ws: &mut Workspace, args: &Args) -> Result<String, String> {
     let index = find_modifier(ws, bone, kind)?;
     let label = ws.scene.modifiers[index].label();
     let mut text = format!("Added {label} to {name}");
-    if kind == LOCK_KIND {
-        text.push_str(&format!(", locked where it is on frame {}", ws.frame));
-    }
     let said = if has_settings(args) { apply(ws, index, args)? } else { Vec::new() };
     if !said.is_empty() {
         text.push_str(&format!(", {}", said.join(", ")));
     }
     text.push('.');
     match ws.scene.modifiers[index].kind {
-        ModifierKind::Ik(ik) if !ik.lock => text.push_str(&format!(" Pose and key \"{}\" to move the limb.", ws.scene.bones[ik.target].name)),
+        ModifierKind::Ik(ik) => {
+            text.push_str(&format!(" Pose and key \"{}\" to move the limb.", ws.scene.bones[ik.target].name));
+            if let Some(top) = ik.top {
+                text.push_str(&format!(" \"{}\" moves the top of it.", ws.scene.bones[top].name));
+            }
+        }
         ModifierKind::LookAt(look) => text.push_str(&format!(" Move and key \"{}\" to aim it.", ws.scene.bones[look.target].name)),
         ModifierKind::Copy(copy) if copy.source.is_none() => text.push_str(" Give it a source with set_modifier."),
         _ => {}
@@ -360,13 +358,7 @@ fn apply(ws: &mut Workspace, index: usize, args: &Args) -> Result<Vec<String>, S
                     "tip" => IkEnd::Tip,
                     _ => return Err("end is joint or tip.".to_string()),
                 };
-                let longest = modifiers::longest_chain(&ws.scene, bone, end);
-                with(ws, index, |k| {
-                    if let ModifierKind::Ik(ik) = k {
-                        ik.end = end;
-                        ik.chain = ik.chain.min(longest);
-                    }
-                });
+                modifiers::set_limb(&mut ws.scene, index, ik.chain, end);
                 modifiers::snap_target(&mut ws.scene, index);
                 said.push(format!("ending at its {}", end.label().to_lowercase()));
             }
@@ -376,11 +368,7 @@ fn apply(ws: &mut Workspace, index: usize, args: &Args) -> Result<Vec<String>, S
                 if chain.fract() != 0.0 || chain < 1.0 || chain as usize > longest {
                     return Err(format!("chain goes from 1 to {longest} bones here."));
                 }
-                with(ws, index, |k| {
-                    if let ModifierKind::Ik(ik) = k {
-                        ik.chain = chain as usize;
-                    }
-                });
+                modifiers::set_limb(&mut ws.scene, index, chain as usize, end);
                 said.push(format!("bending {}", count(chain as usize, "bone")));
             }
             if let Some(matched) = flag(args, "match_rotation")? {
@@ -404,6 +392,27 @@ fn apply(ws: &mut Workspace, index: usize, args: &Args) -> Result<Vec<String>, S
                     ModifierKind::Ik(ik) if ik.pole.is_some() => format!("with the pole \"{}\"", ws.scene.bones[ik.pole.unwrap_or(bone)].name),
                     _ => "with no pole".to_string(),
                 });
+            }
+            if let Some(top) = flag(args, "top")? {
+                if top {
+                    modifiers::add_top(&mut ws.scene, index);
+                } else if let Some(gone) = modifiers::remove_top(&mut ws.scene, index) {
+                    ws.animation.forget_gone(&ws.scene, gone);
+                }
+                said.push(match ws.scene.modifiers[index].kind {
+                    ModifierKind::Ik(Ik { top: Some(top), .. }) => format!("with the top control \"{}\"", ws.scene.bones[top].name),
+                    _ => "with no top control".to_string(),
+                });
+            }
+            if let Some(planted) = flag(args, "planted")? {
+                let one_bone = matches!(ws.scene.modifiers[index].kind, ModifierKind::Ik(ik) if ik.is_one_bone());
+                if one_bone && !planted {
+                    return Err("A limb of one bone always stays planted, since its top is what gives way.".to_string());
+                }
+                if !one_bone {
+                    modifiers::set_planted(&mut ws.scene, index, planted);
+                }
+                said.push(if planted { "kept planted" } else { "let off its target when it's out of reach" }.to_string());
             }
             if let Some(twist) = within(args, "twist", -180.0, 180.0)? {
                 with(ws, index, |k| {
@@ -445,27 +454,25 @@ fn apply(ws: &mut Workspace, index: usize, args: &Args) -> Result<Vec<String>, S
                 modifiers::set_follow(&mut ws.scene, pole, follow);
                 said.push(format!("its pole following {}", follow.map_or("the world".to_string(), |b| ws.scene.bones[b].name.clone())));
             }
+            if let Some(follow) = follow_bone(ws, args, "top_follows", root)? {
+                let top = now.top.ok_or("It has no top control to follow anything. Give it one with top: true.")?;
+                modifiers::set_follow(&mut ws.scene, top, follow);
+                said.push(format!("its top control following {}", follow.map_or("the world".to_string(), |b| ws.scene.bones[b].name.clone())));
+            }
             if flag(args, "snap_target")? == Some(true) {
                 modifiers::snap_target(&mut ws.scene, index);
                 said.push("its target snapped to the bone".to_string());
             }
             if let Some(mode) = text(args, "mode")? {
-                let on = match (plain(&mode).as_str(), ik.lock) {
-                    ("ik", false) | ("locked" | "lock", true) => true,
-                    ("fk", false) | ("free" | "unlocked", true) => false,
-                    (_, false) => return Err("An ik's mode is ik or fk.".to_string()),
-                    (_, true) => return Err("A foot_lock's mode is locked or free.".to_string()),
+                let on = match plain(&mode).as_str() {
+                    "ik" => true,
+                    "fk" => false,
+                    _ => return Err("An ik's mode is ik or fk.".to_string()),
                 };
-                let keyed = key.then_some(ws.frame);
-                if ik.lock {
-                    posing::set_locks(&mut ws.scene, &mut ws.animation, &[bone], on, keyed);
-                    said.push(if on { "locked" } else { "free" }.to_string());
-                } else {
-                    if modifiers::is_on(&ws.scene, index) != on {
-                        posing::switch_ik(&mut ws.scene, &mut ws.animation, index, on, keyed);
-                    }
-                    said.push(format!("switched to {}", if on { "IK" } else { "FK" }));
+                if modifiers::is_on(&ws.scene, index) != on {
+                    posing::switch_ik(&mut ws.scene, &mut ws.animation, index, on, key.then_some(ws.frame));
                 }
+                said.push(format!("switched to {}", if on { "IK" } else { "FK" }));
             }
         }
         ModifierKind::Unparent(_) => {
@@ -632,25 +639,28 @@ fn describe(scene: &Scene, index: usize) -> Value {
         "kind": kind_name(modifier.kind.index()),
         "enabled": modifier.enabled,
     });
-    if let Some(carrier) = modifier.influence_bone().filter(|_| !matches!(modifier.kind, ModifierKind::Ik(ik) if ik.lock)) {
+    if let Some(carrier) = modifier.influence_bone() {
         entry["influence"] = json!(round(scene.bones[carrier].value));
     }
     let on = modifiers::is_on(scene, index);
     let fields = match modifier.kind {
         ModifierKind::Ik(ik) => {
             let mut fields = json!({
-                "mode": if ik.lock { if on { "locked" } else { "free" } } else if on { "ik" } else { "fk" },
+                "mode": if on { "ik" } else { "fk" },
                 "target": name(ik.target),
                 "target_follows": follows(scene, ik.target),
                 "match_rotation": ik.match_rotation,
                 "twist": round(ik.twist),
                 "lean": round(ik.lean),
+                "planted": ik.stays_planted(),
+                "chain": ik.chain,
+                "longest_chain": modifiers::longest_chain(scene, modifier.bone, ik.end),
+                "end": ik.end.label().to_lowercase(),
+                "bend_limit": ik.limit.map_or(json!(false), |l| json!(round(l))),
             });
-            if !ik.lock {
-                fields["chain"] = json!(ik.chain);
-                fields["longest_chain"] = json!(modifiers::longest_chain(scene, modifier.bone, ik.end));
-                fields["end"] = json!(ik.end.label().to_lowercase());
-                fields["bend_limit"] = ik.limit.map_or(json!(false), |l| json!(round(l)));
+            if let Some(top) = ik.top {
+                fields["top"] = name(top);
+                fields["top_follows"] = follows(scene, top);
             }
             if let Some(pole) = ik.pole {
                 fields["pole"] = name(pole);

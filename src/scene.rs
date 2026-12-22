@@ -232,6 +232,7 @@ pub enum BoneKind {
     Camera,
     IkTarget,
     IkPole,
+    IkTop,
     LookTarget,
     /// A shape spawned in Kaye. The bone moves it, and `Bone::part` is what it moves.
     Shape,
@@ -247,6 +248,7 @@ impl BoneKind {
             BoneKind::Camera => "Camera",
             BoneKind::IkTarget => "IK Target",
             BoneKind::IkPole => "IK Pole",
+            BoneKind::IkTop => "IK Top",
             BoneKind::LookTarget => "Look At Target",
             BoneKind::Shape => "Shape",
         }
@@ -254,11 +256,11 @@ impl BoneKind {
 
     /// A real joint in the rig, as opposed to something Kaye added around it.
     pub fn is_joint(self) -> bool {
-        !matches!(self, BoneKind::Camera | BoneKind::IkTarget | BoneKind::IkPole | BoneKind::LookTarget | BoneKind::Shape)
+        !self.is_control() && !matches!(self, BoneKind::Camera | BoneKind::Shape)
     }
 
     pub fn is_control(self) -> bool {
-        matches!(self, BoneKind::IkTarget | BoneKind::IkPole | BoneKind::LookTarget)
+        matches!(self, BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget)
     }
 }
 

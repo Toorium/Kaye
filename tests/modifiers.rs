@@ -7,7 +7,7 @@ use kaye::animation::Animation;
 use kaye::history::History;
 use kaye::import::{import_dom, import_file};
 use kaye::math::Xf;
-use kaye::modifiers::{self, IkEnd, ModifierKind};
+use kaye::modifiers::{self, Ik, IkEnd, ModifierKind};
 use kaye::posing;
 use kaye::scene::{BoneKind, BoneLink, Scene};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
@@ -260,6 +260,36 @@ fn a_planted_foot_keeps_the_targets_rotation_while_the_body_moves() {
     assert_plays_back(&s);
 }
 
+/// IK as projects from before the top control have it, which goes on working as it did.
+fn as_it_was(s: &mut Scene) {
+    let last = s.modifiers.len() - 1;
+    modifiers::remove_top(s, last);
+    if let ModifierKind::Ik(ik) = &mut s.modifiers[last].kind {
+        ik.smooth = false;
+    }
+    s.evaluate();
+}
+
+/// Out of reach, an R6 limb's end stays on its target now and its top comes away.
+#[test]
+fn r6_limbs_keep_their_ends_on_the_target_out_of_reach() {
+    let mut s = rig("R6Rig.rbxm");
+    for limb in ["Right Shoulder", "Left Hip"] {
+        let limb = bone(&s, limb);
+        let (pivot, rot) = (s.bones[limb].head(), s.bones[limb].frame.rot);
+        let length = s.bones[limb].tail().distance(pivot);
+        let target = modifiers::add_ik(&mut s, limb);
+        assert!(s.bones[limb].head().distance(pivot) < 1e-4 && s.bones[limb].frame.rot.dot(rot).abs() > 0.99999, "adding IK moved it");
+        for way in [Vec3::new(-3.0, 2.0, 1.0), Vec3::Y, Vec3::X] {
+            let far = pivot + way.normalize() * length * 1.5;
+            place(&mut s, target, far);
+            assert!(s.bones[limb].tail().distance(far) < 1e-3);
+            assert!((s.bones[limb].head().distance(pivot) - length * 0.5).abs() < 1e-2, "it points straight back at its joint");
+            assert_plays_back(&s);
+        }
+    }
+}
+
 #[test]
 fn r6_limbs_are_one_bone_so_they_aim_at_the_target() {
     let mut s = rig("R6Rig.rbxm");
@@ -268,6 +298,7 @@ fn r6_limbs_are_one_bone_so_they_aim_at_the_target() {
     let length = s.bones[shoulder].tail().distance(pivot);
 
     let target = modifiers::add_ik(&mut s, shoulder);
+    as_it_was(&mut s);
     let ModifierKind::Ik(ik) = s.modifiers[0].kind else { panic!() };
     assert_eq!((ik.end, ik.chain), (IkEnd::Tip, 1), "R6 has no elbow to bend");
     assert!(s.bones[target].head().distance(s.bones[shoulder].tail()) < 1e-3, "the target starts on the hand");
@@ -409,6 +440,7 @@ fn one_bone_limbs_still_swing_and_raise() {
     let joint = s.bones[arm].head();
     let length = joint.distance(s.bones[arm].tail());
     let target = modifiers::add_ik(&mut s, arm);
+    as_it_was(&mut s);
     let rest = s.bones[target].head();
 
     let goal = rest + Vec3::X * 1.0 * (rest.x - joint.x).signum();
@@ -428,6 +460,7 @@ fn one_bone_limbs_blend_and_keep_their_length_out_of_reach() {
     let leg = bone(&s, "Left Hip");
     let (joint, foot) = (s.bones[leg].head(), s.bones[leg].tail());
     let target = modifiers::add_ik(&mut s, leg);
+    as_it_was(&mut s);
     assert!(s.bones[leg].head().distance(joint) < 1e-4 && s.bones[leg].tail().distance(foot) < 1e-4, "adding IK moved the leg");
 
     let length = joint.distance(foot);
@@ -453,9 +486,7 @@ fn r6_can_also_bend_through_the_torso_with_a_longer_chain() {
     let shoulder = bone(&s, "Right Shoulder");
     assert_eq!(modifiers::longest_chain(&s, shoulder, IkEnd::Tip), 2);
     let target = modifiers::add_ik(&mut s, shoulder);
-    if let ModifierKind::Ik(ik) = &mut s.modifiers[0].kind {
-        ik.chain = 2;
-    }
+    modifiers::set_limb(&mut s, 0, 2, IkEnd::Tip);
     let goal = s.bones[shoulder].tail() + Vec3::new(0.3, 0.5, -0.4);
     place(&mut s, target, goal);
     assert!(s.bones[shoulder].tail().distance(goal) < 1e-3);
@@ -495,19 +526,24 @@ fn custom_rigs_can_pick_any_chain_and_either_end() {
     assert_eq!(modifiers::longest_chain(&s, tip, IkEnd::Joint), 5);
     assert_eq!(modifiers::longest_chain(&s, tip, IkEnd::Tip), 6);
     let target = modifiers::add_ik(&mut s, tip);
-    if let ModifierKind::Ik(ik) = &mut s.modifiers[0].kind {
-        ik.chain = 3;
-    }
+    modifiers::set_limb(&mut s, 0, 3, IkEnd::Joint);
     let held = s.bones[bone(&s, "Joint1")].head();
     let goal = s.bones[tip].head() + Vec3::new(1.2, 0.8, 0.0);
     place(&mut s, target, goal);
     assert!(s.bones[bone(&s, "Joint1")].head().distance(held) < 1e-3, "bones above the chain stay put");
 
-    if let ModifierKind::Ik(ik) = &mut s.modifiers[0].kind {
-        ik.end = IkEnd::Tip;
-    }
-    s.evaluate();
+    modifiers::set_limb(&mut s, 0, 3, IkEnd::Tip);
     assert!(s.bones[tip].tail().distance(s.bones[target].head()) < 1e-2, "the tip of the bone reaches instead");
+    // The top control goes to whichever bone the limb now starts at.
+    let ModifierKind::Ik(Ik { top: Some(top), .. }) = s.modifiers[0].kind else { panic!() };
+    for (chain, first) in [(3, "Joint3"), (5, "Joint1"), (1, "Joint5"), (2, "Joint4")] {
+        modifiers::set_limb(&mut s, 0, chain, IkEnd::Tip);
+        assert_eq!(s.bones[top].name, format!("{first} Top"));
+        let joint = s.bones[bone(&s, first)].joint_base.pos;
+        assert!(s.bones[top].head().distance(joint) < 1e-3, "{first}");
+        assert_plays_back(&s);
+    }
+    modifiers::set_limb(&mut s, 0, 3, IkEnd::Tip);
     assert_plays_back(&s);
 }
 
@@ -991,7 +1027,7 @@ fn removing_ik_takes_its_controls_and_grabbing_goes_back_to_the_bone() {
     s.bones[target].value = 1.0;
 
     let gone = modifiers::remove(&mut s, 0);
-    assert_eq!(gone.len(), 2);
+    assert_eq!(gone.len(), 3, "the target, the pole and the top control");
     assert!(gone.iter().all(|b| s.bones[*b].removed));
     assert_eq!(modifiers::control_of(&s, ankle), ankle);
 }
@@ -1005,7 +1041,7 @@ fn targets_stay_out_of_the_rigs_bounds_and_joint_counts() {
     let target = modifiers::add_ik(&mut s, ankle);
     s.set_bone_pose(target, Xf::new(Quat::IDENTITY, Vec3::splat(500.0)));
     assert_eq!(s.joints(0).len(), joints);
-    assert_eq!(s.live_bones(0).len(), joints + 1);
+    assert_eq!(s.live_bones(0).len(), joints + 2);
     let now = s.bounds(None).unwrap();
     assert!(now.1.distance(bounds.1) < 10.0, "a far off target shouldn't stretch the view");
 }

@@ -12,8 +12,7 @@ use super::theme;
 use super::{KayeApp, Leave, Selection, Tool};
 use crate::camera::ViewPreset;
 use crate::export::{self, Pack};
-use crate::modifiers;
-use crate::scene::{BoneId, BoneKind, PartShape, RigId, Scene};
+use crate::scene::{BoneKind, PartShape, RigId};
 use crate::settings::{Action, Shading};
 use crate::templates::Template;
 
@@ -67,16 +66,10 @@ pub fn strip_title(ui: &mut Ui, title: &str) {
 pub fn bone_icon(kind: BoneKind) -> (Icon, Color32) {
     match kind {
         BoneKind::Camera => (Icon::Camera, theme::camera_icon()),
-        BoneKind::IkTarget | BoneKind::IkPole | BoneKind::LookTarget => (Icon::Target, theme::accent_soft()),
+        BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget => (Icon::Target, theme::accent_soft()),
         BoneKind::Shape => (Icon::Part, theme::part_icon()),
         _ => (Icon::Bone, theme::bone_icon()),
     }
-}
-
-/// `bone_icon` for one bone in the scene, since a Foot Lock's target has its own.
-pub fn object_icon(scene: &Scene, bone: BoneId) -> (Icon, Color32) {
-    let (icon, tint) = bone_icon(scene.bones[bone].kind);
-    (if modifiers::is_lock_target(scene, bone) { Icon::FootLock } else { icon }, tint)
 }
 
 /// The arrow on anything that opens: a row, a part of Properties or a drop-down.
@@ -809,33 +802,29 @@ fn import_tools() -> Vec<ToolButton> {
     ]
 }
 
-/// The three modifiers that switch on and off as an animation goes. The rest are added on the
+/// The two modifiers that switch on and off as an animation goes. The rest are added on the
 /// Modifiers tab.
 fn modifier_tools(app: &KayeApp) -> Vec<ToolButton> {
     let tint = Some(theme::modifier_icon());
     let bone = app.modifier_bone();
-    let has_ik = bone.is_some_and(|b| app.has_ik(b));
+    let limbs = app.ik_limbs();
+    let has_ik = !limbs.is_empty() && limbs.iter().all(|b| app.has_ik(*b));
+    let ik_on = has_ik && limbs.iter().all(|b| app.ik_is_on(*b));
     let has_unparent = bone.is_some_and(|b| app.has_unparent(b));
-    let ik_on = bone.is_some_and(|b| app.ik_is_on(b));
     let unparent_on = bone.is_some_and(|b| app.unparent_is_on(b));
     // Once a bone has one of these, the button switches it, leaving the limb put.
     let ik_tip = if !has_ik { "Inverse Kinematics" } else if ik_on { "Switch to FK" } else { "Switch to IK" };
     let unparent_tip = if has_unparent && unparent_on { "Parent" } else { "Unparent" };
-    let ik = move |app: &mut KayeApp, _: &egui::Context| match bone {
-        Some(bone) if has_ik => app.switch_ik(bone, !ik_on),
-        Some(bone) => app.add_ik(bone),
-        None => {}
-    };
+    let any_limb = !limbs.is_empty();
+    let ik = move |app: &mut KayeApp, _: &egui::Context| if has_ik { app.switch_ik(&limbs, !ik_on) } else { app.add_ik(&limbs) };
     let unparent = move |app: &mut KayeApp, _: &egui::Context| match bone {
         Some(bone) if has_unparent => app.switch_unparent(bone, !unparent_on),
         Some(bone) => app.add_unparent(bone),
         None => {}
     };
     vec![
-        ToolButton::new(Icon::Chain, tint, bone.is_some(), ik_tip, ik).lit(ik_on),
+        ToolButton::new(Icon::Chain, tint, any_limb, ik_tip, ik).lit(ik_on),
         ToolButton::new(Icon::Unparent, tint, bone.is_some(), unparent_tip, unparent).lit(unparent_on),
-        // Every selected foot at once, lit while they're all locked.
-        ToolButton::new(Icon::FootLock, tint, !app.lockable_bones().is_empty(), app.tip(Action::FootLock), |app, _| app.toggle_foot_lock()).lit(app.all_locked()),
     ]
 }
 
