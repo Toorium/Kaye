@@ -38,7 +38,7 @@ use egui::Rect;
 use crate::animation::{ALL_CHANNELS, Animation, CHANNELS, EaseStyle, Easing, FrameNumber, HandleType, KeyId, KeyKind};
 use crate::assets::{self, AssetStore, NoAsset};
 use crate::camera::{OrbitCamera, ThroughView, ViewPreset};
-use crate::dynamics::{self, MotionPaths, Replay};
+use crate::dynamics::{self, MotionPaths, PathOf, Replay};
 use crate::export;
 use crate::gizmo::{Moving, OpKind, Session, Space};
 use crate::history::{History, PoseChange};
@@ -259,7 +259,9 @@ type BackgroundResult = (String, Result<egui::ColorImage, String>);
 /// Where a project went and what it held, or `None` when the dialog was cancelled.
 type SaveResult = Option<(PathBuf, Result<u64, String>)>;
 type OpenResult = (PathBuf, Result<Project, String>);
-type ReplayResult = (u64, Replay);
+/// The work a replay was of, see `dynamics::signature`, and the paths it followed.
+type ReplayOf = (u64, Vec<PathOf>);
+type ReplayResult = (ReplayOf, Replay);
 
 /// Everything the onion skin copies depend on, apart from the keys.
 #[derive(Clone, PartialEq)]
@@ -346,7 +348,7 @@ pub struct KayeApp {
     pub breakdown: Option<breakdown::Slider>,
     /// The key on a motion path that `session` is moving, when that's what it was picked up by.
     pub held_key: Option<paths::HeldKey>,
-    pub hovered_dot: Option<paths::Dot>,
+    pub hovered_spot: Option<paths::Spot>,
     /// A modal confirm happens on press, so its release must not also select.
     swallow_click: bool,
     typing: Option<Typing>,
@@ -461,7 +463,7 @@ pub struct KayeApp {
     /// Where those paths run, from the last replay.
     pub motion_path_points: MotionPaths,
     /// `dynamics::signature` of what the last finished replay was given.
-    replay_signature: Option<u64>,
+    replay_signature: Option<ReplayOf>,
     /// One is running on another thread, and any change waits for it to finish.
     replaying: bool,
     replay_tx: Sender<ReplayResult>,
@@ -532,7 +534,7 @@ impl KayeApp {
             session: None,
             breakdown: None,
             held_key: None,
-            hovered_dot: None,
+            hovered_spot: None,
             swallow_click: false,
             typing: None,
             renderer: None,
@@ -1715,7 +1717,7 @@ impl KayeApp {
             frame: self.whole_frame(),
             state: self.scene.rig_state(),
             poses: self.scene.bones.iter().enumerate().filter(|(id, _)| !playing || !animation.tracks.contains_key(id)).map(|(_, b)| (b.pose, b.value)).collect(),
-            replay: self.replay_signature,
+            replay: self.replay_signature.as_ref().map(|(work, _)| *work),
         };
         if self.onion.inputs.as_ref() == Some(&inputs) && self.onion.animation.as_ref() == Some(&self.animation) {
             return;
@@ -2326,7 +2328,7 @@ impl KayeApp {
     /// Writes a copy of the work every so often, if it's changed since the last one. A
     /// crash can't take more than this long's worth, even with nothing ever saved.
     fn keep_backup(&mut self) {
-        let settled = self.session.is_none() && self.live_edit.is_none() && self.panel_edit.is_none();
+        let settled = self.session.is_none() && self.held_key.is_none() && self.live_edit.is_none() && self.panel_edit.is_none();
         if !settled || self.last_backup.elapsed() < backup_interval() || self.scene.is_empty() {
             return;
         }
@@ -2577,7 +2579,8 @@ impl KayeApp {
             let scene = &self.scene;
             self.motion_paths.retain(|bone| scene.bones.get(*bone).is_some_and(|b| !b.removed));
         }
-        if self.motion_paths.is_empty() && !dynamics::has_dynamics(&self.scene) {
+        let paths = paths::wanted(self);
+        if paths.is_empty() && !dynamics::has_dynamics(&self.scene) {
             if self.scene.dynamics.has_baked() {
                 self.scene.dynamics.set_baked(None);
                 self.scene.evaluate();
@@ -2589,15 +2592,24 @@ impl KayeApp {
         if self.replaying {
             return;
         }
-        let signature = dynamics::signature(&self.scene, &self.animation, &self.motion_paths);
-        if self.replay_signature == Some(signature) {
+        // Showing another path needs no new physics.
+        let work = dynamics::signature(&self.scene, &self.animation, &[]);
+        let signature = (work, paths.clone());
+        if self.replay_signature.as_ref() == Some(&signature) {
             return;
         }
+        let same_work = self.replay_signature.as_ref().is_some_and(|(done, _)| *done == work);
         self.replaying = true;
-        let (scene, animation, bones) = (self.scene.clone(), self.animation.clone(), self.motion_paths.clone());
+        let (scene, animation) = (self.scene.clone(), self.animation.clone());
         let (tx, repaint) = (self.replay_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send((signature, dynamics::replay(scene, animation, bones)));
+            let replay = if same_work {
+                let baked = scene.dynamics.baked();
+                dynamics::replay_baked(scene, animation, paths, baked)
+            } else {
+                dynamics::replay(scene, animation, paths)
+            };
+            let _ = tx.send((signature, replay));
             repaint.request_repaint();
         });
     }
@@ -2744,7 +2756,7 @@ impl KayeApp {
         self.thumbnail_due = None;
         self.session = None;
         self.held_key = None;
-        self.hovered_dot = None;
+        self.hovered_spot = None;
         self.breakdown = None;
         self.panel_edit = None;
         self.live_edit = None;
@@ -3622,7 +3634,16 @@ impl KayeApp {
         if self.pressed(ctx, Action::ToggleSnap) {
             self.settings.viewport.snap = !self.settings.viewport.snap;
         }
+        if animating && self.session.is_none() && self.pressed(ctx, Action::Graph3d) {
+            self.settings.viewport.graph_3d = !self.settings.viewport.graph_3d;
+        }
 
+        if self.holds_path() {
+            if self.pressed(ctx, Action::Cancel) {
+                self.let_go_of_key(false);
+            }
+            return;
+        }
         if self.session.is_some() {
             for (i, action) in [Action::AxisX, Action::AxisY, Action::AxisZ].into_iter().enumerate() {
                 if self.pressed(ctx, action) {

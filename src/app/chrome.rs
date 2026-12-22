@@ -269,6 +269,24 @@ pub fn switch(ui: &mut Ui, enabled: bool, on: &mut bool, label: &str) -> bool {
     .inner
 }
 
+/// `switch` with its shortcut right-aligned.
+fn switch_with(ui: &mut Ui, on: &mut bool, label: &str, shortcut: &str) {
+    ui.horizontal(|ui| {
+        switch(ui, true, on, label);
+        let shortcut = |ui: &mut Ui| {
+            ui.add_space(ui.spacing().button_padding.x);
+            ui.label(RichText::new(shortcut).color(theme::text_faint()));
+        };
+        // Going right to left takes all the width there is, which while a menu is finding
+        // out how wide to be is the whole window's.
+        if ui.is_sizing_pass() {
+            shortcut(ui);
+        } else {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), shortcut);
+        }
+    });
+}
+
 /// A menu entry with its shortcut right-aligned. Returns true when clicked.
 pub fn item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
     let clicked = ui
@@ -585,6 +603,8 @@ pub fn view_menu(app: &mut KayeApp, ui: &mut Ui) {
         switch(ui, true, &mut app.view.show_bones, "Bones");
         switch(ui, true, &mut app.view.bones_on_top, "Bones on Top");
         switch(ui, true, &mut app.settings.viewport.show_grid, "Grid");
+        let shortcut = app.key_text(Action::Graph3d);
+        switch_with(ui, &mut app.settings.viewport.graph_3d, "3D Graph", &shortcut);
         ui.separator();
         if item(ui, "Fullscreen", &app.key_text(Action::Fullscreen), true) {
             app.toggle_fullscreen(ui.ctx());

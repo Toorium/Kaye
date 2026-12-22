@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::f32::consts::{FRAC_PI_2, PI};
-use std::ops::{Deref, DerefMut};
+use std::ops::{Deref, DerefMut, Range};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use glam::{EulerRot, Quat, Vec3};
@@ -290,6 +290,27 @@ pub fn angles_near(rot: Quat, near: [f32; 3]) -> [f32; 3] {
     let distance = |angles: &[f32; 3]| (0..3).map(|i| (angles[i] - near[i]).powi(2)).sum::<f32>();
     let (a, b) = (settle([x, y, z]), settle([x + 180.0, 180.0 - y, z + 180.0]));
     if distance(&a) <= distance(&b) { a } else { b }
+}
+
+/// These channels with their rotation as `rot`, wound the way it already is.
+fn channels_near(rot: Quat, channels: &[f32; CHANNELS]) -> [f32; CHANNELS] {
+    let turned = angles_near(rot, [channels[3], channels[4], channels[5]]);
+    std::array::from_fn(|c| if (3..VALUE_CHANNEL).contains(&c) { turned[c - 3] } else { channels[c] })
+}
+
+/// A drag of one handle of a path, see `Animation::bend_path`.
+#[derive(Clone, Copy, Debug)]
+pub struct Bend {
+    /// The first of the three channels the path is of: position or rotation.
+    pub channel: usize,
+    /// Whether it's the handle after the key.
+    pub right: bool,
+    /// How many frames the handle is from the key, which a drag in space can't change.
+    pub run: f32,
+    /// How far each channel goes from the key to the handle.
+    pub offset: [f32; 3],
+    /// Breaks it free of the handle on the other side.
+    pub alone: bool,
 }
 
 pub(crate) fn pose_from_channels(c: &[f32; CHANNELS]) -> Xf {
@@ -1155,6 +1176,49 @@ impl Track {
         self.keys[index].handles[channel] = Some(Handles { left, right, aligned: aligned.is_some() });
     }
 
+    /// The handle a path leaves a key by, or arrives by, over three channels from `first`: how
+    /// many frames it is from the key, and how far each channel goes in them.
+    pub fn path_handle(&self, index: usize, first: usize, right: bool, smoothing: Smoothing, wrap: Option<Wrap>) -> (f32, [f32; 3]) {
+        let curves = self.curves_looped(smoothing, wrap);
+        let handle = |c: usize| {
+            let point = curves.points()[c][index];
+            if right { point.right } else { point.left }
+        };
+        let set: [bool; 3] = std::array::from_fn(|i| self.keys[index].sets(first + i));
+        let longest = |run: f32, i: usize| run.max(handle(first + i)[0].abs());
+        let run = (0..3).filter(|i| set[*i]).fold(0.0, longest);
+        let run = if run > 1e-3 { run } else { self.gap_beside(index, right) * AUTO_HANDLE };
+        // A channel this key doesn't set still goes through it, on the way between two others.
+        let near = |by: f32| curves.at(self.keys[index].frame as f32 + by).unwrap_or_default();
+        let step = if right { 0.01 } else { -0.01 };
+        let (here, there) = (near(0.0), near(step));
+        let signed = if right { run } else { -run };
+        let offset = std::array::from_fn(|i| {
+            let slope = if set[i] { handle_slope(handle(first + i)) } else { (there[first + i] - here[first + i]) / step };
+            slope * signed
+        });
+        (run, offset)
+    }
+
+    /// How many frames there are to the next key, or to the one before.
+    fn gap_beside(&self, index: usize, right: bool) -> f32 {
+        let other = if right { Some(index + 1) } else { index.checked_sub(1) };
+        other.and_then(|i| self.keys.get(i)).map_or(1.0, |k| (k.frame - self.keys[index].frame).abs() as f32)
+    }
+
+    /// Has a key set these channels too, where the curves already have them. One that nothing
+    /// keys yet stays put the whole way through, so every key takes it on as `shown`.
+    fn take_on(&mut self, index: usize, channels: Range<usize>, shown: &[f32; CHANNELS], smoothing: Smoothing, wrap: Option<Wrap>) {
+        let through = self.curves_looped(smoothing, wrap).at(self.keys[index].frame as f32);
+        for c in channels.filter(|c| !self.keys[index].sets(*c)).collect::<Vec<_>>() {
+            if self.keys.iter().any(|k| k.sets(c)) {
+                self.set_channel(index, c, through.map_or(shown[c], |all| all[c]));
+            } else {
+                (0..self.keys.len()).for_each(|i| self.set_channel(i, c, shown[c]));
+            }
+        }
+    }
+
     /// Turns a key's automatic handles into ones that stay put, so they can be edited.
     pub fn pin_handles(&mut self, index: usize, channel: usize, aligned: bool, smoothing: Smoothing, wrap: Option<Wrap>) {
         let point = self.curves_looped(smoothing, wrap).points()[channel][index];
@@ -1677,6 +1741,57 @@ impl Animation {
             }
         }
         moved
+    }
+
+    /// `move_key` for a bone that turns, and returns the channels that took.
+    pub fn turn_key(&mut self, bone: BoneId, frame: FrameNumber, from: Quat, to: Quat) -> u8 {
+        let Some(track) = self.tracks.get_mut(&bone) else {
+            return 0;
+        };
+        let Some(index) = track.index(frame) else {
+            return 0;
+        };
+        track.take_on(index, 3..6, &channels_near(from, &track.key_channels()[index]), self.smoothing, None);
+        track.keys[index].pose.rot = to;
+        ROTATION_CHANNELS
+    }
+
+    /// Bends the path through a key by one of its handles. The handle on the other side swings
+    /// round to match, unless the two were broken apart or `bend` does that now. `shown` is the
+    /// bone's pose, for channels nothing keys yet.
+    pub fn bend_path(&mut self, rig: RigId, bone: BoneId, frame: FrameNumber, bend: Bend, shown: Xf) {
+        let (smoothing, wrap, twin) = (self.smoothing, self.wrap_of(rig), self.loop_twin(rig, bone, frame));
+        self.refresh_loop_end(rig, bone, frame);
+        let Some(track) = self.tracks.get_mut(&bone) else {
+            return;
+        };
+        let Some(index) = track.index(frame) else {
+            return;
+        };
+        let held = channels_near(shown.rot, &track.key_channels()[index]);
+        let shown: [f32; CHANNELS] = std::array::from_fn(|c| if c < 3 { shown.pos[c] } else { held[c] });
+        let channels = bend.channel..bend.channel + 3;
+        let bent = |c: &usize| bend.offset[c - bend.channel].abs() > 1e-5;
+        for c in channels.clone().filter(bent) {
+            track.take_on(index, c..c + 1, &shown, smoothing, wrap);
+        }
+        let other_run = track.path_handle(index, bend.channel, !bend.right, smoothing, wrap).0;
+        let set: Vec<usize> = channels.filter(|c| track.keys[index].sets(*c)).collect();
+        let aligned = !bend.alone && set.iter().all(|c| track.handle_mode(index, *c).unwrap_or(true));
+        for index in [Some(index), twin.and_then(|f| track.index(f))].into_iter().flatten() {
+            for c in &set {
+                let point = track.curves_looped(smoothing, wrap).points()[*c][index];
+                let offset = bend.offset[c - bend.channel];
+                let sign = if bend.right { 1.0 } else { -1.0 };
+                let moved = [sign * bend.run, offset];
+                let mut other = if bend.right { point.left } else { point.right };
+                if aligned {
+                    other = [-sign * other_run, -offset * other_run / bend.run.max(1e-3)];
+                }
+                let (left, right) = if bend.right { (other, moved) } else { (moved, other) };
+                track.keys[index].handles[*c] = Some(Handles { left, right, aligned });
+            }
+        }
     }
 
     /// Keys a bone as it's showing.

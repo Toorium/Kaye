@@ -221,7 +221,7 @@ fn camera_input(
 ) {
     let nav = app.settings.navigation.clone();
     let middle = response.dragged_by(PointerButton::Middle);
-    let alt_left = nav.alt_left_orbit && modifiers.alt && response.dragged_by(PointerButton::Primary) && app.session.is_none();
+    let alt_left = nav.alt_left_orbit && modifiers.alt && response.dragged_by(PointerButton::Primary) && app.session.is_none() && app.held_key.is_none();
     // Moving the view means leaving the camera, as in Blender.
     if app.camera.through.is_some() && (middle || alt_left || (hovered && scroll != 0.0)) {
         app.camera_view.through = false;
@@ -313,7 +313,7 @@ fn pose_input(
         )
     });
     let inside = rect.contains(mouse) && response.hovered();
-    app.hovered_dot = None;
+    app.hovered_spot = None;
 
     if breakdown::follow(app, ctx, mouse) {
         app.hover = Selection::None;
@@ -338,6 +338,21 @@ fn pose_input(
             // handle drag ends on the release itself, so there's nothing to swallow, and
             // swallowing anyway ate the next click on a limb.
             app.swallow_click = modal;
+        }
+        return;
+    }
+
+    if app.holds_path() {
+        app.hover = Selection::None;
+        ctx.request_repaint();
+        if secondary {
+            app.let_go_of_key(false);
+            app.suppress_menu = true;
+        } else {
+            app.drag_on_path(rect, mouse, modifiers.alt);
+            if released {
+                app.let_go_of_key(true);
+            }
         }
         return;
     }
@@ -394,24 +409,27 @@ fn pose_input(
         return;
     }
     if app.mode == Mode::Animation {
-        app.hovered_dot = paths::dot_at(app, rect, mouse);
+        app.hovered_spot = paths::spot_at(app, rect, mouse);
     }
     // The dot of the frame showing sits in the middle of the handles, which a ring can cross.
-    if app.hovered_dot.is_none() {
+    if app.hovered_spot.is_none() {
         *hot = gizmo_view(app, rect).and_then(|view| view.hit_test(mouse));
     }
-    if pressed && !(modifiers.alt && app.settings.navigation.alt_left_orbit) {
-        if let Some(dot) = app.hovered_dot {
-            app.pick_up_key(dot, mouse);
+    let orbiting = modifiers.alt && app.settings.navigation.alt_left_orbit;
+    if pressed {
+        // Alt turns the view, but on a path's handle it breaks that free from the other one.
+        if let Some(spot) = app.hovered_spot.filter(|s| !orbiting || matches!(s, paths::Spot::Handle(_))) {
+            app.pick_up_spot(spot, rect, mouse);
             return;
         }
+    }
+    if pressed && !orbiting {
         if let Some(handle) = hot.filter(|h| *h != Handle::RotateFree) {
             if start_handle_drag(app, handle, mouse) {
                 return;
             }
         }
     }
-    let orbiting = modifiers.alt && app.settings.navigation.alt_left_orbit;
     // The press that ended a G or R move isn't the start of a drag box.
     if response.drag_started_by(PointerButton::Primary) && !orbiting && !app.swallow_click {
         let from = ctx.input(|i| i.pointer.press_origin()).unwrap_or(mouse);
@@ -422,7 +440,7 @@ fn pose_input(
         }
         return;
     }
-    app.hover = if hot.is_some_and(|h| h != Handle::RotateFree) || app.hovered_dot.is_some() {
+    app.hover = if hot.is_some_and(|h| h != Handle::RotateFree) || app.hovered_spot.is_some() {
         Selection::None
     } else if app.mode == Mode::Rigging {
         rig_pick(app, rect, mouse)

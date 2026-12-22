@@ -135,6 +135,8 @@ pub struct ViewportSettings {
     pub background_top: Rgb,
     pub background_bottom: Rgb,
     pub show_grid: bool,
+    /// Shows the path of whatever's selected, with handles to bend it by.
+    pub graph_3d: bool,
     pub grid_color: Rgb,
     pub grid_opacity: f32,
     pub clay: Rgb,
@@ -164,6 +166,7 @@ impl Default for ViewportSettings {
             background_top: [0x3D, 0x3D, 0x3D],
             background_bottom: [0x2F, 0x2F, 0x2F],
             show_grid: true,
+            graph_3d: false,
             grid_color: [0x8D, 0x8D, 0x8D],
             grid_opacity: 1.0,
             clay: [0x75, 0x75, 0x75],
@@ -703,6 +706,7 @@ actions! {
     CameraPreview: "View", "Camera Preview", "Ctrl+0", false;
     Fullscreen: "View", "Fullscreen", "F11", false;
     ToggleSnap: "View", "Snapping", "Shift+Tab", false;
+    Graph3d: "View", "3D Graph", "Shift+G", false;
     JoinParts: "Rigging", "Join Parts", "Enter", false;
     AddAttachment: "Rigging", "Add Attachment", "Shift+T", false;
 }

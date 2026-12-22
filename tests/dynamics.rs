@@ -4,7 +4,7 @@ use std::path::Path;
 
 use glam::{Quat, Vec3};
 use kaye::animation::Animation;
-use kaye::dynamics;
+use kaye::dynamics::{self, PathOf, PathPoint};
 use kaye::import::import_file;
 use kaye::math::Xf;
 use kaye::modifiers::{self, ModifierKind};
@@ -296,10 +296,10 @@ fn a_motion_path_follows_the_widest_part_of_the_bone_on_every_frame() {
     let mut a = Animation { start: 5, end: 25, ..Animation::default() };
     a.set_key(shoulder, 5, Xf::IDENTITY);
     a.set_key(shoulder, 25, turned_z(1.2));
-    let replay = dynamics::replay(s.clone(), a.clone(), vec![arm]);
+    let replay = dynamics::replay(s.clone(), a.clone(), vec![PathOf { bone: arm, point: PathPoint::Widest }]);
     assert!(replay.baked.is_none(), "nothing here needs physics");
     assert_eq!(replay.paths.start, 5);
-    let points = &replay.paths.points[&arm];
+    let points = &replay.paths.ways[&PathOf { bone: arm, point: PathPoint::Widest }].points;
     assert_eq!(points.len(), 21);
     for (index, frame) in (5..=25).enumerate() {
         a.apply(&mut s, frame as f32);
@@ -325,9 +325,9 @@ fn a_motion_path_shows_what_physics_did() {
     if let ModifierKind::Ragdoll(ragdoll) = &mut s.modifiers[index].kind {
         ragdoll.affects_body = true;
     }
-    let replay = dynamics::replay(s.clone(), a.clone(), vec![arm]);
+    let replay = dynamics::replay(s.clone(), a.clone(), vec![PathOf { bone: arm, point: PathPoint::Widest }]);
     assert!(replay.baked.is_some());
-    let points = &replay.paths.points[&arm];
+    let points = &replay.paths.ways[&PathOf { bone: arm, point: PathPoint::Widest }].points;
     assert!(points[60].y < points[0].y - 0.5, "the arm comes down with the body");
 }
 
@@ -345,7 +345,7 @@ fn a_replay_only_runs_again_when_the_work_changes() {
     a.apply(&mut s, 15.0);
     assert_eq!(dynamics::signature(&s, &a, &[]), signature, "scrubbing isn't a change");
 
-    assert_ne!(dynamics::signature(&s, &a, &[arm]), signature, "a new path is");
+    assert_ne!(dynamics::signature(&s, &a, &[PathOf { bone: arm, point: PathPoint::Tip }]), signature, "a new path is");
     let mut changed = a.clone();
     changed.set_key(arm, 10, turned_z(0.3));
     assert_ne!(dynamics::signature(&s, &changed, &[]), signature, "a key is");

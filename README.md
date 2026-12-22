@@ -73,6 +73,7 @@ Blender can animate anything, which is why it takes a 300 MB download, a long li
 - Timeline with per-axis keys, playback, loops and Smooth Loop
 - Auto-smooth Bezier curves by default that never bounce past a key, and every Roblox easing style from a right click
 - A Graph Editor where you drag keys and handles on every channel
+- 3D Graph, the same keys and handles on the path a hand or foot takes through the view, so you can bend it where you see it
 - Scale keys in time, insert and remove frames, and loop just the part you're working on
 - Sounds on the timeline with their waveforms, heard while you play and scrub
 - Key types and Stepped Preview, for blocking out poses first

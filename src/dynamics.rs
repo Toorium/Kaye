@@ -17,6 +17,7 @@ use std::hash::Hasher;
 use std::sync::Arc;
 
 use glam::{Quat, Vec3};
+use serde::Serialize;
 
 use crate::animation::{Animation, FrameNumber};
 use crate::math::Xf;
@@ -71,6 +72,10 @@ pub struct Dynamics {
 impl Dynamics {
     pub fn set_baked(&mut self, baked: Option<Arc<Baked>>) {
         self.baked = baked;
+    }
+
+    pub fn baked(&self) -> Option<Arc<Baked>> {
+        self.baked.clone()
     }
 
     pub fn has_baked(&self) -> bool {
@@ -735,34 +740,78 @@ pub struct Replay {
     pub paths: MotionPaths,
 }
 
-/// Where the widest part of each bone goes, on each frame of the animation.
+/// Which point of a bone a path follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum PathPoint {
+    /// Where the bone is, for something that goes places.
+    Joint,
+    /// The biggest part of the bone as it's drawn, just past its joint.
+    Widest,
+    /// The far end of the limb it's in, for one that only turns: an upper arm swings the hand.
+    Tip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct PathOf {
+    pub bone: BoneId,
+    pub point: PathPoint,
+}
+
+impl PathOf {
+    /// The point as the scene has it now.
+    pub fn at(&self, scene: &Scene) -> Vec3 {
+        let bone = &scene.bones[self.bone];
+        match self.point {
+            PathPoint::Joint => bone.head(),
+            PathPoint::Widest => bone.widest(),
+            PathPoint::Tip => scene.bones[modifiers::limb_tip(scene, self.bone)].tail(),
+        }
+    }
+}
+
+/// Where one path goes, on each frame of the animation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WayTaken {
+    pub points: Vec<Vec3>,
+    /// The bone's own base and pose on each frame, and those of any control moving it.
+    pub held: BTreeMap<BoneId, Vec<(Xf, Xf)>>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MotionPaths {
     pub start: FrameNumber,
-    pub points: BTreeMap<BoneId, Vec<Vec3>>,
+    pub ways: BTreeMap<PathOf, WayTaken>,
 }
 
 /// Plays the animation through, for what can't be worked out from one frame. This is the
 /// slow part, so it's given its own copies and can run on another thread.
-pub fn replay(mut scene: Scene, animation: Animation, path_bones: Vec<BoneId>) -> Replay {
+pub fn replay(scene: Scene, animation: Animation, paths: Vec<PathOf>) -> Replay {
     let baked = bake(&scene, &animation);
-    let mut paths = MotionPaths { start: animation.start, points: BTreeMap::new() };
-    if !path_bones.is_empty() {
+    replay_baked(scene, animation, paths, baked)
+}
+
+/// `replay` with the physics already done.
+pub fn replay_baked(mut scene: Scene, animation: Animation, paths: Vec<PathOf>, baked: Option<Arc<Baked>>) -> Replay {
+    let mut taken = MotionPaths { start: animation.start, ways: BTreeMap::new() };
+    if !paths.is_empty() {
         scene.dynamics.baked = baked.clone();
         scene.dynamics.live = None;
-        for bone in &path_bones {
-            paths.points.insert(*bone, Vec::new());
+        for path in paths.iter().filter(|p| p.bone < scene.bones.len()) {
+            let mut holding = vec![path.bone];
+            holding.extend(modifiers::ik_moving(&scene, path.bone).into_iter().flat_map(|index| modifiers::controls_of(&scene.modifiers[index])));
+            taken.ways.insert(*path, WayTaken { points: Vec::new(), held: holding.into_iter().map(|b| (b, Vec::new())).collect() });
         }
         for frame in animation.start..=animation.end.max(animation.start) {
             animation.apply(&mut scene, frame as f32);
-            for bone in &path_bones {
-                if let (Some(points), Some(b)) = (paths.points.get_mut(bone), scene.bones.get(*bone)) {
-                    points.push(b.widest());
+            for (path, way) in &mut taken.ways {
+                way.points.push(path.at(&scene));
+                for (bone, held) in &mut way.held {
+                    held.push((scene.bones[*bone].base, scene.bones[*bone].pose));
                 }
             }
         }
     }
-    Replay { baked, paths }
+    Replay { baked, paths: taken }
 }
 
 struct HashWriter(DefaultHasher);
@@ -780,7 +829,7 @@ impl std::io::Write for HashWriter {
 
 /// Stands for everything a replay depends on, so a new one only runs when it would come
 /// out different. It compares the work itself, so no edit can forget to ask for one.
-pub fn signature(scene: &Scene, animation: &Animation, path_bones: &[BoneId]) -> u64 {
+pub fn signature(scene: &Scene, animation: &Animation, paths: &[PathOf]) -> u64 {
     let unkeyed: Vec<(BoneId, Xf, f32)> = scene.bones.iter().enumerate().filter(|(id, _)| !animation.tracks.contains_key(id)).map(|(id, b)| (id, b.pose, b.value)).collect();
     let links: Vec<(BoneLink, Vec3, bool)> = scene.bones.iter().map(|b| (b.link, b.tail_local, b.removed)).collect();
     let parts: Vec<(Vec3, Drive, f32, bool)> = scene.parts.iter().map(|p| (p.size, p.drive, p.transparency, p.removed)).collect();
@@ -789,7 +838,7 @@ pub fn signature(scene: &Scene, animation: &Animation, path_bones: &[BoneId]) ->
     // Smooth Loop bends curves by where the loop ends, and a Spring goes round with it.
     let loops: Vec<_> = animation.clips.iter().filter(|c| c.active).map(|c| (c.start, c.end, c.looping, c.smooth_loop)).collect();
     let range = (animation.start, animation.end, animation.fps, animation.looping, animation.smooth_loop, loops);
-    let work = (&scene.modifiers, &animation.tracks, range, (animation.smoothing, scene.dynamics.floor, path_bones), (unkeyed, links, parts, rigs));
+    let work = (&scene.modifiers, &animation.tracks, range, (animation.smoothing, scene.dynamics.floor, paths), (unkeyed, links, parts, rigs));
     serde_json::to_writer(&mut writer, &work).expect("this can always be written");
     writer.0.finish()
 }
