@@ -45,7 +45,7 @@ fn view() -> View {
         frame: 12.5,
         target: Vec3::new(1.0, 2.0, 3.0),
         yaw: 0.5,
-        pitch: -0.25,
+        pitch: -0.25, roll: 0.0,
         dist: 9.0,
         ortho: true,
         floor_y: -3.0,

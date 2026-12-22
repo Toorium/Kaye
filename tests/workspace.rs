@@ -351,7 +351,7 @@ fn placement_deleted_parts_and_inherit_survive_saving() {
     scene.set_rig_placement(0, placement);
     modifiers::add_inherit(&mut scene, neck);
     modifiers::delete_part(&mut scene, welded);
-    let view = project::View { frame: 0.0, target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, dist: 10.0, ortho: false, floor_y: 0.0, camera: None, preview: false, through: false, motion_paths: Vec::new(), references: Vec::new() };
+    let view = project::View { frame: 0.0, target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, roll: 0.0, dist: 10.0, ortho: false, floor_y: 0.0, camera: None, preview: false, through: false, motion_paths: Vec::new(), references: Vec::new() };
     let path = std::env::temp_dir().join(format!("kaye-workspace-{}.kaye", std::process::id()));
     project::save(&path, &scene, &Animation::default(), &view).unwrap();
     let loaded = project::load(&path).unwrap();

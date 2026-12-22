@@ -5,7 +5,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use egui::{Pos2, Rect, pos2};
 use glam::camera::rh::proj::directx;
-use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
+use glam::{EulerRot, Mat4, Quat, Vec3, Vec4Swizzles};
 
 use crate::math::Xf;
 
@@ -63,8 +63,12 @@ pub struct OrbitCamera {
     pub target: Vec3,
     pub yaw: f32,
     pub pitch: f32,
+    /// How far the view leans over. Only a trackball orbit leaves any.
+    pub roll: f32,
     pub dist: f32,
     pub ortho: bool,
+    /// Orbiting rolls the view over the top with no stop, in place of keeping it upright.
+    pub trackball: bool,
     anim: Option<(f32, f32)>,
     /// The preset this camera is resting on, shown in the viewport label.
     pub preset: Option<ViewPreset>,
@@ -81,8 +85,10 @@ impl Default for OrbitCamera {
             target: Vec3::new(0.0, 2.5, 0.0),
             yaw: PI - 0.55,
             pitch: -0.28,
+            roll: 0.0,
             dist: 14.0,
             ortho: false,
+            trackball: false,
             anim: None,
             preset: None,
             fov: 0.6,
@@ -104,8 +110,16 @@ impl OrbitCamera {
     pub fn rotation(&self) -> Quat {
         match self.through {
             Some(view) => view.frame.rot,
-            None => Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch),
+            None => self.free_rotation(),
         }
+    }
+
+    fn free_rotation(&self) -> Quat {
+        Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, self.roll)
+    }
+
+    fn set_rotation(&mut self, rotation: Quat) {
+        (self.yaw, self.pitch, self.roll) = rotation.normalize().to_euler(EulerRot::YXZ);
     }
 
     pub fn eye(&self) -> Vec3 {
@@ -117,7 +131,7 @@ impl OrbitCamera {
 
     /// Where the orbit view is, even while looking through a camera.
     pub fn free_frame(&self) -> Xf {
-        let rot = Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch);
+        let rot = self.free_rotation();
         Xf::new(rot, self.target + rot * Vec3::Z * self.dist)
     }
 
@@ -222,8 +236,15 @@ impl OrbitCamera {
     pub fn orbit(&mut self, dx: f32, dy: f32) {
         self.anim = None;
         self.preset = None;
-        self.yaw -= dx * 0.008;
-        self.pitch = (self.pitch - dy * 0.008).clamp(-FRAC_PI_2, FRAC_PI_2);
+        let (dx, dy) = (dx * 0.008, dy * 0.008);
+        if self.trackball {
+            // About the screen's own axes, whichever way up the view is.
+            self.set_rotation(self.free_rotation() * Quat::from_euler(EulerRot::YXZ, -dx, -dy, 0.0));
+            return;
+        }
+        self.roll = 0.0;
+        self.yaw -= dx;
+        self.pitch = (self.pitch - dy).clamp(-FRAC_PI_2, FRAC_PI_2);
     }
 
     /// Orbits while keeping `pivot` fixed on screen, rather than the view's center.
@@ -270,8 +291,7 @@ impl OrbitCamera {
         if self.smooth_views {
             self.anim = Some((yaw, pitch));
         } else {
-            self.yaw = yaw;
-            self.pitch = pitch;
+            (self.yaw, self.pitch, self.roll) = (yaw, pitch, 0.0);
             self.anim = None;
         }
     }
@@ -282,11 +302,17 @@ impl OrbitCamera {
             return false;
         };
         let k = 1.0 - (-dt * 18.0 * self.view_speed).exp();
-        self.yaw += (yaw - self.yaw) * k;
-        self.pitch += (pitch - self.pitch) * k;
-        if (yaw - self.yaw).abs() + (pitch - self.pitch).abs() < 0.001 {
-            self.yaw = yaw;
-            self.pitch = pitch;
+        if self.roll == 0.0 {
+            self.yaw += (yaw - self.yaw) * k;
+            self.pitch += (pitch - self.pitch) * k;
+        } else {
+            // A leaning view goes straight there, where its angles one by one would swing around.
+            let end = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
+            self.set_rotation(self.free_rotation().slerp(end, k));
+        }
+        let left = self.free_rotation().angle_between(Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0));
+        if left < 0.001 {
+            (self.yaw, self.pitch, self.roll) = (yaw, pitch, 0.0);
             self.anim = None;
             return false;
         }
@@ -300,5 +326,46 @@ impl OrbitCamera {
             None if self.ortho => Some("Orthographic"),
             None => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trackball_orbit_goes_over_the_top() {
+        let mut camera = OrbitCamera { trackball: true, smooth_views: false, ..Default::default() };
+        camera.set_preset(ViewPreset::Front);
+        let start = camera.rotation();
+        // All the way around, in small steps, comes back to where it began.
+        let steps = 400;
+        for step in 1..=steps {
+            camera.orbit(0.0, TAU / 0.008 / steps as f32);
+            assert!(camera.rotation().is_normalized());
+            if step == steps / 2 {
+                assert!(camera.up().y < -0.99, "halfway it's upside down");
+            }
+        }
+        assert!(camera.rotation().angle_between(start) < 1e-2);
+        // The turntable stops overhead, and stands the view up again.
+        camera.orbit(120.0, 300.0);
+        camera.trackball = false;
+        camera.orbit(0.0, 1.0);
+        assert!(camera.right().y.abs() < 1e-5);
+        camera.orbit(0.0, 10_000.0);
+        assert_eq!(camera.pitch, -FRAC_PI_2);
+    }
+
+    #[test]
+    fn a_view_change_straightens_a_leaning_view() {
+        let mut camera = OrbitCamera { trackball: true, ..Default::default() };
+        camera.orbit(300.0, 500.0);
+        camera.set_preset(ViewPreset::Right);
+        for _ in 0..200 {
+            camera.tick(1.0 / 60.0);
+        }
+        assert_eq!(camera.roll, 0.0);
+        assert!(camera.to_camera().distance(Vec3::X) < 1e-3 && camera.up().distance(Vec3::Y) < 1e-3);
     }
 }

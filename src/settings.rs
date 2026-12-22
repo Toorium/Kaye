@@ -30,6 +30,14 @@ pub enum ImageFit {
     Stretch,
 }
 
+/// How dragging turns the 3D view. A turntable keeps it upright, and a trackball rolls it any
+/// way, over the top too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Orbit {
+    Turntable,
+    Trackball,
+}
+
 /// Which graphics system draws Kaye. Auto lets the driver setup decide.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GraphicsApi {
@@ -275,6 +283,7 @@ impl Default for AnimationSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NavigationSettings {
+    pub orbit: Orbit,
     pub orbit_speed: f32,
     pub zoom_speed: f32,
     pub pan_speed: f32,
@@ -289,6 +298,7 @@ pub struct NavigationSettings {
 impl Default for NavigationSettings {
     fn default() -> Self {
         Self {
+            orbit: Orbit::Turntable,
             orbit_speed: 1.0,
             zoom_speed: 1.0,
             pan_speed: 1.0,

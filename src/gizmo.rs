@@ -39,6 +39,7 @@ const AXIS_NAMES: [&str; 3] = ["X", "Y", "Z"];
 const MOVE_LENGTH: f32 = 84.0;
 const RING_RADIUS: f32 = 76.0;
 const VIEW_RING_RADIUS: f32 = 90.0;
+/// How far R R turns a bone for each point the mouse moves, in radians.
 const TRACKBALL_SPEED: f32 = 0.009;
 const PICK_DISTANCE: f32 = 9.0;
 const RING_SEGMENTS: usize = 72;
@@ -175,6 +176,8 @@ pub struct Session {
     pub offset: Vec3,
     /// Pressing R again turns a rotate into a free tumble, like Blender.
     pub trackball: bool,
+    /// Radians for each point the mouse moves while it tumbles.
+    roll: f32,
     last_mouse: Pos2,
     current: Xf,
     /// Where the main bone was when the drag began, however many times the
@@ -218,6 +221,7 @@ impl Session {
             angle: 0.0,
             offset: Vec3::ZERO,
             trackball: false,
+            roll: TRACKBALL_SPEED,
             last_mouse: mouse,
             current: frame,
             origin: frame,
@@ -231,6 +235,13 @@ impl Session {
 
     pub fn with_weights(mut self, weights: Weights) -> Self {
         self.weights = weights;
+        self
+    }
+
+    /// Rolls the bone like a ball as big as the rings, so its near side stays under the mouse.
+    pub fn rolling(mut self, gizmo_size: f32) -> Self {
+        self.trackball = true;
+        self.roll = 1.0 / (RING_RADIUS * gizmo_size.max(0.1));
         self
     }
 
@@ -303,7 +314,7 @@ impl Session {
                 // Rolls the bone like a ball under the cursor, going by how far the mouse is
                 // from where it began. Adding up each step instead leaves a twist behind
                 // after a circle, so bringing the mouse back wouldn't bring the bone back.
-                let d = (mouse - self.start_mouse) * TRACKBALL_SPEED * follow(self.weights.free_rotate);
+                let d = (mouse - self.start_mouse) * self.roll * follow(self.weights.free_rotate);
                 let turn = Quat::from_scaled_axis(camera.up() * d.x + camera.right() * d.y);
                 Xf::new((turn * self.start_frame.rot).normalize(), pivot)
             }
@@ -381,6 +392,7 @@ impl Session {
             self.rebase();
             self.lock = None;
             self.trackball = !self.trackball;
+            self.roll = TRACKBALL_SPEED;
         }
     }
 
@@ -468,6 +480,8 @@ pub enum Handle {
     MoveFree,
     RotateAxis(usize),
     RotateView,
+    /// Anywhere inside the rings. A drag rolls freely, and a click goes to what's behind.
+    RotateFree,
 }
 
 impl Handle {
@@ -476,7 +490,7 @@ impl Handle {
             Handle::MoveAxis(axis) => (OpKind::Move, Some(AxisLock { axis, space })),
             Handle::MoveFree => (OpKind::Move, None),
             Handle::RotateAxis(axis) => (OpKind::Rotate, Some(AxisLock { axis, space })),
-            Handle::RotateView => (OpKind::Rotate, None),
+            Handle::RotateView | Handle::RotateFree => (OpKind::Rotate, None),
         }
     }
 }
@@ -567,9 +581,12 @@ impl GizmoView<'_> {
                     }
                 }
                 if best.is_none() {
-                    let d = ((mouse - center).length() - VIEW_RING_RADIUS * self.size).abs();
-                    if d < PICK_DISTANCE {
+                    let out = (mouse - center).length();
+                    if (out - VIEW_RING_RADIUS * self.size).abs() < PICK_DISTANCE {
                         return Some(Handle::RotateView);
+                    }
+                    if out < RING_RADIUS * self.size {
+                        return Some(Handle::RotateFree);
                     }
                 }
                 best
@@ -619,6 +636,9 @@ impl GizmoView<'_> {
 
     fn paint_rotate(&self, painter: &Painter, center: Pos2, hot: Option<Handle>) {
         let scale = self.world_scale();
+        if hot == Some(Handle::RotateFree) {
+            painter.circle_filled(center, RING_RADIUS * self.size, free_color().gamma_multiply(0.14));
+        }
         for i in 0..3 {
             let color = if hot == Some(Handle::RotateAxis(i)) { hot_color() } else { axis_colors()[i] };
             let width = if hot == Some(Handle::RotateAxis(i)) { 2.6 } else { 1.8 };

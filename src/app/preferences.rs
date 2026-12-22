@@ -6,7 +6,7 @@ use egui::{Align, Align2, CentralPanel, Frame, Layout, Margin, Panel, RichText, 
 use super::{KayeApp, chrome, theme};
 use crate::animation::{EaseStyle, HandleType, Smoothing};
 use crate::settings::{
-    Action, AnimationSettings, GraphicsApi, ImageFit, InterfaceSettings, KeyCombo, KeyMap, LightingSettings, NavigationSettings, Rgb, Shading, SystemSettings,
+    Action, AnimationSettings, GraphicsApi, ImageFit, InterfaceSettings, KeyCombo, KeyMap, LightingSettings, NavigationSettings, Orbit, Rgb, Shading, SystemSettings,
     ThemeSettings, ViewportBackground, ViewportSettings,
 };
 
@@ -453,6 +453,7 @@ fn animation(app: &mut KayeApp, ui: &mut Ui) {
 fn navigation(app: &mut KayeApp, ui: &mut Ui) {
     let s = &mut app.settings.navigation;
     heading(ui, "Orbit and Pan");
+    choice(ui, "Orbit", &mut s.orbit, &[(Orbit::Turntable, "Turntable"), (Orbit::Trackball, "Trackball")]);
     slider(ui, "Orbit Sensitivity", &mut s.orbit_speed, 0.1..=3.0, "");
     slider(ui, "Pan Sensitivity", &mut s.pan_speed, 0.1..=3.0, "");
     toggle(ui, "Orbit Around Selection", &mut s.orbit_around_selection);

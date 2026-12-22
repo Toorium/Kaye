@@ -60,7 +60,7 @@ fn sets_follow_their_bones_into_a_bigger_scene() {
 #[test]
 fn sets_are_saved_with_the_project() {
     let mut scene = rig();
-    let view = View { frame: 0.0, target: glam::Vec3::ZERO, yaw: 0.0, pitch: 0.0, dist: 10.0, ortho: false, floor_y: 0.0, camera: None, preview: false, through: false, motion_paths: Vec::new(), references: Vec::new() };
+    let view = View { frame: 0.0, target: glam::Vec3::ZERO, yaw: 0.0, pitch: 0.0, roll: 0.0, dist: 10.0, ortho: false, floor_y: 0.0, camera: None, preview: false, through: false, motion_paths: Vec::new(), references: Vec::new() };
     let folder = std::env::temp_dir().join(format!("kaye-sets-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("sets.kaye");

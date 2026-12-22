@@ -454,7 +454,7 @@ fn a_spring_survives_a_save() {
     modifiers::add_spring(&mut s, root);
     set(&mut s, |spring| *spring = Spring { stiffness: 0.8, damping: 0.1, gravity: 12.0 });
     let a = tipping(&s);
-    let view = kaye::project::View { frame: 0.0, target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, dist: 10.0, ortho: false, floor_y: 0.0, camera: None, preview: false, through: false, motion_paths: Vec::new(), references: Vec::new() };
+    let view = kaye::project::View { frame: 0.0, target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, roll: 0.0, dist: 10.0, ortho: false, floor_y: 0.0, camera: None, preview: false, through: false, motion_paths: Vec::new(), references: Vec::new() };
     let path = std::env::temp_dir().join(format!("kaye-springs-{}.kaye", std::process::id()));
     kaye::project::save(&path, &s, &a, &view).unwrap();
     let mut opened = kaye::project::load(&path).unwrap();

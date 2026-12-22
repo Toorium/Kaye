@@ -172,7 +172,7 @@ fn undoing_a_join_leaves_a_project_that_saves_and_opens() {
     s.restore_rig_state(&before);
     s.evaluate();
     let path = std::env::temp_dir().join(format!("kaye-rigging-{}-undone-join.kaye", std::process::id()));
-    let view = kaye::project::View { frame: 0.0, target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, dist: 10.0, ortho: false, floor_y: 0.0, camera: None, preview: false, through: false, motion_paths: Vec::new(), references: Vec::new() };
+    let view = kaye::project::View { frame: 0.0, target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, roll: 0.0, dist: 10.0, ortho: false, floor_y: 0.0, camera: None, preview: false, through: false, motion_paths: Vec::new(), references: Vec::new() };
     kaye::project::save(&path, &s, &Animation::default(), &view).unwrap();
     let opened = kaye::project::load(&path);
     let _ = std::fs::remove_file(&path);
@@ -355,7 +355,7 @@ fn a_weld_let_go_in_the_rigging_tab_stays_let_go_when_the_project_opens() {
     s.rigs[0].rigged = true;
     s.evaluate();
     let path = std::env::temp_dir().join(format!("kaye-rigging-{}-let-go.kaye", std::process::id()));
-    let view = kaye::project::View { frame: 0.0, target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, dist: 10.0, ortho: false, floor_y: 0.0, camera: None, preview: false, through: false, motion_paths: Vec::new(), references: Vec::new() };
+    let view = kaye::project::View { frame: 0.0, target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, roll: 0.0, dist: 10.0, ortho: false, floor_y: 0.0, camera: None, preview: false, through: false, motion_paths: Vec::new(), references: Vec::new() };
     kaye::project::save(&path, &s, &Animation::default(), &view).unwrap();
     let opened = kaye::project::load(&path);
     let _ = std::fs::remove_file(&path);

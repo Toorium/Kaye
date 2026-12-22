@@ -220,7 +220,7 @@ fn an_old_project_gets_its_loose_accessory_attached() {
         frame: 0.0,
         target: Vec3::ZERO,
         yaw: 0.0,
-        pitch: 0.0,
+        pitch: 0.0, roll: 0.0,
         dist: 10.0,
         ortho: false,
         floor_y: 0.0,

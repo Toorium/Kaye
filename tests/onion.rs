@@ -173,7 +173,7 @@ fn an_onion_skin_is_saved_and_older_projects_open_without_one() {
         frame: 10.0,
         target: Vec3::ZERO,
         yaw: 0.0,
-        pitch: 0.0,
+        pitch: 0.0, roll: 0.0,
         dist: 10.0,
         ortho: false,
         floor_y: 0.0,

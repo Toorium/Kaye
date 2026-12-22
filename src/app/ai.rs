@@ -428,6 +428,7 @@ fn picture_camera(app: &KayeApp, picture: &Picture) -> OrbitCamera {
     camera.ortho = false;
     camera.yaw = yaw + facing;
     camera.pitch = pitch;
+    camera.roll = 0.0;
     if let Some((min, max)) = app.scene.bounds(Some(picture.rig)) {
         camera.frame_bounds(min, max);
     }

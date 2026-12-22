@@ -405,18 +405,8 @@ fn pose_input(
             app.pick_up_key(dot, mouse);
             return;
         }
-        if let Some(handle) = *hot {
-            let (op, lock) = handle.session_args(app.view.space);
-            if app.mode == Mode::Rigging && app.rig_moving().is_some() {
-                app.start_rig_item_session(op, lock, false, mouse);
-                return;
-            }
-            if let Some(rig) = app.movable_rig() {
-                app.start_rig_session(rig, op, lock, false, mouse);
-                return;
-            }
-            if let Some(bone) = app.selected_bone() {
-                app.start_session(bone, op, lock, false, mouse);
+        if let Some(handle) = hot.filter(|h| *h != Handle::RotateFree) {
+            if start_handle_drag(app, handle, mouse) {
                 return;
             }
         }
@@ -424,16 +414,41 @@ fn pose_input(
     let orbiting = modifiers.alt && app.settings.navigation.alt_left_orbit;
     // The press that ended a G or R move isn't the start of a drag box.
     if response.drag_started_by(PointerButton::Primary) && !orbiting && !app.swallow_click {
-        app.box_select = ctx.input(|i| i.pointer.press_origin()).or(Some(mouse));
+        let from = ctx.input(|i| i.pointer.press_origin()).unwrap_or(mouse);
+        // Inside the rings, only now is it clear that this isn't a click on what's behind.
+        let free = gizmo_view(app, rect).and_then(|view| view.hit_test(from)) == Some(Handle::RotateFree);
+        if !(free && start_handle_drag(app, Handle::RotateFree, from)) {
+            app.box_select = Some(from);
+        }
         return;
     }
-    app.hover = if hot.is_some() || app.hovered_dot.is_some() {
+    app.hover = if hot.is_some_and(|h| h != Handle::RotateFree) || app.hovered_dot.is_some() {
         Selection::None
     } else if app.mode == Mode::Rigging {
         rig_pick(app, rect, mouse)
     } else {
         pick(app, rect, mouse)
     };
+}
+
+/// Starts dragging what's selected by one of its handles. Returns whether there was anything
+/// to drag.
+fn start_handle_drag(app: &mut KayeApp, handle: Handle, mouse: Pos2) -> bool {
+    let (op, lock) = handle.session_args(app.view.space);
+    if app.mode == Mode::Rigging && app.rig_moving().is_some() {
+        app.start_rig_item_session(op, lock, false, mouse);
+    } else if let Some(rig) = app.movable_rig() {
+        app.start_rig_session(rig, op, lock, false, mouse);
+    } else if let Some(bone) = app.selected_bone() {
+        app.start_session(bone, op, lock, false, mouse);
+    } else {
+        return false;
+    }
+    if handle == Handle::RotateFree {
+        let size = app.settings.viewport.gizmo_size;
+        app.session = app.session.take().map(|session| session.rolling(size));
+    }
+    true
 }
 
 /// How close the mouse has to be to an attachment or a joint's pivot to pick it.

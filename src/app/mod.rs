@@ -54,7 +54,7 @@ use crate::render::ViewportRenderer;
 use crate::retarget;
 use crate::scene::{BoneId, BoneKind, DEFAULT_FOV, FolderId, PartId, PartShape, RestPose, RigId, RigKind, RigState, SHAPE_SIZE, Scene};
 use crate::sequences;
-use crate::settings::{Action, GraphicsApi, ImageFit, Settings, Shading, StartupMarker};
+use crate::settings::{Action, GraphicsApi, ImageFit, Orbit, Settings, Shading, StartupMarker};
 use crate::spring::spring_bones;
 use crate::strip::Clips;
 use crate::templates::Template;
@@ -2580,6 +2580,7 @@ impl KayeApp {
             target: self.camera.target,
             yaw: self.camera.yaw,
             pitch: self.camera.pitch,
+            roll: self.camera.roll,
             dist: self.camera.dist,
             ortho: self.camera.ortho,
             floor_y: self.view.show_grid_floor_y,
@@ -2646,6 +2647,7 @@ impl KayeApp {
         self.camera.target = view.target;
         self.camera.yaw = view.yaw;
         self.camera.pitch = view.pitch;
+        self.camera.roll = view.roll;
         self.camera.dist = view.dist;
         self.camera.ortho = view.ortho;
         self.view.show_grid_floor_y = view.floor_y;
@@ -3408,6 +3410,7 @@ impl KayeApp {
     fn sync_settings(&mut self) {
         let s = &self.settings;
         self.camera.fov = s.viewport.field_of_view.to_radians();
+        self.camera.trackball = s.navigation.orbit == Orbit::Trackball;
         self.camera.smooth_views = s.navigation.smooth_views;
         self.camera.view_speed = s.navigation.view_speed;
         self.history.limit = s.system.undo_steps;

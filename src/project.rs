@@ -29,6 +29,8 @@ pub struct View {
     pub target: Vec3,
     pub yaw: f32,
     pub pitch: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub roll: f32,
     pub dist: f32,
     pub ortho: bool,
     pub floor_y: f32,
@@ -41,6 +43,10 @@ pub struct View {
     /// Where each reference's window was left.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<crate::reference::WindowPlace>,
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 #[derive(Serialize)]
