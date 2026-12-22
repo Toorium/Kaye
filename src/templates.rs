@@ -5,7 +5,7 @@ use glam::{Quat, Vec3};
 
 use crate::import;
 use crate::math::Xf;
-use crate::scene::{Drive, RigId, Scene, free_name};
+use crate::scene::{Drive, RigId, RigKind, Scene, free_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Template {
@@ -24,6 +24,14 @@ impl Template {
         }
     }
 
+    /// The kinds of rig with the same bones.
+    pub fn kinds(self) -> &'static [RigKind] {
+        match self {
+            Template::R6 => &[RigKind::R6],
+            Template::R15 => &[RigKind::R15, RigKind::Rthro],
+        }
+    }
+
     /// The whole rig from the front, as a .png with nothing behind it.
     pub fn picture(self) -> &'static [u8] {
         match self {
@@ -39,10 +47,15 @@ impl Template {
         }
     }
 
-    pub fn open(self) -> Standing {
-        let imported = import::import_bytes(self.file(), self.name()).expect("the rigs built into Kaye open");
-        let mut scene = imported.scene;
+    /// Just the rig, as importing its file would give it.
+    pub fn scene(self) -> Scene {
+        let mut scene = import::import_bytes(self.file(), self.name()).expect("the rigs built into Kaye open").scene;
         scene.evaluate();
+        scene
+    }
+
+    pub fn open(self) -> Standing {
+        let scene = self.scene();
         let (min, max) = scene.bounds(None).expect("they have parts");
         let root = root_frame(&scene, 0).expect("they stand on a part");
         Standing { template: self, base: Vec3::new(root.pos.x, min.y, root.pos.z), facing: facing(root).unwrap_or(0.0), size: max - min, scene }

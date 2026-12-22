@@ -642,6 +642,18 @@ fn row_menu(app: &mut KayeApp, ui: &mut Ui, kind: &RowKind) {
                 app.scene.rigs[*r].visible = !visible;
                 ui.close();
             }
+            chrome::menu(ui, "Replace With", |ui| {
+                for template in chrome::templates_for(app, chrome::RigFor::Replacing(*r)) {
+                    if ui.button(template.name()).clicked() {
+                        app.replace_with_template(*r, template);
+                        ui.close();
+                    }
+                }
+                if ui.button("From PC").clicked() {
+                    app.open_replace_dialog(ui.ctx(), *r);
+                    ui.close();
+                }
+            });
             delete_row(app, ui);
         }
         RowKind::Part(p) => {
@@ -1254,11 +1266,16 @@ fn rig_properties(app: &mut KayeApp, ui: &mut Ui, id: RigId) {
     title_row(ui, &rig.name, rig.kind.label(), |ui| {
         clear = icon_button(ui, Icon::Reset, any_posed, false, "Clear Rig Pose").clicked();
     });
+    let mut replace = None;
     section(ui, "Rig", |ui| {
         info(ui, "File", &rig.source_file);
         info(ui, "Bones", &bones.len().to_string());
         info(ui, "Parts", &rig.parts.iter().filter(|p| !app.scene.part_is_removed(**p)).count().to_string());
+        replace = Some(line(ui, "", None, |ui| ui.add_sized(ui.available_size(), egui::Button::new("Replace"))).0);
     });
+    if let Some(button) = replace {
+        chrome::import_rig_popup(app, &button, chrome::RigFor::Replacing(id));
+    }
     if clear {
         let poses = bones.into_iter().map(|b| (b, Xf::IDENTITY)).collect();
         app.apply_poses("Clear rig pose", poses);

@@ -99,7 +99,7 @@ fn sidebar(app: &mut KayeApp, ui: &mut Ui) {
         app.request_leave(&ctx, Leave::Open(None));
     }
     let import = side_row(ui, Icon::Import, "Import Rig", false);
-    chrome::import_rig_popup(app, &import, true);
+    chrome::import_rig_popup(app, &import, chrome::RigFor::NewProject);
     if !app.scene.is_empty() && side_row(ui, Icon::CaretLeft, "Back to Project", false).clicked() {
         app.home.open = false;
     }

@@ -13,7 +13,7 @@ use super::{KayeApp, Leave, Selection, Tool};
 use crate::camera::ViewPreset;
 use crate::export::{self, Pack};
 use crate::modifiers;
-use crate::scene::{BoneId, BoneKind, PartShape, Scene};
+use crate::scene::{BoneId, BoneKind, PartShape, RigId, Scene};
 use crate::settings::{Action, Shading};
 use crate::templates::Template;
 
@@ -720,32 +720,53 @@ fn drag_tools(app: &KayeApp) -> Vec<ToolButton> {
 
 /// Its popup says which rig, so a click on the button itself does nothing more.
 fn rig_tools() -> Vec<ToolButton> {
-    vec![ToolButton { popup: Some(|app, button| import_rig_popup(app, button, false)), ..ToolButton::new(Icon::Rig, Some(theme::rig_icon()), true, "Import Rig", |_, _| {}) }]
+    vec![ToolButton { popup: Some(|app, button| import_rig_popup(app, button, RigFor::Scene)), ..ToolButton::new(Icon::Rig, Some(theme::rig_icon()), true, "Import Rig", |_, _| {}) }]
 }
 
 const CHOICE_SIZE: Vec2 = vec2(124.0, 176.0);
 
-/// What Import Rig offers: the rigs Kaye comes with, and one from a file. On the Home page
-/// a rig starts a new project.
-pub fn import_rig_popup(app: &mut KayeApp, button: &egui::Response, fresh: bool) {
+/// Where a rig picked in the popup goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RigFor {
+    Scene,
+    NewProject,
+    /// The place of this one, which keeps its animation.
+    Replacing(RigId),
+}
+
+/// What Import Rig offers: the rigs Kaye comes with, and one from a file.
+pub fn import_rig_popup(app: &mut KayeApp, button: &egui::Response, going: RigFor) {
     let ctx = button.ctx.clone();
-    egui::Popup::menu(button).align(egui::RectAlign::RIGHT_START).gap(6.0).show(|ui| {
+    let side = if matches!(going, RigFor::Replacing(_)) { egui::RectAlign::LEFT_START } else { egui::RectAlign::RIGHT_START };
+    egui::Popup::menu(button).align(side).gap(6.0).show(|ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for template in Template::ALL {
+            for template in templates_for(app, going) {
                 if rig_choice(ui, template.name(), Some(template)) {
-                    if fresh {
-                        app.request_leave(&ctx, Leave::NewWith(template));
-                    } else {
-                        app.add_template(template);
+                    match going {
+                        RigFor::Scene => app.add_template(template),
+                        RigFor::NewProject => app.request_leave(&ctx, Leave::NewWith(template)),
+                        RigFor::Replacing(rig) => app.replace_with_template(rig, template),
                     }
                 }
             }
             if rig_choice(ui, "From PC", None) {
-                app.open_import_dialog(&ctx);
+                match going {
+                    RigFor::Replacing(rig) => app.open_replace_dialog(&ctx, rig),
+                    _ => app.open_import_dialog(&ctx),
+                }
             }
         });
     });
+}
+
+/// The rigs Kaye comes with that can go there. Only one with the same bones can replace another.
+pub fn templates_for(app: &KayeApp, going: RigFor) -> Vec<Template> {
+    let fits = |template: &Template| match going {
+        RigFor::Replacing(rig) => template.kinds().contains(&app.scene.rigs[rig].kind),
+        _ => true,
+    };
+    Template::ALL.into_iter().filter(fits).collect()
 }
 
 /// A picture with its name under it. The one for a file has a folder in place of a rig.

@@ -179,6 +179,11 @@ fn window_call(app: &mut KayeApp, ctx: &egui::Context, window: Window) -> Reply 
         Window::Select(picks) => Reply::text(select(app, &picks)),
         Window::View(change) => Reply::text(view(app, &change)),
         Window::Undo { steps, redo } => undo(app, steps, redo),
+        Window::Replace(rig, path) => {
+            let (old, name) = (app.scene.rigs[rig].name.clone(), path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
+            app.read_replacement(ctx, rig, move || Some(path));
+            Reply::text(format!("Replacing {old} with the rig in {name}. It takes a moment, so call get_scene to see it."))
+        }
         Window::Import(path) => {
             let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
             app.import_paths(ctx, vec![path]);

@@ -31,6 +31,7 @@ pub mod reference;
 pub mod rigging;
 pub mod rbxmesh;
 pub mod render;
+pub mod replace;
 pub mod retarget;
 pub mod retime;
 pub mod scene;

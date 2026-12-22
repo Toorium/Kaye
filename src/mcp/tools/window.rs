@@ -27,6 +27,8 @@ pub enum Window {
     Undo { steps: usize, redo: bool },
     /// Bring in a file, as dropping it on the window does.
     Import(PathBuf),
+    /// Put the rig in a file in the place of one that's here.
+    Replace(RigId, PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,9 +132,15 @@ pub(super) fn specs() -> Vec<Spec> {
         Spec {
             name: "import_file",
             title: "Import file",
-            description: "Bring a file into Kaye, as dropping it on the window does: a Roblox model (.rbxm or .rbxmx) comes in as a rig or model, a picture or video as a reference, and a sound onto the timeline. A .kaye project opens in place of what's open, and Kaye asks its owner first if that isn't saved. It takes a moment, so call get_scene after.",
+            description: "Bring a file into Kaye, as dropping it on the window does: a Roblox model (.rbxm or .rbxmx) comes in as a rig or model, a picture or video as a reference, and a sound onto the timeline. A .kaye project opens in place of what's open, and Kaye asks its owner first if that isn't saved. With replace, the rig in the file takes the place of one that's here and keeps its animations, IK and other modifiers, as Replace in its Properties does. That needs the same bones, by name. It takes a moment, so call get_scene after.",
             kind: Kind::Window,
-            schema: schema(json!({ "path": { "type": "string", "description": "A full path to the file." } }), &["path"]),
+            schema: schema(
+                json!({
+                    "path": { "type": "string", "description": "A full path to the file." },
+                    "replace": { "type": "string", "description": "The rig it takes the place of, by the name get_scene gives." },
+                }),
+                &["path"],
+            ),
         },
     ]
 }
@@ -147,7 +155,7 @@ pub(super) fn run(name: &str, args: &Args, ws: &mut Workspace) -> Option<Result<
             Some(changes @ Value::Object(_)) => Ok(Window::ChangeSettings(changes.clone())),
             _ => Err("changes should be an object such as {\"viewport\": {\"show_grid\": false}}.".to_string()),
         },
-        "import_file" => import(args).map(Window::Import),
+        "import_file" => import(ws, args),
         _ => return None,
     };
     Some(window.map(Outcome::Window))
@@ -232,8 +240,8 @@ pub(super) fn find_camera(ws: &Workspace, name: &str) -> Result<BoneId, String> 
     }
 }
 
-fn import(args: &Args) -> Result<PathBuf, String> {
-    let text = text(args, "path")?.unwrap_or_default();
+fn import(ws: &Workspace, args: &Args) -> Result<Window, String> {
+    let text = self::text(args, "path")?.unwrap_or_default();
     let path = PathBuf::from(&text);
     if !path.is_absolute() {
         return Err(format!("\"{text}\" isn't a full path. Give its drive and folders too."));
@@ -241,7 +249,13 @@ fn import(args: &Args) -> Result<PathBuf, String> {
     if !path.is_file() {
         return Err(format!("There's no file {text}."));
     }
-    Ok(path)
+    let Some(name) = self::text(args, "replace")? else {
+        return Ok(Window::Import(path));
+    };
+    match find_object(ws, &name)? {
+        Object::Rig(rig) if !ws.scene.rigs[rig].kind.is_single() => Ok(Window::Replace(rig, path)),
+        _ => Err(format!("{name} isn't a rig, so a rig can't take its place.")),
+    }
 }
 
 const SECTIONS: [&str; 8] = ["interface", "theme", "viewport", "lighting", "animation", "navigation", "system", "keys"];

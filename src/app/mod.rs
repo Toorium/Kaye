@@ -249,6 +249,8 @@ enum Import {
     File(PathBuf, Result<Imported, String>),
     /// An animation from Roblox.
     Animation(Result<Imported, String>),
+    /// A rig to put in the place of this one.
+    Replacement(RigId, PathBuf, Result<Imported, String>),
     /// Everything from one dialog, drop or ID is in, whatever came of it.
     Finished,
 }
@@ -2142,6 +2144,57 @@ impl KayeApp {
         });
     }
 
+    /// Asks for a file to take a rig from, to put in the place of `rig`.
+    pub fn open_replace_dialog(&mut self, ctx: &egui::Context, rig: RigId) {
+        let picked = || rfd::FileDialog::new().set_title("Replace a rig").add_filter("Roblox model", &["rbxm", "rbxmx", "rblxm"]).add_filter("All files", &["*"]).pick_file();
+        self.read_replacement(ctx, rig, picked);
+    }
+
+    /// Reads the rig in a file, wherever `picked` gets that from, and puts it in the place of
+    /// `rig`.
+    pub fn read_replacement(&mut self, ctx: &egui::Context, rig: RigId, picked: impl FnOnce() -> Option<PathBuf> + Send + 'static) {
+        let (tx, repaint, loads) = (self.import_tx.clone(), ctx.clone(), self.loads.clone());
+        self.importing += 1;
+        std::thread::spawn(move || {
+            if let Some(path) = picked() {
+                let _load = LoadGuard::new(&loads);
+                repaint.request_repaint();
+                let result = import::import_file(&path);
+                let _ = tx.send(Import::Replacement(rig, path, result));
+            }
+            let _ = tx.send(Import::Finished);
+            repaint.request_repaint();
+        });
+    }
+
+    /// `replace_rig`, with one of the rigs Kaye comes with.
+    pub fn replace_with_template(&mut self, rig: RigId, template: Template) {
+        let mut file = template.scene();
+        file.rigs[0].name = template.name().to_string();
+        let _ = self.replace_rig(rig, file);
+    }
+
+    /// Puts the rig in `file` in the place of `rig`, which keeps its animations, modifiers and
+    /// spot. Returns the bones the new one doesn't have.
+    pub fn replace_rig(&mut self, rig: RigId, file: Scene) -> Result<Vec<String>, String> {
+        if self.scene.rigs.get(rig).is_none_or(|r| r.removed) {
+            return Err("That rig is gone.".to_string());
+        }
+        self.cancel_session();
+        let mut result = Ok(Vec::new());
+        self.edit_rig("Replace rig", |scene, animation| result = crate::replace::replace(scene, animation, rig, file));
+        self.rest_pose.take();
+        match &result {
+            Err(message) => self.toast(ToastKind::Error, message.clone()),
+            Ok(missing) if !missing.is_empty() => {
+                let what = if missing.len() == 1 { "1 bone is".to_string() } else { format!("{} bones are", missing.len()) };
+                self.toast(ToastKind::Warning, format!("{what} gone, with their keys: {}", missing.join(", ")));
+            }
+            Ok(_) => {}
+        }
+        result
+    }
+
     pub fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
         // Pictures and videos become references instead of being imported, and sounds go on
         // the timeline.
@@ -2212,7 +2265,12 @@ impl KayeApp {
                     self.finish_import(imported);
                     self.remember_file(&path, false);
                 }
-                Import::File(path, Err(message)) => {
+                Import::Replacement(rig, path, Ok(imported)) => {
+                    if self.replace_rig(rig, imported.scene).is_ok() {
+                        self.remember_file(&path, false);
+                    }
+                }
+                Import::File(path, Err(message)) | Import::Replacement(_, path, Err(message)) => {
                     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                     self.toast(ToastKind::Error, format!("{name}: {message}"));
                 }
@@ -2889,6 +2947,8 @@ impl KayeApp {
     fn after_history(&mut self) {
         // Undo can turn Individual Animation Properties back on or off.
         self.settings.animation.individual_properties = self.animation.separate;
+        // Undo can bring back a rig that was replaced, whose bones rest elsewhere.
+        self.rest_pose.take();
         self.show_frame();
         // The keys picked when the step was made, since the ones on the same frames now
         // can be different keys.

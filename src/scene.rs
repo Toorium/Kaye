@@ -521,6 +521,12 @@ pub struct RigState {
     part_order: Vec<PartId>,
     /// each rig's lists and kind,
     rig_lists: Vec<(Vec<PartId>, Vec<BoneId>, RigKind, bool, bool)>,
+    /// And what replacing a rig with another changes besides: which kind of joint each bone
+    /// is and where it is in the model,
+    bone_kinds: Vec<(BoneKind, Option<usize>)>,
+    skinned_order: Vec<BoneId>,
+    /// each rig's file, its model and its clothes,
+    rig_files: Vec<(String, Option<Arc<Vec<u8>>>, Option<String>, Option<String>)>,
     attachments: Vec<Attachment>,
 }
 
@@ -999,6 +1005,9 @@ impl Scene {
             bone_tree: self.bones.iter().map(|b| (b.parent, b.children.clone(), b.name.clone(), b.tail_local, b.link_to_parent_tail)).collect(),
             part_order: self.part_order.clone(),
             rig_lists: self.rigs.iter().map(|r| (r.parts.clone(), r.bones.clone(), r.kind, r.prepared, r.rigged)).collect(),
+            bone_kinds: self.bones.iter().map(|b| (b.kind, b.source)).collect(),
+            skinned_order: self.skinned_order.clone(),
+            rig_files: self.rigs.iter().map(|r| (r.source_file.clone(), r.model.clone(), r.shirt.clone(), r.pants.clone())).collect(),
             attachments: self.attachments.clone(),
         }
     }
@@ -1024,8 +1033,8 @@ impl Scene {
             part.locked = *locked;
             part.name.clone_from(name);
         }
-        for (part, removed) in self.parts.iter_mut().zip(&state.parts_removed) {
-            part.removed = *removed;
+        for (id, part) in self.parts.iter_mut().enumerate() {
+            part.removed = state.parts_removed.get(id).copied().unwrap_or(true);
         }
         self.folders = state.folders.clone();
         for (id, rig) in self.rigs.iter_mut().enumerate() {
@@ -1055,11 +1064,20 @@ impl Scene {
         for (rig, (parts, bones, kind, prepared, rigged)) in self.rigs.iter_mut().zip(&state.rig_lists) {
             (rig.parts, rig.bones, rig.kind, rig.prepared, rig.rigged) = (parts.clone(), bones.clone(), *kind, *prepared, *rigged);
         }
-        // Parts brought in since keep their place after the rest, each still after its holder.
-        let mut order = state.part_order.clone();
-        let known: std::collections::HashSet<PartId> = order.iter().copied().collect();
-        order.extend(self.part_order.iter().copied().filter(|p| !known.contains(p)));
-        self.part_order = order;
+        for (bone, (kind, source)) in self.bones.iter_mut().zip(&state.bone_kinds) {
+            (bone.kind, bone.source) = (*kind, *source);
+        }
+        for (rig, (file, model, shirt, pants)) in self.rigs.iter_mut().zip(&state.rig_files) {
+            rig.source_file.clone_from(file);
+            (rig.model, rig.shirt, rig.pants) = (model.clone(), shirt.clone(), pants.clone());
+        }
+        // What's come in since keeps its place after the rest, each still after its holder.
+        let since = |then: &[usize], now: &[usize]| {
+            let known: std::collections::HashSet<usize> = then.iter().copied().collect();
+            then.iter().copied().chain(now.iter().copied().filter(|id| !known.contains(id))).collect::<Vec<usize>>()
+        };
+        self.part_order = since(&state.part_order, &self.part_order);
+        self.skinned_order = since(&state.skinned_order, &self.skinned_order);
         self.attachments = state.attachments.clone();
     }
 
@@ -1268,7 +1286,7 @@ pub const MAX_FOV: f32 = 120.0;
 /// Roblox's Medium stone grey.
 const DEFAULT_PART_COLOR: [f32; 3] = [0.64, 0.64, 0.65];
 
-const BOX_CORNERS: [Vec3; 8] = [
+pub(crate) const BOX_CORNERS: [Vec3; 8] = [
     Vec3::new(-1.0, -1.0, -1.0),
     Vec3::new(1.0, -1.0, -1.0),
     Vec3::new(-1.0, 1.0, -1.0),
