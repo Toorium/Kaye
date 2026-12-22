@@ -4,8 +4,10 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use egui::{Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions, Vec2, pos2};
+use egui::{Color32, ColorImage, Painter, Rect, TextureFilter, TextureHandle, TextureOptions, Vec2, pos2};
 use resvg::{tiny_skia, usvg};
+
+use crate::templates::Template;
 
 macro_rules! icons {
     ($($variant:ident => $file:literal,)*) => {
@@ -31,8 +33,6 @@ icons! {
     Rotate => "arrow-clockwise",
     Bone => "bone",
     Rig => "person-arms-spread",
-    R6 => "rig-r6",
-    R15 => "rig-r15",
     Part => "cube",
     Eye => "eye",
     EyeOff => "eye-slash",
@@ -115,6 +115,25 @@ fn mark_rgba(px: u32) -> Vec<u8> {
 
 thread_local! {
     static MARK_CACHE: RefCell<HashMap<u32, TextureHandle>> = RefCell::new(HashMap::new());
+    static RIG_CACHE: RefCell<HashMap<&'static str, TextureHandle>> = RefCell::new(HashMap::new());
+}
+
+/// One of Kaye's own rigs, seen whole from the front and as tall as `rect`.
+pub fn paint_rig(painter: &Painter, rect: Rect, rig: Template) {
+    let ctx = painter.ctx();
+    let texture = RIG_CACHE.with_borrow_mut(|cache| {
+        cache
+            .entry(rig.name())
+            .or_insert_with(|| {
+                let image = image::load_from_memory(rig.picture()).expect("the pictures built into Kaye open").into_rgba8();
+                let size = [image.width() as usize, image.height() as usize];
+                let options = TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR };
+                ctx.load_texture(rig.name(), ColorImage::from_rgba_unmultiplied(size, &image), options)
+            })
+            .clone()
+    });
+    let size = texture.size_vec2() * (rect.height() / texture.size_vec2().y);
+    painter.image(texture.id(), Rect::from_center_size(rect.center(), size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 }
 
 /// Draws the mark in the top bar, tinted so it stays visible on any panel color.

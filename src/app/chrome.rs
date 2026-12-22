@@ -626,11 +626,13 @@ pub struct ToolButton {
     highlight: Option<(Color32, Color32)>,
     tip: String,
     run: Box<dyn FnOnce(&mut KayeApp, &egui::Context)>,
+    /// What a click opens beside it.
+    popup: Option<fn(&mut KayeApp, &egui::Response)>,
 }
 
 impl ToolButton {
     pub fn new(icon: Icon, tint: Option<Color32>, enabled: bool, tip: impl Into<String>, run: impl FnOnce(&mut KayeApp, &egui::Context) + 'static) -> Self {
-        Self { icon, tint, enabled, highlight: None, tip: tip.into(), run: Box::new(run) }
+        Self { icon, tint, enabled, highlight: None, tip: tip.into(), run: Box::new(run), popup: None }
     }
 
     /// Lit while something it added is on for what's selected, so another click switches
@@ -656,10 +658,7 @@ fn tools_height(groups: &[usize], columns: usize) -> f32 {
     rows as f32 * TOOL_SIZE.y + (rows - groups.len()) as f32 * TOOL_GAP + gaps as f32 * TOOL_GROUP_GAP + TOOL_MARGIN * 2.0
 }
 
-/// The rigs Kaye comes with, and what stands for each.
-pub const TEMPLATES: [(Template, Icon); 2] = [(Template::R6, Icon::R6), (Template::R15, Icon::R15)];
-
-/// The rigs, then Select, Move and Rotate, then everything else there is to add. In the Rigging tab, what joins
+/// Import Rig, then Select, Move and Rotate, then everything else there is to add. In the Rigging tab, what joins
 /// parts. A window too short for one column of them gets two or three.
 pub fn toolbar(app: &mut KayeApp, ui: &mut Ui) {
     let groups = if app.mode == Mode::Rigging {
@@ -688,7 +687,10 @@ pub fn toolbar(app: &mut KayeApp, ui: &mut Ui) {
                 }
                 let last = group.len().saturating_sub(1);
                 for (index, button) in group.into_iter().enumerate() {
-                    if tool_at(ui, place(top, index), button.icon, button.enabled, button.tint, button.highlight, &button.tip).clicked() {
+                    let response = tool_at(ui, place(top, index), button.icon, button.enabled, button.tint, button.highlight, &button.tip);
+                    if let Some(popup) = button.popup {
+                        popup(app, &response);
+                    } else if response.clicked() {
                         clicked = Some(button.run);
                     }
                 }
@@ -716,8 +718,51 @@ fn drag_tools(app: &KayeApp) -> Vec<ToolButton> {
     tools.map(button).into()
 }
 
+/// Its popup says which rig, so a click on the button itself does nothing more.
 fn rig_tools() -> Vec<ToolButton> {
-    TEMPLATES.map(|(template, icon)| ToolButton::new(icon, Some(theme::rig_icon()), true, template.label(), move |app, _| app.add_template(template))).into()
+    vec![ToolButton { popup: Some(|app, button| import_rig_popup(app, button, false)), ..ToolButton::new(Icon::Rig, Some(theme::rig_icon()), true, "Import Rig", |_, _| {}) }]
+}
+
+const CHOICE_SIZE: Vec2 = vec2(124.0, 176.0);
+
+/// What Import Rig offers: the rigs Kaye comes with, and one from a file. On the Home page
+/// a rig starts a new project.
+pub fn import_rig_popup(app: &mut KayeApp, button: &egui::Response, fresh: bool) {
+    let ctx = button.ctx.clone();
+    egui::Popup::menu(button).align(egui::RectAlign::RIGHT_START).gap(6.0).show(|ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for template in Template::ALL {
+                if rig_choice(ui, template.name(), Some(template)) {
+                    if fresh {
+                        app.request_leave(&ctx, Leave::NewWith(template));
+                    } else {
+                        app.add_template(template);
+                    }
+                }
+            }
+            if rig_choice(ui, "From PC", None) {
+                app.open_import_dialog(&ctx);
+            }
+        });
+    });
+}
+
+/// A picture with its name under it. The one for a file has a folder in place of a rig.
+fn rig_choice(ui: &mut Ui, name: &str, rig: Option<Template>) -> bool {
+    let (rect, response) = ui.allocate_exact_size(CHOICE_SIZE, Sense::click());
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, theme::RADIUS, theme::active_row());
+    }
+    let color = if response.hovered() { theme::ink() } else { theme::text() };
+    let picture = Rect::from_min_max(rect.min + vec2(10.0, 12.0), rect.max - vec2(10.0, 34.0));
+    match rig {
+        Some(rig) => icons::paint_rig(painter, picture, rig),
+        None => icons::paint(painter, Rect::from_center_size(picture.center(), Vec2::splat(52.0)), Icon::Folder, color),
+    }
+    painter.text(rect.center_bottom() - vec2(0.0, 17.0), Align2::CENTER_CENTER, name, theme::font(), color);
+    response.clicked()
 }
 
 fn add_tools(app: &KayeApp) -> Vec<ToolButton> {

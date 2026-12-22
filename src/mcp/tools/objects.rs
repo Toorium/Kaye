@@ -298,7 +298,7 @@ fn add_rig(ws: &mut Workspace, args: &Args, template: Template, c: &Changes) -> 
     change(ws, Object::Rig(id), c)?;
     ws.selected = ws.scene.live_bones(id).first().copied().into_iter().collect();
     let at = point(ws.scene.rig_frame(id).pos);
-    Ok(format!("Added the {} \"{}\", standing at {at}. get_scene lists its bones.", template.label(), ws.scene.rigs[id].name))
+    Ok(format!("Added the {} rig \"{}\", standing at {at}. list_bones lists its bones.", template.name(), ws.scene.rigs[id].name))
 }
 
 /// Where something `size` big lands when it isn't placed: on the floor beside everything

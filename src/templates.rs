@@ -24,10 +24,11 @@ impl Template {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    /// The whole rig from the front, as a .png with nothing behind it.
+    pub fn picture(self) -> &'static [u8] {
         match self {
-            Template::R6 => "R6 Rig",
-            Template::R15 => "R15 Rig",
+            Template::R6 => include_bytes!("../assets/rigs/R6.png"),
+            Template::R15 => include_bytes!("../assets/rigs/R15.png"),
         }
     }
 

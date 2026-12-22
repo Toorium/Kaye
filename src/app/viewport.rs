@@ -1737,9 +1737,7 @@ fn import_button(app: &mut KayeApp, ui: &mut Ui, rect: Rect) {
         theme::font(),
         theme::ink(),
     );
-    if response.clicked() {
-        app.open_import_dialog(ui.ctx());
-    }
+    chrome::import_rig_popup(app, &response, false);
 }
 
 /// Right click in the viewport acts on whatever is under the mouse.

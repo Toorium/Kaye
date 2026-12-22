@@ -14,6 +14,7 @@ use crate::modifiers::{self, CopyBone, Ik, IkEnd, Limit, LookAt, Modifier, Modif
 use crate::onion::{self, OnionMode};
 use crate::scene::{BoneId, BoneKind, BoneLink, Drive, FolderId, MAX_FOV, PartId, PartShape, RigId, RigKind};
 use crate::settings::Action;
+use crate::templates::Template;
 
 pub(super) const ROW_HEIGHT: f32 = 21.0;
 const INDENT: f32 = 13.0;
@@ -696,12 +697,16 @@ fn new_items(app: &mut KayeApp, ui: &mut Ui, folder: Option<FolderId>) {
         app.new_folder(folder);
         ui.close();
     }
-    chrome::menu(ui, "New Rig", |ui| {
-        for (template, _) in chrome::TEMPLATES {
-            if ui.button(template.label()).clicked() {
+    chrome::menu(ui, "Import Rig", |ui| {
+        for template in Template::ALL {
+            if ui.button(template.name()).clicked() {
                 app.add_template_in(template, folder);
                 ui.close();
             }
+        }
+        if ui.button("From PC").clicked() {
+            app.open_import_dialog(ui.ctx());
+            ui.close();
         }
     });
     chrome::menu(ui, "New Object", |ui| {

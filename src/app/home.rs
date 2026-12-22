@@ -98,14 +98,8 @@ fn sidebar(app: &mut KayeApp, ui: &mut Ui) {
     if side_row(ui, Icon::Folder, "Open", false).clicked() {
         app.request_leave(&ctx, Leave::Open(None));
     }
-    for (template, icon) in chrome::TEMPLATES {
-        if side_row(ui, icon, template.label(), false).clicked() {
-            app.request_leave(&ctx, Leave::NewWith(template));
-        }
-    }
-    if side_row(ui, Icon::Import, "Import Rig", false).clicked() {
-        app.open_import_dialog(&ctx);
-    }
+    let import = side_row(ui, Icon::Import, "Import Rig", false);
+    chrome::import_rig_popup(app, &import, true);
     if !app.scene.is_empty() && side_row(ui, Icon::CaretLeft, "Back to Project", false).clicked() {
         app.home.open = false;
     }
