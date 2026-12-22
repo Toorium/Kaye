@@ -4,6 +4,7 @@ mod ai;
 mod breakdown;
 mod by_id;
 mod chrome;
+mod clean_up;
 pub mod connect;
 mod dragout;
 pub mod graph;
@@ -22,6 +23,7 @@ pub mod timeline;
 mod update_popup;
 pub mod updater;
 mod viewport;
+mod walking;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
@@ -34,13 +36,14 @@ use std::time::{Duration, Instant};
 
 use eframe::egui_wgpu;
 use egui::Rect;
+use glam::Vec3;
 
 use crate::animation::{ALL_CHANNELS, Animation, CHANNELS, EaseStyle, Easing, FrameNumber, HandleType, KeyId, KeyKind};
 use crate::assets::{self, AssetStore, NoAsset};
 use crate::camera::{OrbitCamera, ThroughView, ViewPreset};
 use crate::dynamics::{self, MotionPaths, PathOf, Replay};
 use crate::export;
-use crate::gizmo::{Moving, OpKind, Session, Space};
+use crate::gizmo::{Moving, OpKind, Pivot, Session, Space};
 use crate::history::{History, PoseChange};
 use crate::import::{self, Imported};
 use crate::library;
@@ -227,6 +230,11 @@ pub struct ViewSettings {
     pub show_bones: bool,
     pub bones_on_top: bool,
     pub space: Space,
+    pub pivot: Pivot,
+    /// The point to turn things around, once one has been placed.
+    pub point: Option<Vec3>,
+    /// Set while the next click places that point, with what Esc goes back to.
+    pub placing_point: Option<Pivot>,
     pub show_grid_floor_y: f32,
     /// Stepped Preview: each pose shows until the next key, with nothing in between. Only
     /// for looking, so it isn't saved and what's exported still moves.
@@ -346,6 +354,11 @@ pub struct KayeApp {
     pub session: Option<Session>,
     /// The Breakdown slider, while it's up.
     pub breakdown: Option<breakdown::Slider>,
+    /// The Clean Up Keys box, while it's open.
+    clean_up: Option<clean_up::Cleaning>,
+    walking: walking::Walking,
+    /// How far the floor has gone by under a walk, while it does.
+    floor_gone: Option<glam::Vec2>,
     /// The key on a motion path that `session` is moving, when that's what it was picked up by.
     pub held_key: Option<paths::HeldKey>,
     pub hovered_spot: Option<paths::Spot>,
@@ -525,6 +538,9 @@ impl KayeApp {
                 show_bones: true,
                 bones_on_top: true,
                 space: Space::Global,
+                pivot: Pivot::Each,
+                point: None,
+                placing_point: None,
                 show_grid_floor_y: 0.0,
                 stepped: false,
             },
@@ -533,6 +549,9 @@ impl KayeApp {
             tool: Tool::Rotate,
             session: None,
             breakdown: None,
+            clean_up: None,
+            walking: walking::Walking::default(),
+            floor_gone: None,
             held_key: None,
             hovered_spot: None,
             swallow_click: false,
@@ -1039,18 +1058,54 @@ impl KayeApp {
     pub fn start_session(&mut self, bone: BoneId, op: OpKind, lock: Option<crate::gizmo::AxisLock>, modal: bool, mouse: egui::Pos2) {
         self.pause();
         self.commit_open_edits();
+        self.stop_placing_point();
         let bone = modifiers::control_of(&self.scene, bone);
         let selected = self.controlled_bones();
         let weights = self.drag_weights(modal);
-        self.session = Some(Session::new(&self.scene, bone, op, lock, modal, mouse).with_extras(&self.scene, &selected).with_weights(weights));
+        let about = self.turns_about(self.dragged_with(bone));
+        self.session = Some(Session::new(&self.scene, bone, op, lock, modal, mouse).with_extras(&self.scene, &selected).with_weights(weights).turning_about(about));
     }
 
     /// Starts a drag of a whole rig, which is left out of the animation.
     pub fn start_rig_session(&mut self, rig: RigId, op: OpKind, lock: Option<crate::gizmo::AxisLock>, modal: bool, mouse: egui::Pos2) {
         self.pause();
         self.commit_open_edits();
+        self.stop_placing_point();
         let weights = self.drag_weights(modal);
-        self.session = Some(Session::for_rig(&self.scene, rig, op, lock, modal, mouse).with_weights(weights));
+        let about = self.turns_about([self.scene.rig_frame(rig).pos]);
+        self.session = Some(Session::for_rig(&self.scene, rig, op, lock, modal, mouse).with_weights(weights).turning_about(about));
+    }
+
+    /// The one point a drag of things in these places turns them around, or `None` when each
+    /// turns around itself.
+    pub fn turns_about(&self, places: impl IntoIterator<Item = Vec3>) -> Option<Vec3> {
+        match self.view.pivot {
+            Pivot::Each => None,
+            Pivot::Middle => {
+                let (count, sum) = places.into_iter().fold((0.0, Vec3::ZERO), |(count, sum), at| (count + 1.0, sum + at));
+                (count > 1.0).then(|| sum / count)
+            }
+            Pivot::Point => self.view.point,
+        }
+    }
+
+    /// Where a dragged bone is, and each other selected one that moves along with it.
+    pub fn dragged_with(&self, bone: BoneId) -> Vec<Vec3> {
+        let others = crate::gizmo::moving_along(&self.scene, bone, &self.controlled_bones());
+        std::iter::once(bone).chain(others).map(|b| self.scene.bones[b].frame.pos).collect()
+    }
+
+    /// Has the next click in the 3D view place the point to turn things around.
+    pub fn place_point(&mut self) {
+        self.view.placing_point.get_or_insert(self.view.pivot);
+        self.view.pivot = Pivot::Point;
+    }
+
+    /// Leaves the point where it was. Without one, turning goes back to how it was before.
+    pub fn stop_placing_point(&mut self) {
+        if let Some(before) = self.view.placing_point.take().filter(|_| self.view.point.is_none()) {
+            self.view.pivot = before;
+        }
     }
 
     /// The steps a drag snaps to right now. Holding Ctrl flips snapping, as in Blender.
@@ -1384,6 +1439,20 @@ impl KayeApp {
                 a.tracks.entry(bone).or_default().insert(key);
             }
         });
+    }
+
+    /// Makes the second step of a walk from the first, mirrored, and closes the loop.
+    pub fn mirror_cycle(&mut self) {
+        let Some(rig) = self.focused_rig() else {
+            return;
+        };
+        self.pause();
+        let (scene, mut animation) = (&self.scene, self.animation.clone());
+        if !posing::mirror_cycle(scene, &mut animation, rig) {
+            self.toast(ToastKind::Warning, "The first half has no keys to mirror.");
+            return;
+        }
+        self.edit_animation("Mirror Cycle", |a| *a = animation);
     }
 
     /// Mirrors the selection across the rig's middle, onto the bones on the other side.
@@ -2806,6 +2875,10 @@ impl KayeApp {
         self.held_key = None;
         self.hovered_spot = None;
         self.breakdown = None;
+        self.clean_up = None;
+        self.view.placing_point = None;
+        self.view.point = None;
+        self.view.pivot = Pivot::Each;
         self.panel_edit = None;
         self.live_edit = None;
         self.camera_view = CameraView::default();
@@ -3604,7 +3677,7 @@ impl KayeApp {
         }
         // An open menu owns the keyboard, so Esc closes it instead of deselecting.
         let blocked = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.prefs.capturing.is_some() || self.leaving.is_some() || self.connect.is_open() || self.by_id.is_open() || self.update.is_showing() || self.ai.is_asking() || self.timeline.is_typing();
-        if blocked || timeline::scaling_keys(self, ctx) || breakdown::keys(self, ctx) {
+        if blocked || timeline::scaling_keys(self, ctx) || breakdown::keys(self, ctx) || clean_up::keys(self, ctx) {
             return;
         }
 
@@ -3739,7 +3812,9 @@ impl KayeApp {
             self.select(Selection::None);
         }
         if self.pressed(ctx, Action::Cancel) {
-            if self.box_select.take().is_some() {
+            if self.view.placing_point.is_some() {
+                self.stop_placing_point();
+            } else if self.box_select.take().is_some() {
                 // The box was what Esc was aimed at.
             } else if timeline::cancel_drag(self) {
                 // The drag was what Esc was aimed at.

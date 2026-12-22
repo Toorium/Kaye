@@ -232,6 +232,44 @@ pub fn mirror_keys(scene: &Scene, animation: &Animation, keys: &[KeyId]) -> Vec<
     out
 }
 
+/// Makes the second step of a walk or a run from the first: the keys in the first half of a
+/// rig's animation play again in the second half, mirrored, and it ends as it began so it
+/// loops. Whatever was in the second half goes. Returns whether there was anything to mirror.
+pub fn mirror_cycle(scene: &Scene, animation: &mut Animation, rig: RigId) -> bool {
+    let (start, end) = animation.range_of(rig);
+    let half = (end - start + 1) / 2;
+    let keyed: Vec<BoneId> = scene.live_bones(rig).into_iter().filter(|b| animation.tracks.get(b).is_some_and(|t| !t.keys.is_empty())).collect();
+    let mut posed = scene.clone();
+    animation.apply(&mut posed, start as f32);
+    // The other side of each as well, which may have had nothing to do in the first step.
+    let bones: BTreeSet<BoneId> = mirror_pairs(&posed, &keyed).into_iter().flat_map(|(from, onto, _)| [from, onto]).collect();
+    if half < 1 || start + half >= end || bones.is_empty() {
+        return false;
+    }
+    for bone in &bones {
+        if animation.key_at(*bone, start).is_none() {
+            let b = &posed.bones[*bone];
+            animation.key_shown(*bone, start, b.pose, b.value);
+        }
+    }
+    let first_step = |k: &Key| k.frame >= start && k.frame < start + half && k.frame + half < end;
+    let keys: Vec<KeyId> = bones.iter().flat_map(|b| animation.tracks[b].keys.iter().filter(|k| first_step(k)).map(|k| (*b, k.frame))).collect();
+    let second_step = mirror_keys(scene, animation, &keys);
+    for bone in &bones {
+        if let Some(track) = animation.tracks.get_mut(bone) {
+            track.keys.retain(|k| k.frame < start + half || k.frame > end);
+            if let Some(first) = track.key_at(start).copied() {
+                track.insert(Key { frame: end, ..first });
+            }
+        }
+    }
+    for (bone, key) in second_step {
+        animation.tracks.entry(bone).or_default().insert(Key { frame: key.frame + half, ..key });
+    }
+    animation.looping = true;
+    true
+}
+
 /// Every bone's pose and extra number, to see what a switch changed.
 fn state_of(scene: &Scene) -> Vec<(Xf, f32)> {
     scene.bones.iter().map(|b| (b.pose, b.value)).collect()

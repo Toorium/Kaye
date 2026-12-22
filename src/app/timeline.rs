@@ -312,6 +312,14 @@ fn animation_menu(app: &mut KayeApp, ui: &mut Ui) {
             app.toggle_stepped();
         }
         ui.separator();
+        let rig_moves = !app.scene.rigs[rig].kind.is_single();
+        if chrome::item(ui, "Mirror Cycle", "", rig_moves) {
+            app.mirror_cycle();
+        }
+        if chrome::item(ui, "Clean Up Keys", "", true) {
+            app.clean_up_keys(&app.rig_keys());
+        }
+        ui.separator();
         chrome::menu(ui, "Priority", |ui| {
             let current = app.animation.priority();
             for priority in Priority::ALL {
@@ -1476,6 +1484,10 @@ fn key_menu(app: &mut KayeApp, ui: &mut Ui) {
     }
     if ui.add(Button::new("Scale").shortcut_text(app.key_text(Action::ScaleKeys))).clicked() {
         app.scale_selected_keys();
+        ui.close();
+    }
+    if ui.add_enabled(targets.len() > 1, Button::new("Clean Up")).clicked() {
+        app.clean_up_keys(&targets);
         ui.close();
     }
     if ui.add(Button::new("Delete").shortcut_text(app.key_text(Action::DeleteSelectedKeys))).clicked() {

@@ -405,6 +405,32 @@ fn animations_are_duplicated_copied_and_deleted() {
 }
 
 #[test]
+fn keys_clean_up_and_a_step_makes_a_cycle() {
+    let mut ws = workspace();
+    said(&mut ws, "set_range", json!({ "end": 40 }));
+    assert!(refused(&mut ws, "clean_up_keys", json!({})).contains("no keys"));
+    assert!(refused(&mut ws, "mirror_cycle", json!({})).contains("no keys to mirror"));
+    assert!(said(&mut ws, "get_walk_speed", json!({})).starts_with("The feet don't match"));
+    for frame in 0..=20 {
+        let turn = 30.0 * (frame as f32 / 40.0 * std::f32::consts::TAU).cos();
+        said(&mut ws, "set_pose", json!({ "frame": frame, "poses": [{ "bone": "LeftHip", "rx": turn }, { "bone": "RightHip", "rx": -turn }] }));
+    }
+    let (left, right) = (bone(&ws, "LeftHip"), bone(&ws, "RightHip"));
+    assert_eq!(ws.animation.tracks[&left].keys.len(), 21);
+    let text = said(&mut ws, "clean_up_keys", json!({ "bones": ["LeftHip"], "end": 20 }));
+    assert!(text.starts_with("Cleaned up 21 keys to "), "{text}");
+    assert!(ws.animation.tracks[&left].keys.len() < 7 && ws.animation.tracks[&right].keys.len() == 21);
+    said(&mut ws, "clean_up_keys", json!({ "tolerance": 0.05 }));
+    assert!(ws.animation.tracks[&right].keys.len() < 7);
+    let text = said(&mut ws, "mirror_cycle", json!({}));
+    assert!(text.contains("from frame 20") && text.contains("frame 40 is the same pose as frame 0"), "{text}");
+    let end = ws.animation.key_at(left, 40).unwrap().pose;
+    assert!(ws.animation.looping && end.approx_eq(ws.animation.key_at(left, 0).unwrap().pose));
+    let text = said(&mut ws, "get_walk_speed", json!({}));
+    assert!(text.starts_with("The feet match a WalkSpeed of "), "{text}");
+}
+
+#[test]
 fn keys_move_frames_shift_and_breakdowns_mix() {
     let mut ws = workspace();
     said(&mut ws, "set_range", json!({ "end": 40 }));

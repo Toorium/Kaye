@@ -8,14 +8,17 @@ use glam::{Quat, Vec3};
 use serde_json::{Value, json};
 
 use super::{Args, BONES, FRAME, KEY, Kind, Outcome, RIG, Spec, bone_names, color, count, find_animation, find_bones, find_rig, flag, focus, frame, go, list, plain, schema, text, within};
-use crate::animation::{FrameNumber, Key, LAST_FRAME, MARKER_NAME};
+use crate::animation::{FrameNumber, Key, KeyId, LAST_FRAME, MARKER_NAME};
 use crate::breakdown;
 use crate::math::Xf;
 use crate::onion::{self, MAX_GHOSTS, MAX_STEP, OnionMode, OnionSkin};
 use crate::plugins::Workspace;
+use crate::posing;
 use crate::retarget;
 use crate::retime::{self, Shift};
 use crate::scene::{BoneId, RigId};
+use crate::simplify::{self, CleanUp};
+use crate::walk;
 
 /// How far a breakdown can go past the keys either side, as the slider lets it.
 const PAST: f32 = 0.5;
@@ -85,6 +88,36 @@ pub(super) fn specs() -> Vec<Spec> {
             description: "Key bones on a frame between their keys, as Breakdown does: amount 0 is the key before, 1 the key after and 0.5 halfway, and it can go 0.5 past either. Leave bones out for every bone that has keys either side.",
             kind: Kind::Change,
             schema: schema(json!({ "rig": rig, "bones": bones, "frame": { "type": "integer", "description": FRAME }, "amount": { "type": "number" } }), &["amount"]),
+        },
+        Spec {
+            name: "clean_up_keys",
+            title: "Clean up keys",
+            description: "Play the same motion from fewer keys, as Clean Up Keys does: good for baked, imported or captured animation with a key on every frame. Nothing strays further than tolerance, in studs. Leave bones out for the whole rig, and start and end out for every key.",
+            kind: Kind::Change,
+            schema: schema(
+                json!({
+                    "rig": rig,
+                    "bones": bones,
+                    "tolerance": { "type": "number", "description": "How far the end of a limb may be off, in studs. 0.02 unless set; more leaves fewer keys." },
+                    "start": { "type": "integer", "description": "The first frame whose keys can go." },
+                    "end": { "type": "integer", "description": "The last frame whose keys can go." },
+                }),
+                &[],
+            ),
+        },
+        Spec {
+            name: "mirror_cycle",
+            title: "Mirror cycle",
+            description: "Make the second step of a walk or run from the first, as Mirror Cycle does: the keys in the first half of the animation play again mirrored in the second half, replacing what's there, and it ends as it began so it loops.",
+            kind: Kind::Change,
+            schema: schema(json!({ "rig": rig }), &[]),
+        },
+        Spec {
+            name: "get_walk_speed",
+            title: "Walk speed",
+            description: "The WalkSpeed at which a rig's feet stay where they're put down instead of sliding, worked out from the animation it plays. Roblox characters walk at 16 unless a game changes it. The Walk Speed preview in the 3D view shows the floor going by; change_settings turns it on with viewport.walk and viewport.walk_speed.",
+            kind: Kind::Look,
+            schema: schema(json!({ "rig": rig }), &[]),
         },
         Spec {
             name: "clear_pose",
@@ -157,6 +190,9 @@ pub(super) fn run(name: &str, args: &Args, ws: &mut Workspace) -> Option<Result<
         "move_keys" => move_keys(ws, args),
         "shift_frames" => shift_frames(ws, args),
         "breakdown" => add_breakdown(ws, args),
+        "clean_up_keys" => clean_up_keys(ws, args),
+        "mirror_cycle" => mirror_cycle(ws, args),
+        "get_walk_speed" => walk_speed(ws, args),
         "clear_pose" => clear_pose(ws, args),
         "add_marker" => add_marker(ws, args),
         "delete_marker" => delete_marker(ws, args),
@@ -336,6 +372,44 @@ fn add_breakdown(ws: &mut Workspace, args: &Args) -> Result<String, String> {
     breakdown::add(&mut ws.animation, &ws.scene, &mixable, frame, amount);
     ws.show();
     Ok(format!("Keyed a breakdown {}% of the way along on frame {frame}, for {}.", (amount * 100.0).round(), bone_names(ws, &mixable)))
+}
+
+fn clean_up_keys(ws: &mut Workspace, args: &Args) -> Result<String, String> {
+    let rig = find_rig(ws, args)?;
+    let allowed = within(args, "tolerance", 0.0001, 10.0)?.unwrap_or(simplify::ALLOWED);
+    let (start, end) = (frame(args, "start")?.unwrap_or(FrameNumber::MIN), frame(args, "end")?.unwrap_or(FrameNumber::MAX));
+    focus(ws, rig);
+    let bones = find_bones(ws, rig, args, || ws.scene.live_bones(rig))?;
+    let tracks = bones.iter().filter_map(|b| Some((*b, ws.animation.tracks.get(b)?)));
+    let keys: Vec<KeyId> = tracks.flat_map(|(b, t)| t.keys.iter().map(move |k| (b, k.frame))).filter(|(_, f)| (start..=end).contains(f)).collect();
+    let Some(clean) = CleanUp::new(&ws.scene, &ws.animation, &keys) else {
+        return Err("There are no keys there that could go.".to_string());
+    };
+    let left = clean.apply(&mut ws.animation, allowed);
+    ws.show();
+    Ok(format!("Cleaned up {} to {left}, with nothing more than {allowed} studs off.", count(clean.keys, "key")))
+}
+
+fn mirror_cycle(ws: &mut Workspace, args: &Args) -> Result<String, String> {
+    let rig = find_rig(ws, args)?;
+    character(ws, rig)?;
+    focus(ws, rig);
+    if !posing::mirror_cycle(&ws.scene, &mut ws.animation, rig) {
+        return Err("The first half of the animation has no keys to mirror.".to_string());
+    }
+    ws.animation.store_range();
+    ws.show();
+    let (start, end) = ws.animation.range_of(rig);
+    Ok(format!("The first step plays again mirrored from frame {}, and frame {end} is the same pose as frame {start}, so it loops.", start + (end - start + 1) / 2))
+}
+
+fn walk_speed(ws: &mut Workspace, args: &Args) -> Result<String, String> {
+    let rig = find_rig(ws, args)?;
+    character(ws, rig)?;
+    Ok(match walk::matching_speed(&ws.scene, &ws.animation, rig) {
+        Some(speed) => format!("The feet match a WalkSpeed of {speed:.1}."),
+        None => "The feet don't match any WalkSpeed: whatever is on the ground isn't going back.".to_string(),
+    })
 }
 
 fn clear_pose(ws: &mut Workspace, args: &Args) -> Result<String, String> {

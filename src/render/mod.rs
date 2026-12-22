@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::{self, wgpu};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
 use meshes::{MeshData, MeshKind, MeshRange, Vertex};
@@ -37,6 +37,7 @@ struct Globals {
     background_top: [f32; 4],
     background_bottom: [f32; 4],
     grid_color: [f32; 4],
+    floor: [f32; 4],
 }
 
 #[repr(C)]
@@ -147,6 +148,8 @@ pub struct FrameInput {
     pub eye: Vec3,
     pub grid_y: f32,
     pub grid_fade: f32,
+    /// How far the grid has moved along X and Z, when the floor goes by under a walk.
+    pub floor_gone: Option<Vec2>,
     pub parts: Vec<DrawItem>,
     /// Drawn after the parts, in the order given.
     pub bones: Vec<DrawItem>,
@@ -999,6 +1002,7 @@ impl ViewportRenderer {
                 background_top: style.background_top.extend(style.background_alpha).into(),
                 background_bottom: style.background_bottom.extend(style.grid_opacity).into(),
                 grid_color: style.grid_color.extend(1.0 / self.shadow_size as f32).into(),
+                floor: input.floor_gone.map_or([0.0; 4], |gone| [gone.x, gone.y, 1.0, 0.0]),
             }),
         );
 

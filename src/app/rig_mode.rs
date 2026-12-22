@@ -199,12 +199,19 @@ impl KayeApp {
         }
     }
 
+    /// Where a dragged part, pivot or attachment is, and each other picked one going along.
+    pub(super) fn rig_dragged(&self, main: Moving, others: &[Moving]) -> Vec<Vec3> {
+        std::iter::once(&main).chain(others.iter().filter(|m| **m != main)).map(|m| m.frame(&self.scene).pos).collect()
+    }
+
     pub(super) fn start_rig_item_session(&mut self, op: OpKind, lock: Option<AxisLock>, modal: bool, mouse: egui::Pos2) {
         let Some((main, others)) = self.rig_moving() else {
             return;
         };
+        self.stop_placing_point();
         self.rigging.before = Some((self.scene.rig_state(), self.animation.clone()));
-        self.session = Some(Session::for_rigging(&self.scene, main, &others, op, lock, modal, mouse));
+        let about = self.turns_about(self.rig_dragged(main, &others));
+        self.session = Some(Session::for_rigging(&self.scene, main, &others, op, lock, modal, mouse).turning_about(about));
     }
 
     /// Ends a drag or a typed change as one undo step.

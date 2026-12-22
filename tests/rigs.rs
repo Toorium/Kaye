@@ -268,6 +268,54 @@ fn dragging_several_bones_turns_each_around_its_own_joint() {
 }
 
 #[test]
+fn turning_about_one_point_carries_everything_round_it() {
+    for (file, one, two) in [("R15Rig.rbxm", "LeftShoulder", "RightHip"), ("R6Rig.rbxm", "Left Shoulder", "Right Hip")] {
+        for (lock, trackball) in [(None, false), (Some(AxisLock { axis: 1, space: Space::Global }), false), (None, true)] {
+            let mut s = load(file);
+            let bones = [bone(&s, one), bone(&s, two)];
+            let before = bones.map(|b| s.bones[b].frame);
+            let about = s.bones[bones[1]].tail() + Vec3::new(0.3, -0.5, 0.2);
+            let mut camera = OrbitCamera::default();
+            camera.target = about;
+            let start = camera.world_to_screen(about, test_rect()).unwrap() + egui::vec2(120.0, 0.0);
+            let mut session = Session::new(&s, bones[0], OpKind::Rotate, lock, false, start).with_extras(&s, &bones).turning_about(Some(about));
+            if trackball {
+                session = session.rolling(1.0);
+            }
+            assert_eq!(session.pivot(), about);
+            session.update(&mut s, &camera, test_rect(), start + egui::vec2(-60.0, -100.0));
+            let after = bones.map(|b| s.bones[b].frame);
+            // Both made the very same turn about the point, as if the two were one solid thing.
+            let moves = [0, 1].map(|i| after[i] * before[i].inverse());
+            assert!(moves[0].approx_eq(moves[1]), "{file}: {moves:?}");
+            assert!(moves[0].point(about).distance(about) < 1e-3, "{file}: the point itself stays, {:?}", moves[0].point(about) - about);
+            assert!(moves[0].rot.angle_between(Quat::IDENTITY) > 0.2, "{file}: it did turn");
+            assert!(after[0].pos.distance(before[0].pos) > 0.05);
+            session.cancel(&mut s);
+            assert!(bones.iter().zip(before).all(|(b, was)| s.bones[*b].frame.approx_eq(was)));
+        }
+    }
+}
+
+#[test]
+fn a_whole_rig_turns_about_a_placed_point() {
+    let mut s = load("R15Rig.rbxm");
+    let before = s.rigs[0].placement;
+    let foot = s.bones[bone(&s, "LeftAnkle")].head();
+    let mut camera = OrbitCamera::default();
+    camera.target = foot;
+    let start = camera.world_to_screen(foot, test_rect()).unwrap() + egui::vec2(120.0, 0.0);
+    let mut session = Session::for_rig(&s, 0, OpKind::Rotate, Some(AxisLock { axis: 1, space: Space::Global }), false, start).turning_about(Some(foot));
+    session.update(&mut s, &camera, test_rect(), start + egui::vec2(-100.0, -100.0));
+    s.evaluate();
+    let ankle = s.bones[bone(&s, "LeftAnkle")].head();
+    assert!(ankle.distance(foot) < 1e-3, "the foot stays where it was, {:?}", ankle - foot);
+    assert!(s.rigs[0].placement.pos.distance(before.pos) > 0.05 || s.rigs[0].placement.rot.angle_between(before.rot) > 0.2);
+    session.cancel(&mut s);
+    assert!(s.rigs[0].placement.approx_eq(before));
+}
+
+#[test]
 fn a_selected_child_follows_its_parent_instead_of_moving_twice() {
     let s = load("R15Rig.rbxm");
     let (shoulder, elbow, wrist, hip) = (

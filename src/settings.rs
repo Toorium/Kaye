@@ -137,6 +137,9 @@ pub struct ViewportSettings {
     pub show_grid: bool,
     /// Shows the path of whatever's selected, with handles to bend it by.
     pub graph_3d: bool,
+    /// The floor goes by under the rig at `walk_speed` studs a second as it plays.
+    pub walk: bool,
+    pub walk_speed: f32,
     pub grid_color: Rgb,
     pub grid_opacity: f32,
     pub clay: Rgb,
@@ -167,6 +170,8 @@ impl Default for ViewportSettings {
             background_bottom: [0x2F, 0x2F, 0x2F],
             show_grid: true,
             graph_3d: false,
+            walk: false,
+            walk_speed: crate::walk::WALK_SPEED,
             grid_color: [0x8D, 0x8D, 0x8D],
             grid_opacity: 1.0,
             clay: [0x75, 0x75, 0x75],

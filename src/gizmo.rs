@@ -59,6 +59,29 @@ impl Space {
     }
 }
 
+/// What a drag turns things around.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pivot {
+    /// Each one around its own joint.
+    Each,
+    /// All of them around the middle of where they are.
+    Middle,
+    /// All of them around a point put anywhere.
+    Point,
+}
+
+impl Pivot {
+    pub const ALL: [Pivot; 3] = [Pivot::Each, Pivot::Middle, Pivot::Point];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Pivot::Each => "Each Bone",
+            Pivot::Middle => "Shared Middle",
+            Pivot::Point => "Placed Point",
+        }
+    }
+}
+
 /// How heavy G, R and R R make what they move. At 0 it follows the mouse exactly, and
 /// at 0.5 it goes half as far, like an influence turned down to half.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -195,6 +218,17 @@ pub struct Session {
     /// Other parts, pivots or attachments moving along in the Rigging tab, and where each
     /// started.
     pub rig_extras: Vec<(Moving, Xf)>,
+    /// The one point everything turns around, or `None` for each thing around itself.
+    about: Option<Vec3>,
+}
+
+/// The other selected bones that move along with a dragged one. A bone whose parent is also
+/// moving already follows it, and moving it again would apply the change twice.
+pub fn moving_along(scene: &Scene, main: BoneId, selected: &[BoneId]) -> Vec<BoneId> {
+    let moving: Vec<BoneId> = selected.iter().copied().filter(|b| *b != main).collect();
+    let related = |a: BoneId, b: BoneId| std::iter::successors(scene.bones[a].parent, |p| scene.bones[*p].parent).any(|p| p == b);
+    let apart = |b: &BoneId| !related(*b, main) && !related(main, *b) && !moving.iter().any(|other| related(*b, *other));
+    moving.iter().copied().filter(apart).collect()
 }
 
 impl Session {
@@ -230,7 +264,19 @@ impl Session {
             snap: Snap::default(),
             turned: 0.0,
             rig_extras: Vec::new(),
+            about: None,
         }
+    }
+
+    /// Turns everything around this one point.
+    pub fn turning_about(mut self, about: Option<Vec3>) -> Self {
+        self.about = about;
+        self
+    }
+
+    /// The point the drag turns around.
+    pub fn pivot(&self) -> Vec3 {
+        self.about.unwrap_or(self.start_frame.pos)
     }
 
     pub fn with_weights(mut self, weights: Weights) -> Self {
@@ -245,40 +291,22 @@ impl Session {
         self
     }
 
-    /// Adds other selected bones to the drag. A bone whose parent is also moving
-    /// already follows it, and moving it again would apply the change twice.
+    /// Adds other selected bones to the drag.
     pub fn with_extras(mut self, scene: &Scene, selected: &[BoneId]) -> Self {
-        let Moving::Bone(main) = self.moving else {
-            return self;
-        };
-        let moving: Vec<BoneId> = selected.iter().copied().filter(|b| *b != main).collect();
-        let related = |a: BoneId, b: BoneId| {
-            let mut at = scene.bones[a].parent;
-            while let Some(p) = at {
-                if p == b {
-                    return true;
-                }
-                at = scene.bones[p].parent;
-            }
-            false
-        };
-        self.extras = moving
-            .iter()
-            .copied()
-            .filter(|b| !related(*b, main) && !related(main, *b))
-            .filter(|b| !moving.iter().any(|other| related(*b, *other)))
-            .map(|b| (b, scene.bones[b].pose, scene.bones[b].frame))
-            .collect();
+        if let Moving::Bone(main) = self.moving {
+            self.extras = moving_along(scene, main, selected).into_iter().map(|b| (b, scene.bones[b].pose, scene.bones[b].frame)).collect();
+        }
         self
     }
 
-    fn axis_dir(&self, lock: AxisLock) -> Vec3 {
+        fn axis_dir(&self, lock: AxisLock) -> Vec3 {
         axis_vector(lock.axis, lock.space, self.start_frame)
     }
 
     /// Applies the current mouse position to the bone.
     pub fn update(&mut self, scene: &mut Scene, camera: &OrbitCamera, rect: Rect, mouse: Pos2) {
-        let pivot = self.start_frame.pos;
+        let pivot = self.pivot();
+        let turned = |turn: Quat| Xf::new((turn * self.start_frame.rot).normalize(), pivot + turn * (self.start_frame.pos - pivot));
         let frame = match self.op {
             OpKind::Move => {
                 let start = camera.screen_ray(self.start_mouse, rect);
@@ -308,15 +336,14 @@ impl Session {
                         }
                     }
                 };
-                Xf::new(self.start_frame.rot, pivot + self.offset)
+                Xf::new(self.start_frame.rot, self.start_frame.pos + self.offset)
             }
             OpKind::Rotate if self.trackball => {
                 // Rolls the bone like a ball under the cursor, going by how far the mouse is
                 // from where it began. Adding up each step instead leaves a twist behind
                 // after a circle, so bringing the mouse back wouldn't bring the bone back.
                 let d = (mouse - self.start_mouse) * self.roll * follow(self.weights.free_rotate);
-                let turn = Quat::from_scaled_axis(camera.up() * d.x + camera.right() * d.y);
-                Xf::new((turn * self.start_frame.rot).normalize(), pivot)
+                turned(Quat::from_scaled_axis(camera.up() * d.x + camera.right() * d.y))
             }
             OpKind::Rotate => {
                 let center = camera.world_to_screen(pivot, rect).unwrap_or(rect.center());
@@ -346,33 +373,35 @@ impl Session {
                     }
                     None => (to_camera, 1.0),
                 };
-                Xf::new(
-                    (Quat::from_axis_angle(axis, self.turned * sign) * self.start_frame.rot).normalize(),
-                    pivot,
-                )
+                turned(Quat::from_axis_angle(axis, self.turned * sign))
             }
         };
         self.last_mouse = mouse;
         self.current = frame;
-        // Each extra turns the same way around its own middle, and moves as far.
+        // Each extra turns the same way around its own middle, and moves as far. Turning about
+        // one point, they all go round it as if they were joined.
         let turn = frame.rot * self.origin.rot.inverse();
         let shift = frame.pos - self.origin.pos;
+        let whole = frame * self.origin.inverse();
+        let carried = |start: &Xf| match self.about {
+            Some(_) => whole * *start,
+            None => Xf::new((turn * start.rot).normalize(), start.pos + shift),
+        };
         let bone = match self.moving {
             Moving::Bone(bone) => bone,
             Moving::Rig(rig) => {
-                scene.set_rig_placement(rig, frame * self.origin.inverse() * self.start_pose);
+                scene.set_rig_placement(rig, whole * self.start_pose);
                 return;
             }
             moving => {
                 let mut items = vec![(moving, frame)];
-                items.extend(self.rig_extras.iter().map(|(m, start)| (*m, Xf::new((turn * start.rot).normalize(), start.pos + shift))));
+                items.extend(self.rig_extras.iter().map(|(m, start)| (*m, carried(start))));
                 place_all(scene, items);
                 return;
             }
         };
         for (bone, _, start) in &self.extras {
-            let target = Xf::new((turn * start.rot).normalize(), start.pos + shift);
-            scene.bones[*bone].pose = scene.pose_at(*bone, target);
+            scene.bones[*bone].pose = scene.pose_at(*bone, carried(start));
         }
         scene.set_bone_frame(bone, frame);
     }
@@ -660,7 +689,7 @@ impl GizmoView<'_> {
 /// Draws the guide shown during a drag: an infinite-looking line on the locked
 /// axis, or a rubber band from the pivot to the mouse when rotating.
 pub fn paint_session_guides(painter: &Painter, session: &Session, camera: &OrbitCamera, rect: Rect, mouse: Pos2) {
-    let pivot = session.start_frame.pos;
+    let pivot = session.pivot();
     let Some(center) = camera.world_to_screen(pivot, rect) else {
         return;
     };

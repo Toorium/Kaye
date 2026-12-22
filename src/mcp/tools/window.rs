@@ -266,7 +266,7 @@ const HIDDEN: [&str; 4] = ["look", "system.roblox_api_key", "system.ai_apps", "s
 
 /// The ranges Preferences' own sliders and fields keep to, so nothing set here can make
 /// Kaye unusable.
-const LIMITS: [(&str, f64, f64); 31] = [
+const LIMITS: [(&str, f64, f64); 32] = [
     ("interface.ui_scale", 0.75, 2.0),
     ("theme.image_opacity", 0.0, 1.0),
     ("theme.panel_opacity", 0.2, 1.0),
@@ -276,6 +276,7 @@ const LIMITS: [(&str, f64, f64); 31] = [
     ("viewport.joint_size", 1.0, 10.0),
     ("viewport.field_of_view", 10.0, 90.0),
     ("viewport.gizmo_size", 0.5, 2.0),
+    ("viewport.walk_speed", 0.0, 500.0),
     ("viewport.move_step", 0.001, 1000.0),
     ("viewport.rotate_step", 0.01, 180.0),
     ("lighting.sun_azimuth", -180.0, 180.0),

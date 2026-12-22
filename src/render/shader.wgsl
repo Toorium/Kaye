@@ -21,6 +21,8 @@ struct Globals {
     background_bottom: vec4<f32>,
     // rgb: grid lines, w: size of one shadow map texel in uv
     grid_color: vec4<f32>,
+    // xy: how far the grid has moved along x and z, z: 1 while it does
+    floor: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -140,7 +142,7 @@ fn fs_grid(in: FullscreenOut) -> GridOut {
     }
     let world = near + (far - near) * t;
     let clip = g.view_proj * vec4<f32>(world, 1.0);
-    let p = world.xz;
+    let p = world.xz - g.floor.xy;
 
     let cell = max(fwidth(p).x, fwidth(p).y);
     let minor_fade = 1.0 - smoothstep(0.12, 0.4, cell);
@@ -152,10 +154,11 @@ fn fs_grid(in: FullscreenOut) -> GridOut {
     var color = g.grid_color.rgb;
 
     // The two center lines are the axes' colors on a dark background, as in Blender. Those
-    // wash out on a light background, so there they go near black, as in Maya.
+    // wash out on a light background, so there they go near black, as in Maya. A floor going by
+    // has no middle, so it has none.
     let light = dot(g.background_top.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) > 0.2;
-    let x_axis = axis_line(p.y, 1.4);
-    let z_axis = axis_line(p.x, 1.4);
+    let x_axis = axis_line(p.y, 1.4) * (1.0 - g.floor.z);
+    let z_axis = axis_line(p.x, 1.4) * (1.0 - g.floor.z);
     if (x_axis > 0.01) {
         color = mix(color, select(vec3<f32>(0.62, 0.10, 0.12), vec3<f32>(0.004), light), x_axis);
         line_alpha = max(line_alpha, x_axis * 0.7);

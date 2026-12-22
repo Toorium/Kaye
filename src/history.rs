@@ -43,6 +43,8 @@ pub struct History {
     pub limit: usize,
     /// The keys picked when the step just undone or redone was made, for the timeline.
     restored_keys: Option<HashSet<KeyId>>,
+    /// Goes up with every step made, undone or redone.
+    revision: u64,
 }
 
 impl Default for History {
@@ -52,6 +54,7 @@ impl Default for History {
             redo: Vec::new(),
             limit: 256,
             restored_keys: None,
+            revision: 0,
         }
     }
 }
@@ -87,7 +90,33 @@ impl History {
         self.add(Step { clips: Some(Box::new((before, after))), ..Step::new(label, Vec::new()) });
     }
 
+    /// Tells one state of the history from another, for whoever wants to know if it's moved on.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Changes what the newest step did to the animation, for a slider that's still moving.
+    pub fn amend(&mut self, animation: &Animation, keys: &HashSet<KeyId>) {
+        let Some(step) = self.undo.last_mut() else {
+            return;
+        };
+        if let Some(pair) = &mut step.animation {
+            pair.1 = animation.clone();
+        }
+        if let Some(pair) = &mut step.keys {
+            pair.1 = keys.clone();
+        }
+    }
+
+    /// Undoes the newest step for good, as if it had never been made.
+    pub fn take_back(&mut self, scene: &mut Scene, animation: &mut Animation) {
+        if self.undo(scene, animation).is_some() {
+            self.redo.pop();
+        }
+    }
+
     fn add(&mut self, step: Step) {
+        self.revision += 1;
         self.undo.push(step);
         self.redo.clear();
         self.trim();
@@ -117,6 +146,7 @@ impl History {
 
     pub fn undo(&mut self, scene: &mut Scene, animation: &mut Animation) -> Option<String> {
         let step = self.undo.pop()?;
+        self.revision += 1;
         for c in step.changes.iter().rev() {
             scene.bones[c.bone].pose = c.before;
         }
@@ -138,6 +168,7 @@ impl History {
 
     pub fn redo(&mut self, scene: &mut Scene, animation: &mut Animation) -> Option<String> {
         let step = self.redo.pop()?;
+        self.revision += 1;
         for c in &step.changes {
             scene.bones[c.bone].pose = c.after;
         }
@@ -175,7 +206,32 @@ impl History {
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.revision += 1;
         self.restored_keys = None;
         self.trim();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_can_be_changed_or_taken_back_while_its_the_newest() {
+        let (mut scene, mut animation) = (Scene::default(), Animation::default());
+        let mut history = History::default();
+        let long = |end: i32| Animation { end, ..Animation::default() };
+        history.push_edit("Longer", Vec::new(), animation.clone(), long(50));
+        let made = history.revision();
+        history.amend(&long(80), &HashSet::new());
+        assert_eq!(history.revision(), made, "still the same step");
+        history.undo(&mut scene, &mut animation);
+        assert_eq!(animation, Animation::default());
+        assert_ne!(history.revision(), made);
+        history.redo(&mut scene, &mut animation);
+        assert_eq!(animation, long(80));
+        history.take_back(&mut scene, &mut animation);
+        assert_eq!(animation, Animation::default());
+        assert!(!history.can_undo() && !history.can_redo());
     }
 }

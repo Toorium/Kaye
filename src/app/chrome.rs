@@ -606,6 +606,7 @@ pub fn view_menu(app: &mut KayeApp, ui: &mut Ui) {
         switch(ui, true, &mut app.settings.viewport.show_grid, "Grid");
         let shortcut = app.key_text(Action::Graph3d);
         switch_with(ui, &mut app.settings.viewport.graph_3d, "3D Graph", &shortcut);
+        switch(ui, app.mode == Mode::Animation, &mut app.settings.viewport.walk, "Walk Speed");
         ui.separator();
         if item(ui, "Fullscreen", &app.key_text(Action::Fullscreen), true) {
             app.toggle_fullscreen(ui.ctx());

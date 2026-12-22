@@ -73,7 +73,7 @@ fn folder(name: &str) -> PathBuf {
 #[test]
 fn every_tool_has_a_schema_and_a_kind() {
     let specs = tools::specs();
-    assert_eq!(specs.len(), 42);
+    assert_eq!(specs.len(), 45);
     let mut names: Vec<&str> = specs.iter().map(|s| s.name).collect();
     names.sort_unstable();
     names.dedup();

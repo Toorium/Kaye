@@ -9,9 +9,9 @@ use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use super::chrome::{self, icon_button};
 use super::icons::{self, Icon};
 use super::rig_mode::Mode;
-use super::{FrameShape, KayeApp, Selection, ToastKind, breakdown, paths, theme};
+use super::{FrameShape, KayeApp, Selection, ToastKind, breakdown, paths, theme, walking};
 use crate::camera::{ThroughView, ViewPreset};
-use crate::gizmo::{self, GizmoView, Handle, Space, axis_colors};
+use crate::gizmo::{self, GizmoView, Handle, Pivot, Space, axis_colors};
 use crate::assets::TextureData;
 use crate::clothing::BodyAtlas;
 use crate::math::{Xf, ray_box};
@@ -72,6 +72,7 @@ pub fn header(app: &mut KayeApp, ui: &mut Ui) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     space_picker(app, ui);
+                    pivot_picker(app, ui);
                     snap_controls(app, ui);
                 });
             });
@@ -91,6 +92,94 @@ fn space_picker(app: &mut KayeApp, ui: &mut Ui) {
             }
         });
     });
+}
+
+/// What a drag turns things around, and where to put the point for it.
+fn pivot_picker(app: &mut KayeApp, ui: &mut Ui) {
+    ui.scope(|ui| {
+        ui.visuals_mut().button_frame = true;
+        theme::sunken(ui);
+        ui.spacing_mut().interact_size.y = chrome::CONTROL_HEIGHT;
+        let shown = chrome::dropdown("transform_pivot").selected_text(app.view.pivot.label()).width(108.0).show_ui(ui, |ui| {
+            for option in Pivot::ALL {
+                if ui.selectable_label(app.view.pivot == option, option.label()).clicked() {
+                    app.view.placing_point = None;
+                    // With no point yet, picking it goes straight to placing one.
+                    if option == Pivot::Point && app.view.point.is_none() {
+                        app.place_point();
+                    } else {
+                        app.view.pivot = option;
+                    }
+                }
+            }
+            ui.separator();
+            if ui.selectable_label(false, "Place Point").clicked() {
+                app.place_point();
+            }
+        });
+        chrome::tooltip(shown.response, "Pivot");
+    });
+}
+
+/// How close the mouse has to be to a joint for the point to land right on it.
+const ONTO_A_JOINT: f32 = 10.0;
+/// The furthest the point goes along the floor, in studs.
+const POINT_REACH: f32 = 2000.0;
+
+/// Where a click would place the point: on a joint, on the surface under the mouse, on the
+/// floor, or else as far away as what's being looked at.
+fn point_under(app: &KayeApp, rect: Rect, mouse: Pos2) -> Vec3 {
+    let scene = &app.scene;
+    let to_screen = app.camera.projector(rect);
+    let joints = (0..scene.bones.len()).filter(|b| app.view.show_bones && scene.bone_is_visible(*b)).map(|b| scene.bones[b].frame.pos);
+    let near = joints.filter_map(|at| Some((at, to_screen(at)?.distance(mouse)))).filter(|(_, d)| *d < ONTO_A_JOINT);
+    if let Some((at, _)) = near.min_by(|a, b| a.1.total_cmp(&b.1)) {
+        return at;
+    }
+    let ray = app.camera.screen_ray(mouse, rect);
+    let mut moved = HashMap::new();
+    let parts = (0..scene.parts.len()).filter(|id| app.view.show_parts && scene.part_is_visible(*id));
+    let surface = parts.filter_map(|id| part_ray_hit(app, id, &ray, &mut moved)).min_by(f32::total_cmp);
+    let along = |height: f32| (height - ray.origin.y) / ray.dir.y;
+    let floor = Some(along(app.view.show_grid_floor_y)).filter(|t| (0.0..POINT_REACH).contains(t));
+    let facing = app.camera.to_camera();
+    let level = (app.camera.target - ray.origin).dot(facing) / ray.dir.dot(facing);
+    ray.origin + ray.dir * surface.or(floor).unwrap_or(level)
+}
+
+/// While the point is being placed, the next click puts it down. Returns whether it is.
+fn placing_point(app: &mut KayeApp, ctx: &egui::Context, inside: bool, rect: Rect, mouse: Pos2) -> bool {
+    if app.view.placing_point.is_none() {
+        return false;
+    }
+    app.hover = Selection::None;
+    let (pressed, secondary) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.secondary_pressed()));
+    if inside && pressed {
+        app.view.point = Some(point_under(app, rect, mouse));
+        app.view.placing_point = None;
+        // The click did what it was for, so it doesn't pick anything as well.
+        app.swallow_click = true;
+    } else if inside && secondary {
+        app.stop_placing_point();
+        app.suppress_menu = true;
+    }
+    true
+}
+
+/// The point things turn around, or where a click would put it.
+fn paint_point(app: &KayeApp, painter: &egui::Painter, rect: Rect, mouse: Option<Pos2>) {
+    let placing = mouse.filter(|m| app.view.placing_point.is_some() && rect.contains(*m));
+    let placed = app.view.point.filter(|_| app.view.pivot == Pivot::Point && app.view.placing_point.is_none());
+    let Some(at) = placing.map(|m| point_under(app, rect, m)).or(placed).and_then(|p| app.camera.world_to_screen(p, rect)) else {
+        return;
+    };
+    for (width, color) in [(3.5, Color32::from_black_alpha(130)), (1.5, theme::overlay())] {
+        let stroke = Stroke::new(width, color);
+        painter.circle_stroke(at, 6.0, stroke);
+        for way in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+            painter.line_segment([at + way * 3.5, at + way * 11.0], stroke);
+        }
+    }
 }
 
 /// The magnet that turns snapping on, and beside it how far a move and a turn go at a time,
@@ -159,6 +248,7 @@ fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Fr
     let render_state = frame.wgpu_render_state().expect("Kaye needs the wgpu renderer");
     let ppp = ctx.pixels_per_point();
     app.sync_onion();
+    app.floor_gone = walking::roll(app);
     let input = build_frame(app, rect, ppp);
     let (antialiasing, shadows) = (app.settings.system.antialiasing, app.settings.system.shadow_resolution);
     let Some(renderer) = app.renderer.as_mut() else {
@@ -184,6 +274,7 @@ fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Fr
     }
     paint_attachments(app, &painter, rect);
     paint_camera_frame(app, &painter, rect);
+    paint_point(app, &painter, rect, mouse);
     paint_gizmo(app, &painter, rect, hot, mouse);
     if let (Some(anchor), Some(mouse)) = (app.box_select, mouse) {
         let area = Rect::from_two_pos(anchor, mouse);
@@ -199,7 +290,9 @@ fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Fr
     if app.camera.through.is_none() {
         axis_gizmo(app, ui, &painter, rect);
     }
+    walking::strip(app, ui, rect);
     camera_inset(app, ui, rect, frame);
+    super::clean_up::window(app, &ctx, rect);
     paint_toasts(app, &painter, rect);
     drop_overlay(&ctx, &painter, rect);
     if app.scene.is_empty() {
@@ -252,12 +345,14 @@ fn camera_input(
 
 fn gizmo_view(app: &KayeApp, rect: Rect) -> Option<GizmoView<'_>> {
     let op = app.tool.op()?;
+    // The handles sit where a drag turns things around.
+    let around = |frame: Xf, places: Vec<Vec3>| Xf::new(frame.rot, app.turns_about(places).unwrap_or(frame.pos));
     if app.mode == Mode::Rigging {
-        if let Some((moving, _)) = app.rig_moving() {
+        if let Some((moving, others)) = app.rig_moving() {
             return Some(GizmoView {
                 camera: &app.camera,
                 rect,
-                frame: moving.frame(&app.scene),
+                frame: around(moving.frame(&app.scene), app.rig_dragged(moving, &others)),
                 space: app.view.space,
                 op,
                 size: app.settings.viewport.gizmo_size,
@@ -269,7 +364,7 @@ fn gizmo_view(app: &KayeApp, rect: Rect) -> Option<GizmoView<'_>> {
         return shown.then(|| GizmoView {
             camera: &app.camera,
             rect,
-            frame: app.scene.rig_frame(rig),
+            frame: around(app.scene.rig_frame(rig), Vec::new()),
             space: app.view.space,
             op,
             size: app.settings.viewport.gizmo_size,
@@ -288,7 +383,7 @@ fn gizmo_view(app: &KayeApp, rect: Rect) -> Option<GizmoView<'_>> {
     Some(GizmoView {
         camera: &app.camera,
         rect,
-        frame: app.scene.bones[bone].frame,
+        frame: around(app.scene.bones[bone].frame, app.dragged_with(bone)),
         space: app.view.space,
         op,
         size: app.settings.viewport.gizmo_size,
@@ -317,6 +412,9 @@ fn pose_input(
 
     if breakdown::follow(app, ctx, mouse) {
         app.hover = Selection::None;
+        return;
+    }
+    if placing_point(app, ctx, inside, rect, mouse) {
         return;
     }
     let snap = app.drag_snap(modifiers.ctrl);
@@ -1265,6 +1363,7 @@ fn build_frame(app: &KayeApp, rect: Rect, ppp: f32) -> FrameInput {
         eye: app.camera.eye(),
         grid_y: app.view.show_grid_floor_y,
         grid_fade: (app.camera.dist * 7.0).max(70.0),
+        floor_gone: app.floor_gone,
         parts: parts.items,
         bones,
         meshes: parts.meshes,
@@ -1285,6 +1384,7 @@ fn camera_frame(app: &KayeApp, picture: Rect, ppp: f32, view: ThroughView) -> Fr
         eye: view.frame.pos,
         grid_y: app.view.show_grid_floor_y,
         grid_fade: 70.0,
+        floor_gone: app.floor_gone,
         parts: parts.items,
         bones: Vec::new(),
         meshes: parts.meshes,
@@ -1308,6 +1408,7 @@ pub(super) fn picture_frame(app: &KayeApp, camera: &crate::camera::OrbitCamera, 
         eye: camera.eye(),
         grid_y: app.view.show_grid_floor_y,
         grid_fade: (camera.dist * 7.0).max(70.0),
+        floor_gone: None,
         parts: parts.items,
         bones: Vec::new(),
         meshes: parts.meshes,
@@ -1581,7 +1682,7 @@ fn scene_style(app: &KayeApp) -> SceneStyle {
         background_bottom: bottom,
         background_alpha: if look.background == ViewportBackground::UiImage && app.has_background() { 0.0 } else { 1.0 },
         grid_color: linear_rgb(look.grid_color),
-        grid_opacity: if look.show_grid { look.grid_opacity } else { 0.0 },
+        grid_opacity: if look.show_grid || walking::is_on(app) { look.grid_opacity } else { 0.0 },
     }
 }
 
@@ -1645,7 +1746,8 @@ fn paint_labels(app: &KayeApp, painter: &egui::Painter, rect: Rect) {
         overlay_text(painter, pos2(rect.center().x - width * 0.5, rect.bottom() - 21.0), name, theme::font(), theme::overlay());
     }
     if let Some(session) = &app.session {
-        overlay_text(painter, rect.left_top() + vec2(10.0, 8.0), session.readout(), theme::font(), theme::overlay());
+        let down = if walking::is_on(app) { walking::STRIP } else { 0.0 };
+        overlay_text(painter, rect.left_top() + vec2(10.0, 8.0 + down), session.readout(), theme::font(), theme::overlay());
     }
     breakdown::paint(app, painter, rect);
 }
