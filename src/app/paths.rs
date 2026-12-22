@@ -435,6 +435,11 @@ fn handles(app: &KayeApp, line: &Line, to_screen: &impl Fn(Vec3) -> Option<Pos2>
         return Vec::new();
     };
     let way = Way::of(&app.scene, line.keyed);
+    // A Motion Path runs by the joint, which a limb doesn't move by turning, so there's
+    // nothing for a handle to bend. The 3D Graph follows the limb's end instead.
+    if way == Way::Turns && line.of.point != PathPoint::Tip {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for index in has_handles(app, line.keyed, track) {
         let frame = track.keys[index].frame;
