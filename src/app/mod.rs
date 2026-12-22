@@ -56,6 +56,8 @@ use crate::scene::{BoneId, BoneKind, DEFAULT_FOV, FolderId, PartId, PartShape, R
 use crate::sequences;
 use crate::settings::{Action, GraphicsApi, ImageFit, Settings, Shading, StartupMarker};
 use crate::spring::spring_bones;
+use crate::strip::Clips;
+use crate::templates::Template;
 
 /// How big the window opens, where the screen has the room.
 pub const WINDOW_SIZE: [f32; 2] = [1600.0, 900.0];
@@ -195,6 +197,7 @@ pub struct Rename {
 struct LiveEdit {
     label: String,
     before: (RigState, Animation),
+    clips: Clips,
     /// The keys picked when it started, for undo to pick again.
     keys: HashSet<KeyId>,
     /// The Graph tab's picked points then and the active one, for Esc to pick again.
@@ -282,6 +285,8 @@ struct OnionCache {
 pub enum Leave {
     Close,
     New,
+    /// A new scene with one of the rigs Kaye comes with.
+    NewWith(Template),
     /// Opens this project or rig, or asks which project.
     Open(Option<PathBuf>),
     /// Closes so the updater can replace Kaye's files.
@@ -790,6 +795,7 @@ impl KayeApp {
         self.selection = selection;
         self.clear_extras();
         self.keys_picked_last = false;
+        self.timeline.unpick_strips();
         self.drop_unfocused_keys();
         self.outliner_anchor = (selection != Selection::None).then_some(selection);
         if let Selection::Bone(b) = selection {
@@ -1091,6 +1097,23 @@ impl KayeApp {
         self.drop_removed_selection();
     }
 
+    /// Changes the references and sounds on the timeline, as one undo step.
+    pub fn edit_clips(&mut self, label: &str, edit: impl FnOnce(&mut Self)) {
+        self.commit_open_edits();
+        let before = self.scene.clips();
+        edit(self);
+        let after = self.scene.clips();
+        if after != before {
+            self.history.push_clips(label, before, after);
+        }
+    }
+
+    /// Changes a sound as its slider is dragged. The undo step comes when it settles.
+    pub fn touch_clips(&mut self, label: &str, edit: impl FnOnce(&mut Scene)) {
+        self.begin_live_edit(label);
+        edit(&mut self.scene);
+    }
+
     /// Makes a change that rewrites poses as well as modifiers, as one undo step. With
     /// Auto Key on, `edit` gets this frame to key it on.
     fn edit_switch(&mut self, label: &str, edit: impl FnOnce(&mut Scene, &mut Animation, Option<FrameNumber>)) {
@@ -1373,6 +1396,7 @@ impl KayeApp {
             self.live_edit = Some(LiveEdit {
                 label: label.to_string(),
                 before: (self.scene.rig_state(), self.animation.clone()),
+                clips: self.scene.clips(),
                 keys: self.timeline.selected.clone(),
                 points: (self.timeline.graph.selected.clone(), self.timeline.graph.active),
                 keyed_value: None,
@@ -1429,6 +1453,7 @@ impl KayeApp {
         }
         if let Some(edit) = self.live_edit.take() {
             self.put_back(edit.before);
+            self.scene.set_clips(edit.clips);
             self.timeline.selected = edit.keys;
             (self.timeline.graph.selected, self.timeline.graph.active) = edit.points;
         }
@@ -1486,6 +1511,10 @@ impl KayeApp {
                 self.animation.key_shown(bone, frame, b.pose, b.value);
                 self.animation.close_loop(b.rig, bone, frame, ALL_CHANNELS);
             }
+        }
+        let clips = self.scene.clips();
+        if clips != edit.clips {
+            self.history.push_clips(edit.label.clone(), edit.clips, clips);
         }
         let after = (self.scene.rig_state(), self.animation.clone());
         if after != edit.before {
@@ -1971,6 +2000,33 @@ impl KayeApp {
         self.scroll_to_selection = true;
     }
 
+    /// Adds one of the rigs Kaye comes with, beside what's there.
+    pub fn add_template(&mut self, template: Template) {
+        self.add_template_in(template, self.selected_folder());
+    }
+
+    /// Adds a rig as `add_template` does, listed in `folder`.
+    pub fn add_template_in(&mut self, template: Template, folder: Option<FolderId>) {
+        let rig = template.open();
+        let alone = self.scene.bounds(None).is_none();
+        let floor = self.view.show_grid_floor_y;
+        let spot = if alone { glam::Vec3::ZERO } else { self.spawn_spot(rig.size).pos };
+        let mut id = 0;
+        self.edit_rig("Add rig", |scene, animation| {
+            id = rig.add_to(scene, glam::Vec3::new(spot.x, floor, spot.z));
+            scene.rigs[id].folder = folder;
+            animation.ensure_clips(scene);
+        });
+        if let Some(folder) = folder {
+            self.collapsed.remove(&RowKey::Folder(folder));
+        }
+        if let Some((min, max)) = self.scene.bounds(None) {
+            self.camera.frame_bounds(min, max);
+        }
+        self.select(Selection::Rig(id));
+        self.scroll_to_selection = true;
+    }
+
     /// Adds Studio's Baseplate, as a shape.
     pub fn add_baseplate(&mut self) {
         self.add_baseplate_in(self.selected_folder());
@@ -2092,12 +2148,8 @@ impl KayeApp {
         let (pictures, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| references::is_reference_file(p));
         let (sounds, mut paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| crate::sound::is_sound(p));
         if !self.home.open {
-            for picture in pictures {
-                references::add(self, &picture);
-            }
-            for sound in sounds {
-                sounds::add(self, &sound);
-            }
+            references::add_all(self, &pictures);
+            sounds::add_all(self, &sounds);
         }
         if paths.is_empty() {
             return;
@@ -2351,6 +2403,16 @@ impl KayeApp {
                 self.home.open = false;
                 self.show_project_name(ctx);
             }
+            Leave::NewWith(template) => {
+                self.new_scene();
+                self.home.open = false;
+                self.show_project_name(ctx);
+                self.add_template(template);
+                // The project starts out with it, so there's nothing to save or undo yet.
+                self.history.clear();
+                self.saved_work = project::fingerprint(&self.scene, &self.animation);
+                self.backed_up = self.saved_work;
+            }
             Leave::Open(Some(path)) if project::is_project(&path) => self.open_project_file(ctx, path),
             // A rig picked from the home page starts fresh, as a project does.
             Leave::Open(Some(path)) => {
@@ -2525,7 +2587,7 @@ impl KayeApp {
             preview: self.camera_view.preview,
             through: self.camera_view.through,
             motion_paths: self.motion_paths.clone(),
-            references: self.references.places(),
+            references: self.references.places(&self.scene.references),
         }
     }
 
@@ -2834,6 +2896,7 @@ impl KayeApp {
         }
         self.prune_selected_keys();
         self.drop_removed_selection();
+        timeline::prune_strips(self);
         self.keys_at_frame_start = self.timeline.selected.clone();
     }
 
@@ -3561,6 +3624,7 @@ impl KayeApp {
                 self.prefs_open = false;
             } else {
                 self.timeline.selected.clear();
+                self.timeline.unpick_strips();
                 self.select(Selection::None);
             }
         }
@@ -3570,7 +3634,7 @@ impl KayeApp {
         if animating && self.pressed(ctx, Action::InsertKey) {
             self.insert_key();
         }
-        if animating && self.pressed(ctx, Action::DeleteSelectedKeys) && !self.delete_selected_marker() {
+        if animating && self.pressed(ctx, Action::DeleteSelectedKeys) && !self.delete_picked_strips() && !self.delete_selected_marker() {
             self.delete_selected_keys();
         }
         if animating && self.pressed(ctx, Action::AddMarker) {
@@ -3608,6 +3672,8 @@ impl KayeApp {
         if self.pressed(ctx, Action::Delete) {
             if !animating {
                 self.rig_delete();
+            } else if self.delete_picked_strips() {
+                // Picking anything else lets go of them, so they're what Delete is for.
             } else if self.keys_in_focus() {
                 self.delete_selected_keys();
             } else if self.timeline.hovered && self.delete_selected_marker() {

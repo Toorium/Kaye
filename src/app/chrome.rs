@@ -15,6 +15,7 @@ use crate::export::{self, Pack};
 use crate::modifiers;
 use crate::scene::{BoneId, BoneKind, PartShape, Scene};
 use crate::settings::{Action, Shading};
+use crate::templates::Template;
 
 /// The strip along the top of an editor, holding its tabs or menus.
 pub const STRIP_HEIGHT: f32 = 30.0;
@@ -47,6 +48,13 @@ pub fn editor_tab(ui: &mut Ui, label: &str, active: bool) -> egui::Response {
     let color = if active || response.hovered() { theme::ink() } else { theme::text_dim() };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, theme::font(), color);
     response
+}
+
+/// One line of text cut off with an ellipsis once it's wider than `width`.
+pub fn one_line(ui: &Ui, text: String, font: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text, font, color, width);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    ui.painter().layout_job(job)
 }
 
 /// The name of a panel that has no tabs.
@@ -571,6 +579,7 @@ pub fn view_menu(app: &mut KayeApp, ui: &mut Ui) {
             }
         }
         ui.separator();
+        switch(ui, true, &mut app.camera.ortho, "Orthographic");
         let has_camera = app.active_camera().is_some();
         if item(ui, "Camera View", &app.key_text(Action::CameraView), has_camera) {
             app.toggle_camera_view();
@@ -579,7 +588,11 @@ pub fn view_menu(app: &mut KayeApp, ui: &mut Ui) {
             app.toggle_camera_preview();
         }
         ui.separator();
-        switch(ui, true, &mut app.camera.ortho, "Orthographic");
+        switch(ui, true, &mut app.view.show_parts, "Parts");
+        switch(ui, true, &mut app.view.show_bones, "Bones");
+        switch(ui, true, &mut app.view.bones_on_top, "Bones on Top");
+        switch(ui, true, &mut app.settings.viewport.show_grid, "Grid");
+        ui.separator();
         if item(ui, "Fullscreen", &app.key_text(Action::Fullscreen), true) {
             app.toggle_fullscreen(ui.ctx());
         }
@@ -603,34 +616,27 @@ pub fn shading_menu(app: &mut KayeApp, ui: &mut Ui) {
     });
 }
 
-pub fn show_menu(app: &mut KayeApp, ui: &mut Ui) {
-    menu(ui, "Show", |ui| {
-        switch(ui, true, &mut app.view.show_parts, "Parts");
-        switch(ui, true, &mut app.view.show_bones, "Bones");
-        switch(ui, true, &mut app.view.bones_on_top, "Bones on Top");
-        switch(ui, true, &mut app.settings.viewport.show_grid, "Grid");
-    });
-}
-
 /// One button of the left toolbar.
 pub struct ToolButton {
     icon: Icon,
     /// Which family it belongs to, or `None` for the text's color.
     tint: Option<Color32>,
     enabled: bool,
-    /// Something it added is on for what's selected, so another click switches that off.
-    on: bool,
+    /// The fill and icon color while it's lit.
+    highlight: Option<(Color32, Color32)>,
     tip: String,
     run: Box<dyn FnOnce(&mut KayeApp, &egui::Context)>,
 }
 
 impl ToolButton {
     pub fn new(icon: Icon, tint: Option<Color32>, enabled: bool, tip: impl Into<String>, run: impl FnOnce(&mut KayeApp, &egui::Context) + 'static) -> Self {
-        Self { icon, tint, enabled, on: false, tip: tip.into(), run: Box::new(run) }
+        Self { icon, tint, enabled, highlight: None, tip: tip.into(), run: Box::new(run) }
     }
 
+    /// Lit while something it added is on for what's selected, so another click switches
+    /// that off.
     fn lit(self, on: bool) -> Self {
-        Self { on, ..self }
+        Self { highlight: on.then(|| (theme::toggled(), self.tint.unwrap_or(theme::ink()))), ..self }
     }
 }
 
@@ -650,11 +656,18 @@ fn tools_height(groups: &[usize], columns: usize) -> f32 {
     rows as f32 * TOOL_SIZE.y + (rows - groups.len()) as f32 * TOOL_GAP + gaps as f32 * TOOL_GROUP_GAP + TOOL_MARGIN * 2.0
 }
 
-/// Select, Move and Rotate, then everything there is to add. In the Rigging tab, what joins
+/// The rigs Kaye comes with, and what stands for each.
+pub const TEMPLATES: [(Template, Icon); 2] = [(Template::R6, Icon::R6), (Template::R15, Icon::R15)];
+
+/// The rigs, then Select, Move and Rotate, then everything else there is to add. In the Rigging tab, what joins
 /// parts. A window too short for one column of them gets two or three.
 pub fn toolbar(app: &mut KayeApp, ui: &mut Ui) {
-    let groups = if app.mode == Mode::Rigging { rig_mode::tools(app) } else { vec![add_tools(app), import_tools(), modifier_tools(app)] };
-    let counts: Vec<usize> = std::iter::once(3).chain(groups.iter().map(Vec::len)).collect();
+    let groups = if app.mode == Mode::Rigging {
+        std::iter::once(drag_tools(app)).chain(rig_mode::tools(app)).collect()
+    } else {
+        vec![rig_tools(), drag_tools(app), add_tools(app), import_tools(), modifier_tools(app)]
+    };
+    let counts: Vec<usize> = groups.iter().map(Vec::len).collect();
     let room = ui.available_height();
     let columns = (1..TOOL_COLUMNS).find(|c| tools_height(&counts, *c) <= room).unwrap_or(TOOL_COLUMNS);
     let width = columns as f32 * (TOOL_SIZE.x + TOOL_GAP) - TOOL_GAP + TOOL_MARGIN * 2.0;
@@ -666,28 +679,16 @@ pub fn toolbar(app: &mut KayeApp, ui: &mut Ui) {
                 let (row, column) = ((index / columns) as f32, (index % columns) as f32);
                 Rect::from_min_size(pos2(all.left() + TOOL_MARGIN + column * (TOOL_SIZE.x + TOOL_GAP), top + row * (TOOL_SIZE.y + TOOL_GAP)), TOOL_SIZE)
             };
-            let tools = [
-                (Tool::Select, Icon::Select, Action::ToolSelect),
-                (Tool::Move, Icon::Move, Action::ToolMove),
-                (Tool::Rotate, Icon::Rotate, Action::ToolRotate),
-            ];
-            for (index, (tool, icon, action)) in tools.into_iter().enumerate() {
-                // The current tool is the one button on screen with a full accent fill.
-                let highlight = (app.tool == tool).then(|| (theme::accent(), theme::on_accent()));
-                if tool_at(ui, place(top, index), icon, true, None, highlight, &app.tip(action)).clicked() {
-                    app.tool = tool;
-                }
-            }
-            top = place(top, 2).bottom();
             let mut clicked = None;
-            for group in groups {
-                let line = ui.painter().round_to_pixel_center(top + TOOL_GROUP_GAP * 0.5);
-                ui.painter().hline(all.shrink2(vec2(8.0, 0.0)).x_range(), line, Stroke::new(1.0, theme::toggled()));
-                top += TOOL_GROUP_GAP;
+            for (number, group) in groups.into_iter().enumerate() {
+                if number > 0 {
+                    let line = ui.painter().round_to_pixel_center(top + TOOL_GROUP_GAP * 0.5);
+                    ui.painter().hline(all.shrink2(vec2(8.0, 0.0)).x_range(), line, Stroke::new(1.0, theme::toggled()));
+                    top += TOOL_GROUP_GAP;
+                }
                 let last = group.len().saturating_sub(1);
                 for (index, button) in group.into_iter().enumerate() {
-                    let highlight = button.on.then(|| (theme::toggled(), button.tint.unwrap_or(theme::ink())));
-                    if tool_at(ui, place(top, index), button.icon, button.enabled, button.tint, highlight, &button.tip).clicked() {
+                    if tool_at(ui, place(top, index), button.icon, button.enabled, button.tint, button.highlight, &button.tip).clicked() {
                         clicked = Some(button.run);
                     }
                 }
@@ -703,6 +704,20 @@ pub fn toolbar(app: &mut KayeApp, ui: &mut Ui) {
 fn tool_at(ui: &mut Ui, rect: Rect, icon: Icon, enabled: bool, tint: Option<Color32>, highlight: Option<(Color32, Color32)>, tip: &str) -> egui::Response {
     let mut spot = ui.new_child(UiBuilder::new().max_rect(rect));
     sized_icon_button(&mut spot, icon, enabled, tint, highlight, tip, rect.size(), TOOL_ICON)
+}
+
+fn drag_tools(app: &KayeApp) -> Vec<ToolButton> {
+    let tools = [(Tool::Select, Icon::Select, Action::ToolSelect), (Tool::Move, Icon::Move, Action::ToolMove), (Tool::Rotate, Icon::Rotate, Action::ToolRotate)];
+    let button = |(tool, icon, action)| {
+        // The current tool is the one button on screen with a full accent fill.
+        let highlight = (app.tool == tool).then(|| (theme::accent(), theme::on_accent()));
+        ToolButton { highlight, ..ToolButton::new(icon, None, true, app.tip(action), move |app, _| app.tool = tool) }
+    };
+    tools.map(button).into()
+}
+
+fn rig_tools() -> Vec<ToolButton> {
+    TEMPLATES.map(|(template, icon)| ToolButton::new(icon, Some(theme::rig_icon()), true, template.label(), move |app, _| app.add_template(template))).into()
 }
 
 fn add_tools(app: &KayeApp) -> Vec<ToolButton> {

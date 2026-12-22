@@ -19,6 +19,7 @@ use crate::materials::Material;
 use crate::math::Xf;
 use crate::modifiers::{self, Modifier, ModifierKind};
 use crate::onion::OnionSkin;
+use crate::strip::Clips;
 
 pub type PartId = usize;
 pub type BoneId = usize;
@@ -545,11 +546,10 @@ pub struct Scene {
     /// The Workspace's folders. Rigs say which one they're in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<Folder>,
-    /// Pictures and videos playing along in their own windows, see `reference.rs`. They
-    /// aren't part of undo.
+    /// Pictures and videos playing along in their own windows, see `reference.rs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<crate::reference::Reference>,
-    /// Sounds playing along on the timeline, see `sound.rs`. They aren't part of undo either.
+    /// Sounds playing along on the timeline, see `sound.rs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sounds: Vec<crate::sound::Sound>,
     /// Roblox Attachments on parts, from the file or added in the Rigging tab.
@@ -704,6 +704,15 @@ impl Scene {
         if let Some(part) = bone.part {
             self.parts[part].world = self.bones[id].frame;
         }
+    }
+
+    /// Every reference and sound as it lies on the timeline.
+    pub fn clips(&self) -> Clips {
+        Clips { references: self.references.clone(), sounds: self.sounds.clone() }
+    }
+
+    pub fn set_clips(&mut self, clips: Clips) {
+        (self.references, self.sounds) = (clips.references, clips.sounds);
     }
 
     /// The pose that puts a bone at `frame`, given where what it hangs from is now.

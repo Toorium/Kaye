@@ -161,3 +161,40 @@ fn references_save_with_the_project() {
     let empty = serde_json::to_string(&kaye::scene::Scene::default()).unwrap();
     assert!(!empty.contains("references"));
 }
+
+#[test]
+fn undo_puts_clips_back() {
+    let mut scene = kaye::scene::Scene::default();
+    let mut animation = kaye::animation::Animation::default();
+    let mut history = kaye::history::History::default();
+    scene.references.push(clip(4.0, 30.0));
+    let mut sound = kaye::sound::Sound::new(2, "step.wav".into(), "step".into(), 0.0);
+    sound.strips.push(sound.strips[0]);
+    scene.sounds.push(sound);
+    let full = scene.clips();
+
+    // One place of the sound goes, then everything.
+    scene.sounds[0].strips.remove(1);
+    let fewer = scene.clips();
+    history.push_clips("Delete clip", full.clone(), fewer.clone());
+    scene.set_clips(Default::default());
+    history.push_clips("Delete clip", fewer.clone(), scene.clips());
+
+    history.undo(&mut scene, &mut animation);
+    assert_eq!(scene.clips(), fewer);
+    history.undo(&mut scene, &mut animation);
+    assert_eq!(scene.clips(), full);
+    history.redo(&mut scene, &mut animation);
+    assert_eq!(scene.clips(), fewer);
+}
+
+#[test]
+fn measuring_a_clip_keeps_its_trim() {
+    let mut r = clip(4.0, 30.0);
+    r.strip.drag_edge(Edge::End, 60.0, 30.0);
+    r.strip.measure(4.0);
+    assert_eq!(r.strip.trim_out, 2.0);
+    // A file swapped for a shorter one can't play past its end.
+    r.strip.measure(1.5);
+    assert_eq!((r.strip.duration, r.strip.trim_out), (1.5, 1.5));
+}

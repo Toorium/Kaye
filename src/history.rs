@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use crate::animation::{Animation, KeyId};
 use crate::math::Xf;
 use crate::scene::{BoneId, RigState, Scene};
+use crate::strip::Clips;
 
 #[derive(Clone, Debug)]
 pub struct PoseChange {
@@ -22,6 +23,8 @@ pub struct Step {
     pub animation: Option<Box<(Animation, Animation)>>,
     /// Modifiers and added objects before and after, when the edit touched them.
     pub rig: Option<Box<(RigState, RigState)>>,
+    /// The references and sounds before and after, when the edit touched them.
+    pub clips: Option<Box<(Clips, Clips)>>,
     /// The keys picked on the timeline before and after, so undo and redo pick the
     /// same keys again rather than whatever now sits on those frames.
     pub keys: Option<Box<(HashSet<KeyId>, HashSet<KeyId>)>>,
@@ -29,7 +32,7 @@ pub struct Step {
 
 impl Step {
     fn new(label: impl Into<String>, changes: Vec<PoseChange>) -> Self {
-        Self { label: label.into(), changes, animation: None, rig: None, keys: None }
+        Self { label: label.into(), changes, animation: None, rig: None, clips: None, keys: None }
     }
 }
 
@@ -79,6 +82,11 @@ impl History {
         });
     }
 
+    /// For edits to the references and sounds on the timeline.
+    pub fn push_clips(&mut self, label: impl Into<String>, before: Clips, after: Clips) {
+        self.add(Step { clips: Some(Box::new((before, after))), ..Step::new(label, Vec::new()) });
+    }
+
     fn add(&mut self, step: Step) {
         self.undo.push(step);
         self.redo.clear();
@@ -118,6 +126,9 @@ impl History {
         if let Some(pair) = &step.rig {
             scene.restore_rig_state(&pair.0);
         }
+        if let Some(pair) = &step.clips {
+            scene.set_clips(pair.0.clone());
+        }
         scene.evaluate();
         self.restored_keys = step.keys.as_ref().map(|k| k.0.clone());
         let label = step.label.clone();
@@ -135,6 +146,9 @@ impl History {
         }
         if let Some(pair) = &step.rig {
             scene.restore_rig_state(&pair.1);
+        }
+        if let Some(pair) = &step.clips {
+            scene.set_clips(pair.1.clone());
         }
         scene.evaluate();
         self.restored_keys = step.keys.as_ref().map(|k| k.1.clone());

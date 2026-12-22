@@ -424,7 +424,7 @@ fn load(kind: Kind, id: u64, text: &str, folder: Option<&Path>) -> Loaded {
     let cached = path.as_deref().and_then(|p| std::fs::read(p).ok());
     let bytes = match cached {
         Some(bytes) => bytes,
-        None => match download(id, key) {
+        None => match download_look(id, key) {
             Ok(bytes) => {
                 if let Some(path) = &path {
                     keep(path, &bytes);
@@ -507,14 +507,14 @@ fn download_with_key(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
     Ok(file.body_mut().with_config().limit(MOST_BYTES).read_to_vec()?)
 }
 
-/// An animation as it is on Roblox right now. It isn't kept on disk like a mesh, since
-/// publishing over an animation changes what its ID gives.
-pub fn download_animation(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
+/// An asset with the key, or without it when that doesn't get it.
+fn download(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
     let with_key = if key.is_empty() { Err(NoAsset::Missing) } else { download_with_key(id, key) };
     if with_key == Err(NoAsset::Offline) {
         return with_key;
     }
-    // Roblox's own animations, and any other that's free to use, don't need the key.
+    // Plenty is free for anyone to use, such as Roblox's own animations and the meshes of its
+    // own bodies, and doesn't need the key.
     with_key.or_else(|refused| match (download_public(id), refused) {
         (Ok(bytes), _) => Ok(bytes),
         (Err(_), NoAsset::Key | NoAsset::Private) => Err(refused),
@@ -524,15 +524,15 @@ pub fn download_animation(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
     })
 }
 
-fn download(id: u64, key: &str) -> Result<Vec<u8>, Loaded> {
-    // Roblox's own material pictures come down for anyone, so they don't need a key.
-    if crate::materials::is_public(id) {
-        if let Ok(bytes) = download_public(id) {
-            return Ok(bytes);
-        }
-    }
-    if key.is_empty() {
-        return Err(Loaded::Missing);
-    }
-    download_with_key(id, key).map_err(|error| if error == NoAsset::Key { Loaded::KeyRefused } else { Loaded::Missing })
+/// An animation as it is on Roblox right now. It isn't kept on disk like a mesh, since
+/// publishing over an animation changes what its ID gives.
+pub fn download_animation(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
+    download(id, key)
+}
+
+/// A mesh or picture. Roblox's own material pictures come down for anyone, so the key isn't
+/// tried first for those.
+fn download_look(id: u64, key: &str) -> Result<Vec<u8>, Loaded> {
+    let key = if crate::materials::is_public(id) { "" } else { key };
+    download(id, key).map_err(|error| if error == NoAsset::Key { Loaded::KeyRefused } else { Loaded::Missing })
 }

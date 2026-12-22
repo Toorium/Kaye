@@ -14,7 +14,6 @@ use crate::animation::{Animation, EaseDirection, EaseStyle, FrameNumber, HandleT
 use crate::modifiers;
 use crate::scene::{BoneId, RigId};
 use crate::settings::Action;
-use crate::strip::{Edge, Strip};
 
 mod markers;
 mod strips;
@@ -58,6 +57,10 @@ pub struct TimelineState {
     kept_waveforms: Kept,
     /// The selected marker, by its animation and place in that animation's list.
     marker: Option<(usize, usize)>,
+    /// The picked videos and sounds. Nothing else is picked along with them.
+    strips: Vec<strips::Owner>,
+    /// The mouse went down with Ctrl or Shift, which adds to what's picked.
+    adding: bool,
     marker_edit: Option<markers::Edit>,
     scaling: Option<timing::Scaling>,
     frames: Option<timing::Frames>,
@@ -79,6 +82,10 @@ impl TimelineState {
         self.drag.is_some()
     }
 
+    pub fn unpick_strips(&mut self) {
+        self.strips.clear();
+    }
+
     /// Opens the menu of what the picked keys are for, where the mouse is.
     pub fn pick_key_type(&mut self, ctx: &egui::Context) {
         if let Some(mouse) = ctx.input(|i| i.pointer.latest_pos()) {
@@ -91,6 +98,8 @@ impl TimelineState {
 fn key_types_menu() -> egui::Id {
     egui::Id::unique("kaye key types")
 }
+
+pub use strips::prune as prune_strips;
 
 /// Something is following the mouse until a click. The click is for ending that, and not for
 /// whatever it lands on.
@@ -117,6 +126,8 @@ impl Default for TimelineState {
             kept: Kept::default(),
             kept_waveforms: Kept::default(),
             marker: None,
+            strips: Vec::new(),
+            adding: false,
             marker_edit: None,
             scaling: None,
             frames: None,
@@ -151,14 +162,8 @@ enum Drag {
         anchor: FrameNumber,
         before: Animation,
     },
-    /// A reference's or sound's strip, moved whole or by one end. `grab` is the frame the
-    /// mouse took it at.
-    Strip {
-        owner: strips::Owner,
-        edge: Option<Edge>,
-        grab: f64,
-        before: Strip,
-    },
+    /// References' and sounds' strips, moved whole or by one end.
+    Strips(strips::Held),
 }
 
 /// Puts a key drag back as it was. Returns true when there was one to cancel.
@@ -182,8 +187,8 @@ pub fn cancel_drag(app: &mut KayeApp) -> bool {
             app.animation = before;
             true
         }
-        Some(Drag::Strip { owner, before, .. }) => {
-            strips::put(app, owner, before);
+        Some(Drag::Strips(held)) => {
+            strips::put_back(app, held);
             true
         }
         Some(Drag::Scrub) => true,
@@ -828,12 +833,14 @@ fn key_input(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: &egui::
 
     if pressed && app.timeline.drag.is_none() {
         if let Some(pos) = response.hover_pos() {
-            if strips::press(app, layout, bones, pos) {
+            app.timeline.adding = shift;
+            if strips::press(app, layout, bones, pos, shift) {
                 // A strip has it, or the switch beside one.
             } else if layout.area.contains(pos) && on_markers(app, pos) {
                 markers::press(app, ui.ctx(), layout, pos);
             } else if layout.area.contains(pos) {
                 app.timeline.marker = None;
+                app.timeline.strips.clear();
                 let hit = keys_at(app, layout, bones, pos);
                 if hit.is_empty() {
                     let base = if shift { app.timeline.selected.clone() } else { HashSet::new() };
@@ -943,7 +950,7 @@ fn key_input(app: &mut KayeApp, ui: &mut Ui, layout: &Layout2, response: &egui::
             }
         }
         Some(Drag::Marker { .. }) => markers::drag(app, layout, mouse, released, double),
-        Some(Drag::Strip { .. }) => strips::drag(app, layout, mouse, released),
+        Some(Drag::Strips(_)) => strips::drag(app, layout, mouse, released),
         _ => {}
     }
 }

@@ -3,10 +3,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use egui::text::{LayoutJob, TextWrapping};
-use egui::{CentralPanel, Color32, ColorImage, FontId, Frame, Galley, Margin, Panel, Rect, Response, RichText, ScrollArea, Sense, TextureHandle, TextureId, TextureOptions, Ui, Vec2, pos2, vec2};
+use egui::{CentralPanel, Color32, ColorImage, Frame, Margin, Panel, Rect, Response, RichText, ScrollArea, Sense, TextureHandle, TextureId, TextureOptions, Ui, Vec2, pos2, vec2};
 
 use super::icons::{self, Icon};
 use super::{KayeApp, Leave, chrome, theme, viewport};
@@ -100,6 +98,11 @@ fn sidebar(app: &mut KayeApp, ui: &mut Ui) {
     if side_row(ui, Icon::Folder, "Open", false).clicked() {
         app.request_leave(&ctx, Leave::Open(None));
     }
+    for (template, icon) in chrome::TEMPLATES {
+        if side_row(ui, icon, template.label(), false).clicked() {
+            app.request_leave(&ctx, Leave::NewWith(template));
+        }
+    }
     if side_row(ui, Icon::Import, "Import Rig", false).clicked() {
         app.open_import_dialog(&ctx);
     }
@@ -150,13 +153,6 @@ fn nothing_here(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(theme::text_dim()));
 }
 
-/// One line of text cut off with an ellipsis once it's wider than `width`.
-fn one_line(ui: &Ui, text: String, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
-    let mut job = LayoutJob::simple(text, font, color, width);
-    job.wrap = TextWrapping::truncate_at_width(width);
-    ui.painter().layout_job(job)
-}
-
 fn recent_section(app: &mut KayeApp, ui: &mut Ui) -> Option<PathBuf> {
     heading(ui, "Recent");
     if app.home.recent.is_empty() {
@@ -199,7 +195,7 @@ fn card(ui: &mut Ui, file: &Recent, picture: Option<TextureId>, now: u64) -> Res
         icons::paint(painter, Rect::from_center_size(tile.center(), Vec2::splat(44.0)), Icon::Rig, theme::rig_icon());
     }
     let name_color = if hovered { theme::ink() } else { theme::text() };
-    let name = one_line(ui, file.name(), theme::font(), name_color, CARD_WIDTH);
+    let name = chrome::one_line(ui, file.name(), theme::font(), name_color, CARD_WIDTH);
     ui.painter().galley(tile.left_bottom() + vec2(0.0, 8.0), name, name_color);
     let when = library::time_ago(file.opened, now);
     ui.painter().text(tile.left_bottom() + vec2(0.0, 26.0), egui::Align2::LEFT_TOP, when, theme::small_font(), theme::text_faint());
@@ -239,7 +235,7 @@ fn backup_row(ui: &mut Ui, backup: &Backup, index: usize, now: u64) -> Response 
     let color = if hovered { theme::ink() } else { theme::text() };
     icons::paint(painter, Rect::from_center_size(rect.left_center() + vec2(16.0, 0.0), Vec2::splat(15.0)), Icon::File, theme::text_dim());
     let room = (rect.width() - WHEN_FROM_RIGHT - 170.0).max(60.0);
-    let name = one_line(ui, backup.name.clone(), theme::font(), color, room);
+    let name = chrome::one_line(ui, backup.name.clone(), theme::font(), color, room);
     let at = rect.left_center() + vec2(34.0, -name.size().y * 0.5);
     let painter = ui.painter();
     painter.galley(at, name, color);

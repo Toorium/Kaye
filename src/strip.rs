@@ -7,6 +7,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::reference::Reference;
+use crate::sound::Sound;
+
 /// The shortest a strip can be trimmed to, in timeline frames.
 pub const SHORTEST: f64 = 1.0;
 
@@ -18,6 +21,13 @@ pub struct Strip {
     /// The clip's length in seconds. 0 for a picture, which lasts as long as its strip.
     #[serde(default)]
     pub duration: f64,
+}
+
+/// Every clip on the timeline as it lies, for undo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Clips {
+    pub references: Vec<Reference>,
+    pub sounds: Vec<Sound>,
 }
 
 /// Which end of a strip is being dragged.
@@ -54,6 +64,18 @@ impl Strip {
     pub fn fill_length(&mut self, frames: f64, rate: f64) {
         if self.trim_out <= self.trim_in {
             self.trim_out = if self.is_endless() { self.trim_in + frames.max(SHORTEST) / rate } else { self.duration };
+        }
+    }
+
+    /// Takes in how long the clip really is, now that it's been read.
+    pub fn measure(&mut self, duration: f64) {
+        // Only write what really changed, since anything written counts as unsaved work.
+        if (self.duration - duration).abs() > 1e-4 {
+            self.duration = duration;
+            if !self.is_endless() {
+                self.trim_out = self.trim_out.min(duration);
+                self.trim_in = self.trim_in.min(self.trim_out);
+            }
         }
     }
 

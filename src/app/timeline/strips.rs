@@ -12,7 +12,8 @@ use crate::app::kept::{Kept, Signature};
 use crate::app::{KayeApp, chrome, references, sounds, theme};
 use crate::media::MediaKind;
 use crate::scene::BoneId;
-use crate::strip::{Edge, Strip};
+use crate::settings::Action;
+use crate::strip::{Clips, Edge, Strip};
 
 /// The eye or speaker at the right of a row.
 const TOGGLE_WIDTH: f32 = 22.0;
@@ -86,36 +87,138 @@ pub(super) fn hover(app: &KayeApp, ui: &Ui, layout: &Layout2, bones: &[BoneId], 
     }
 }
 
-/// Takes hold of the strip under the mouse. Returns false when there isn't one.
-pub(super) fn press(app: &mut KayeApp, layout: &Layout2, bones: &[BoneId], pos: Pos2) -> bool {
-    let Some((owner, before, edge)) = at(app, layout, bones, pos) else {
+/// Strips on their way somewhere: which the mouse took and where, and how they all lay.
+pub(super) struct Held {
+    owner: Owner,
+    edge: Option<Edge>,
+    /// The frame the mouse took it at.
+    grab: f64,
+    /// Every strip that goes along.
+    before: Vec<(Owner, Strip)>,
+    clips: Clips,
+}
+
+/// Takes hold of the strip under the mouse, and picks it. Adding to what's picked takes one
+/// back out if it's already in. Returns false when there isn't one.
+pub(super) fn press(app: &mut KayeApp, layout: &Layout2, bones: &[BoneId], pos: Pos2, adding: bool) -> bool {
+    let Some((owner, _, edge)) = at(app, layout, bones, pos) else {
         return false;
     };
     app.pause();
-    app.timeline.drag = Some(Drag::Strip { owner, edge, grab: layout.frame_at(pos.x) as f64, before });
+    app.commit_open_edits();
+    let picked = app.timeline.strips.contains(&owner);
+    if adding && picked {
+        app.timeline.strips.retain(|o| *o != owner);
+        return true;
+    }
+    if !picked {
+        pick(app, vec![owner], adding);
+    }
+    // An end is dragged on its own. The middle takes every picked strip along.
+    let along = if edge.is_some() { vec![owner] } else { app.timeline.strips.clone() };
+    let before = along.into_iter().filter_map(|o| Some((o, *o.strip(app)?))).collect();
+    app.timeline.drag = Some(Drag::Strips(Held { owner, edge, grab: layout.frame_at(pos.x) as f64, before, clips: app.scene.clips() }));
     true
 }
 
+/// Picks strips in place of whatever else the timeline had picked.
+fn pick(app: &mut KayeApp, owners: Vec<Owner>, adding: bool) {
+    app.timeline.selected.clear();
+    app.timeline.marker = None;
+    if !adding {
+        app.timeline.strips.clear();
+    }
+    app.timeline.strips.extend(owners);
+}
+
 pub(super) fn drag(app: &mut KayeApp, layout: &Layout2, mouse: Pos2, released: bool) {
-    let Some(Drag::Strip { owner, edge, grab, before }) = &app.timeline.drag else {
+    let Some(Drag::Strips(held)) = &app.timeline.drag else {
         return;
     };
-    let (owner, edge, grab, mut moved) = (*owner, *edge, *grab, *before);
     // Whole frames, so a strip lines up with keys.
     let frame = layout.frame_at(mouse.x) as f64;
-    match edge {
-        None => moved.move_by((frame - grab).round()),
-        Some(edge) => moved.drag_edge(edge, frame.round(), owner.rate(app)),
+    let moved: Vec<(Owner, Strip)> = held
+        .before
+        .iter()
+        .map(|(owner, strip)| {
+            let mut strip = *strip;
+            match held.edge {
+                None => strip.move_by((frame - held.grab).round()),
+                Some(edge) => strip.drag_edge(edge, frame.round(), owner.rate(app)),
+            }
+            (*owner, strip)
+        })
+        .collect();
+    let still = moved.iter().zip(&held.before).all(|((_, now), (_, before))| now == before);
+    for (owner, strip) in moved {
+        put(app, owner, strip);
     }
-    put(app, owner, moved);
     if released {
-        app.timeline.drag = None;
+        if let Some(Drag::Strips(held)) = app.timeline.drag.take() {
+            if !still {
+                let label = if held.edge.is_some() { "Trim clip" } else { "Move clip" };
+                app.history.push_clips(label, held.clips, app.scene.clips());
+            } else if !app.timeline.adding {
+                // A click on one of several picks just that one.
+                app.timeline.strips.retain(|o| *o == held.owner);
+            }
+        }
     }
 }
 
-pub(super) fn put(app: &mut KayeApp, owner: Owner, strip: Strip) {
+/// Puts strips back where a drag took them from.
+pub(super) fn put_back(app: &mut KayeApp, held: Held) {
+    for (owner, strip) in held.before {
+        put(app, owner, strip);
+    }
+}
+
+fn put(app: &mut KayeApp, owner: Owner, strip: Strip) {
     if let Some(own) = owner.strip(app) {
         *own = strip;
+    }
+}
+
+/// Lets go of picked strips that aren't there any more, as after an undo.
+pub fn prune(app: &mut KayeApp) {
+    let mut strips = std::mem::take(&mut app.timeline.strips);
+    strips.retain(|owner| owner.strip(app).is_some());
+    app.timeline.strips = strips;
+}
+
+/// Takes strips off the timeline. A sound goes with its last one.
+fn delete(app: &mut KayeApp, owners: &[Owner]) {
+    app.edit_clips("Delete clip", |app| {
+        let gone = |owner: Owner| owners.contains(&owner);
+        app.scene.references.retain(|r| !gone(Owner::Reference(r.id)));
+        for sound in &mut app.scene.sounds {
+            let mut place = 0;
+            sound.strips.retain(|_| {
+                place += 1;
+                !gone(Owner::Sound(sound.id, place - 1))
+            });
+        }
+        app.scene.sounds.retain(|s| !s.strips.is_empty());
+    });
+    // The places of a sound's other strips have moved up.
+    app.timeline.strips.clear();
+}
+
+/// Every strip of a sound.
+fn all_of(app: &KayeApp, id: u64) -> Vec<Owner> {
+    let count = app.scene.sounds.iter().find(|s| s.id == id).map_or(0, |s| s.strips.len());
+    (0..count).map(|place| Owner::Sound(id, place)).collect()
+}
+
+impl KayeApp {
+    /// Deletes the picked videos and sounds. Returns whether there were any.
+    pub fn delete_picked_strips(&mut self) -> bool {
+        if self.timeline.strips.is_empty() || self.timeline.is_dragging() {
+            return false;
+        }
+        let picked = self.timeline.strips.clone();
+        delete(self, &picked);
+        true
     }
 }
 
@@ -131,13 +234,25 @@ pub(super) fn click_name(app: &mut KayeApp, layout: &Layout2, row: TrackRow, pos
             } else {
                 app.references.show(id);
             }
+            if !on_toggle {
+                pick(app, vec![Owner::Reference(id)], false);
+            }
         }
-        TrackRow::Sound { index, .. } if on_toggle => {
-            let sound = &mut app.scene.sounds[index];
-            sound.muted = !sound.muted;
+        TrackRow::Sound { index, .. } if on_toggle => mute(app, app.scene.sounds[index].id),
+        TrackRow::Sound { index, .. } => {
+            let owners = all_of(app, app.scene.sounds[index].id);
+            pick(app, owners, false);
         }
         _ => {}
     }
+}
+
+fn mute(app: &mut KayeApp, id: u64) {
+    app.edit_clips("Mute sound", |app| {
+        if let Some(sound) = app.scene.sounds.iter_mut().find(|s| s.id == id) {
+            sound.muted = !sound.muted;
+        }
+    });
 }
 
 /// Whose menu a right click here opens. Beside a sound's strips it's the sound's own.
@@ -170,12 +285,12 @@ pub(super) fn reference_menu(app: &mut KayeApp, ui: &mut Ui, id: u64) {
     if cfg!(windows) && MediaKind::of(Path::new(&reference.path)) == Some(MediaKind::Video) {
         let added = app.scene.sounds.iter().any(|s| s.path == reference.path);
         if chrome::item(ui, "Add Its Sound", "", !added) {
-            sounds::add_from(app, &reference);
+            app.edit_clips("Add sound", |app| sounds::add_from(app, &reference));
         }
     }
     ui.separator();
-    if chrome::item(ui, "Delete Reference", "", true) {
-        references::delete(app, id);
+    if chrome::item(ui, "Delete Reference", &app.key_text(Action::Delete), true) {
+        delete(app, &[Owner::Reference(id)]);
     }
 }
 
@@ -192,41 +307,49 @@ pub(super) fn sound_menu(app: &mut KayeApp, ui: &mut Ui, id: u64, place: Option<
         }
     }
     if chrome::item(ui, "Duplicate Here", "", true) {
-        let copy = app.scene.sounds[index].strips[place.unwrap_or(0)];
-        app.scene.sounds[index].strips.push(copy);
-        start_here(app, Owner::Sound(id, count));
+        app.edit_clips("Duplicate sound", |app| {
+            let copy = app.scene.sounds[index].strips[place.unwrap_or(0)];
+            app.scene.sounds[index].strips.push(copy);
+            line_up(app, Owner::Sound(id, count));
+        });
     }
     if let Some(place) = place.filter(|_| count > 1) {
-        if chrome::item(ui, "Remove", "", true) {
-            app.scene.sounds[index].strips.remove(place);
+        if chrome::item(ui, "Remove", &app.key_text(Action::Delete), true) {
+            delete(app, &[Owner::Sound(id, place)]);
+            return;
         }
     }
     ui.separator();
-    let sound = &mut app.scene.sounds[index];
+    let (volume, muted) = (app.scene.sounds[index].volume, app.scene.sounds[index].muted);
     ui.horizontal(|ui| {
         ui.add_space(ui.spacing().button_padding.x);
         ui.label("Volume");
         ui.spacing_mut().slider_width = 84.0;
-        let mut percent = (sound.volume * 100.0).round();
+        let mut percent = (volume * 100.0).round();
         if ui.add(Slider::new(&mut percent, 0.0..=100.0).show_value(false)).changed() {
-            sound.volume = percent.round() / 100.0;
+            app.touch_clips("Change volume", |scene| scene.sounds[index].volume = percent.round() / 100.0);
         }
         ui.label(format!("{percent:.0}%"));
     });
-    if chrome::pick(ui, "Mute", sound.muted) {
-        sound.muted = !sound.muted;
+    if chrome::pick(ui, "Mute", muted) {
+        mute(app, id);
     }
     ui.separator();
     if chrome::item(ui, "Replace File...", "", true) {
         sounds::pick_replacement(app, ui.ctx(), id);
     }
     if chrome::item(ui, "Delete Sound", "", true) {
-        app.scene.sounds.remove(index);
+        let all = all_of(app, id);
+        delete(app, &all);
     }
 }
 
 /// Lines the strip's start up with the frame showing.
 fn start_here(app: &mut KayeApp, owner: Owner) {
+    app.edit_clips("Move clip", |app| line_up(app, owner));
+}
+
+fn line_up(app: &mut KayeApp, owner: Owner) {
     let (frame, rate) = (app.frame.round() as f64, owner.rate(app));
     if let Some(strip) = owner.strip(app) {
         strip.start_at(frame, rate);
@@ -248,9 +371,10 @@ fn strip_rect(layout: &Layout2, strip: &Strip, rate: f64, y: f32, height: f32) -
 }
 
 fn paint_strip(app: &KayeApp, painter: &Painter, owner: Owner, rect: Rect, color: Color32) {
-    let dragged = matches!(&app.timeline.drag, Some(Drag::Strip { owner: o, .. }) if *o == owner);
-    painter.rect_filled(rect, 3.0, color.gamma_multiply(if dragged { 0.55 } else { 0.35 }));
-    painter.rect_stroke(rect, 3.0, Stroke::new(1.0, color), StrokeKind::Inside);
+    let picked = app.timeline.strips.contains(&owner);
+    painter.rect_filled(rect, 3.0, color.gamma_multiply(if picked { 0.5 } else { 0.35 }));
+    let edge = if picked { Stroke::new(1.5, theme::accent()) } else { Stroke::new(1.0, color) };
+    painter.rect_stroke(rect, 3.0, edge, StrokeKind::Inside);
 }
 
 /// Text along a strip, or nothing when it's too short for any.

@@ -66,7 +66,6 @@ pub fn header(app: &mut KayeApp, ui: &mut Ui) {
             chrome::menu_titles(ui, |ui| {
                 chrome::view_menu(app, ui);
                 chrome::shading_menu(app, ui);
-                chrome::show_menu(app, ui);
                 if app.mode == super::rig_mode::Mode::Animation {
                     chrome::pose_menu(app, ui);
                 }

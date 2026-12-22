@@ -65,6 +65,7 @@ pub(super) fn press(app: &mut KayeApp, ctx: &egui::Context, layout: &Layout2, po
     };
     app.timeline.marker = Some((clip, index));
     app.timeline.selected.clear();
+    app.timeline.unpick_strips();
     app.pause();
     app.commit_open_edits();
     app.timeline.drag = Some(Drag::Marker { index, grab: layout.frame_at(pos.x).round() as FrameNumber, before: app.animation.clone(), delta: 0 });

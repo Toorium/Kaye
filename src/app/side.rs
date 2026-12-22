@@ -696,6 +696,14 @@ fn new_items(app: &mut KayeApp, ui: &mut Ui, folder: Option<FolderId>) {
         app.new_folder(folder);
         ui.close();
     }
+    chrome::menu(ui, "New Rig", |ui| {
+        for (template, _) in chrome::TEMPLATES {
+            if ui.button(template.label()).clicked() {
+                app.add_template_in(template, folder);
+                ui.close();
+            }
+        }
+    });
     chrome::menu(ui, "New Object", |ui| {
         if ui.button("Camera").clicked() {
             app.add_camera_in(folder);

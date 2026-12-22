@@ -130,8 +130,13 @@ fn name_of(path: &Path) -> String {
     path.file_stem().map_or_else(|| "Sound".to_string(), |s| s.to_string_lossy().into_owned())
 }
 
+/// Adds every file as a sound, as one undo step.
+pub fn add_all(app: &mut KayeApp, paths: &[PathBuf]) {
+    app.edit_clips("Add sound", |app| paths.iter().for_each(|path| add(app, path)));
+}
+
 /// Adds a sound starting at the playhead, where a footstep or a hit would go.
-pub fn add(app: &mut KayeApp, path: &Path) {
+fn add(app: &mut KayeApp, path: &Path) {
     let sound = Sound::new(next_id(&app.scene.sounds), path.to_string_lossy().into_owned(), name_of(path), app.frame.round() as f64);
     push(app, sound);
 }
@@ -169,8 +174,8 @@ pub fn update(app: &mut KayeApp, ctx: &egui::Context) {
             Ok(picked) => {
                 app.sounds.picked = None;
                 match picked {
-                    Picked::New(paths) => paths.iter().for_each(|path| add(app, path)),
-                    Picked::Instead(id, path) => replace(app, id, &path),
+                    Picked::New(paths) => add_all(app, &paths),
+                    Picked::Instead(id, path) => app.edit_clips("Replace sound", |app| replace(app, id, &path)),
                 }
             }
             Err(TryRecvError::Disconnected) => app.sounds.picked = None,
@@ -181,6 +186,14 @@ pub fn update(app: &mut KayeApp, ctx: &egui::Context) {
     play(app);
 }
 
+/// Gives every strip of a sound its real length.
+fn measure(sound: &mut Sound, duration: f64, rate: f64) {
+    for strip in &mut sound.strips {
+        strip.measure(duration);
+        strip.fill_length(0.0, rate);
+    }
+}
+
 fn read_files(app: &mut KayeApp, ctx: &egui::Context) {
     let rate = rate(app);
     let mut errors = Vec::new();
@@ -189,6 +202,10 @@ fn read_files(app: &mut KayeApp, ctx: &egui::Context) {
     for sound in sounds {
         let file = app.sounds.files.entry(sound.id).or_insert_with(|| File::read(&sound.path, ctx));
         let State::Reading(rx) = &file.state else {
+            // Undo can bring back a strip from before its file had been read.
+            if let State::Ready(samples) = &file.state {
+                measure(sound, samples.duration(), rate);
+            }
             continue;
         };
         let read = match rx.try_recv() {
@@ -198,16 +215,7 @@ fn read_files(app: &mut KayeApp, ctx: &egui::Context) {
         };
         match read {
             Ok(samples) => {
-                let duration = samples.duration();
-                for strip in &mut sound.strips {
-                    // Only write what really changed, since anything written counts as unsaved work.
-                    if (strip.duration - duration).abs() > 1e-4 {
-                        strip.duration = duration;
-                        strip.trim_out = strip.trim_out.min(duration);
-                        strip.trim_in = strip.trim_in.min(strip.trim_out);
-                    }
-                    strip.fill_length(0.0, rate);
-                }
+                measure(sound, samples.duration(), rate);
                 file.state = State::Ready(Arc::new(samples));
             }
             Err(error) => {

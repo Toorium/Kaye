@@ -40,4 +40,5 @@ pub mod settings;
 pub mod sound;
 pub mod spring;
 pub mod strip;
+pub mod templates;
 pub mod update;

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::Arc;
 
-use egui::{Align2, Color32, ColorImage, Frame, Id, Margin, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
+use egui::{Align, Align2, Color32, ColorImage, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Rect, Sense, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
 use super::chrome;
 use super::icons::{self, Icon};
@@ -17,7 +17,7 @@ use super::{KayeApp, ToastKind, theme};
 use crate::media::{self, Loaded, MediaKind};
 use crate::reference::{Reference, WindowPlace, next_id};
 
-const HEADER: f32 = 24.0;
+const HEADER: f32 = chrome::STRIP_HEIGHT;
 /// A new window's width, with its height from the picture's shape.
 const NEW_WIDTH: f32 = 360.0;
 
@@ -42,11 +42,13 @@ struct Place {
 }
 
 impl References {
-    /// Where every window is, for saving with the view.
-    pub fn places(&self) -> Vec<WindowPlace> {
+    /// Where every reference's window is, for saving with the view. One that was deleted
+    /// keeps its place until Kaye closes the project, for undo.
+    pub fn places(&self, references: &[Reference]) -> Vec<WindowPlace> {
         let mut places: Vec<WindowPlace> = self
             .places
             .iter()
+            .filter(|(id, _)| references.iter().any(|r| r.id == **id))
             .map(|(id, p)| WindowPlace { id: *id, rect: [p.rect.min.x, p.rect.min.y, p.rect.width(), p.rect.height()], open: p.open, popped: p.popped })
             .collect();
         places.sort_by_key(|p| p.id);
@@ -290,19 +292,18 @@ pub fn is_reference_file(path: &Path) -> bool {
     MediaKind::of(path).is_some()
 }
 
+/// Adds every file as a reference, as one undo step.
+pub fn add_all(app: &mut KayeApp, paths: &[PathBuf]) {
+    app.edit_clips("Add reference", |app| paths.iter().for_each(|path| add(app, path)));
+}
+
 /// Adds a reference starting at the animation's first frame, and opens its window.
-pub fn add(app: &mut KayeApp, path: &Path) {
+fn add(app: &mut KayeApp, path: &Path) {
     let name = path.file_stem().map_or_else(|| "Reference".to_string(), |s| s.to_string_lossy().into_owned());
     let id = next_id(&app.scene.references);
     let reference = Reference::new(id, path.to_string_lossy().into_owned(), name, app.animation.start as f64);
     app.scene.references.push(reference);
     app.references.places.insert(id, new_place(id, None));
-}
-
-pub fn delete(app: &mut KayeApp, id: u64) {
-    app.scene.references.retain(|r| r.id != id);
-    app.references.players.remove(&id);
-    app.references.places.remove(&id);
 }
 
 /// Timeline frames per second of clip, from Preferences.
@@ -317,9 +318,7 @@ pub fn update(app: &mut KayeApp, ctx: &egui::Context) {
         match rx.try_recv() {
             Ok(paths) => {
                 app.references.picked = None;
-                for path in paths {
-                    add(app, &path);
-                }
+                add_all(app, &paths);
             }
             Err(TryRecvError::Disconnected) => app.references.picked = None,
             Err(TryRecvError::Empty) => {}
@@ -347,13 +346,11 @@ pub fn update(app: &mut KayeApp, ctx: &egui::Context) {
                 app.toast(ToastKind::Error, format!("{name}: {error}"));
             }
         }
-        // Only write what really changed, since anything written counts as unsaved work.
         let reference = &mut app.scene.references[index];
-        if started && ((reference.strip.duration - duration).abs() > 1e-4 || (reference.fps - fps).abs() > 1e-3) {
-            reference.strip.duration = duration;
-            reference.fps = fps;
-            if !reference.is_picture() {
-                reference.strip.trim_out = reference.strip.trim_out.min(duration);
+        if started {
+            reference.strip.measure(duration);
+            if (reference.fps - fps).abs() > 1e-3 {
+                reference.fps = fps;
             }
         }
         if started && reference.strip.trim_out <= reference.strip.trim_in && (reference.is_picture() || duration > 0.0) {
@@ -404,7 +401,7 @@ pub fn windows(app: &mut KayeApp, ctx: &egui::Context) {
 
 fn floating(app: &mut KayeApp, ctx: &egui::Context, index: usize, place: &mut Place) {
     let reference = &app.scene.references[index];
-    let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(4));
+    let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::ZERO);
     // The path is part of the id, so another project's reference with the same number
     // doesn't open where this one was.
     let shown = egui::Window::new(reference.name.clone())
@@ -434,7 +431,7 @@ fn pop_out(app: &mut KayeApp, ctx: &egui::Context, index: usize, place: &mut Pla
         .with_min_inner_size([160.0, 120.0]);
     let mut closed = false;
     ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
-        let panel = Frame::new().fill(theme::panel()).inner_margin(Margin::same(4));
+        let panel = Frame::new().fill(theme::panel());
         egui::CentralPanel::default().frame(panel).show(ui, |ui| {
             contents(app, ui, index, place);
         });
@@ -451,36 +448,53 @@ fn pop_out(app: &mut KayeApp, ctx: &egui::Context, index: usize, place: &mut Pla
     }
 }
 
-/// The header with the name and buttons, then the picture fitted to what's left.
+/// The name and buttons along the top. Any of it that isn't a button drags the window.
+fn title(app: &KayeApp, ui: &mut Ui, reference: &Reference, place: &mut Place) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER), Sense::hover());
+    let r = if place.popped { 0 } else { theme::WINDOW_RADIUS };
+    ui.painter().rect_filled(rect, CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, theme::header());
+    let mut side = ui.new_child(UiBuilder::new().max_rect(rect.shrink2(vec2(4.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
+    side.spacing_mut().item_spacing.x = 2.0;
+    if chrome::icon_button(&mut side, Icon::Close, true, false, "Close").clicked() {
+        place.open = false;
+    }
+    let (icon, tip) = if place.popped { (Icon::PopIn, "Back into Kaye") } else { (Icon::PopOut, "Own Window") };
+    if chrome::icon_button(&mut side, icon, true, false, tip).clicked() {
+        place.popped = !place.popped;
+    }
+    let mut end = side.min_rect().left() - 8.0;
+    let painter = ui.painter();
+    if let Some(progress) = app.references.loading(reference.id) {
+        end = painter.text(pos2(end, rect.center().y), Align2::RIGHT_CENTER, format!("{:.0}%", progress * 100.0), theme::font(), theme::text_faint()).left() - 8.0;
+    }
+    let picture = MediaKind::of(Path::new(&reference.path)) == Some(MediaKind::Picture);
+    let mark = Rect::from_center_size(rect.left_center() + vec2(17.0, 0.0), Vec2::splat(15.0));
+    icons::paint(painter, mark, if picture { Icon::Image } else { Icon::Animations }, theme::text_dim());
+    let left = mark.right() + 7.0;
+    let name = chrome::one_line(ui, reference.name.clone(), theme::font(), theme::ink(), (end - left).max(0.0));
+    let cut = name.elided;
+    painter.galley(pos2(left, rect.center().y - name.size().y * 0.5), name, theme::ink());
+    // Text drawn this way never takes the mouse, which a label would, to select its letters.
+    let handle = ui.interact(Rect::from_x_y_ranges(rect.left()..=end, rect.y_range()), ui.scope_id().with("title"), Sense::hover());
+    if handle.hovered() && !place.popped {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+    }
+    if cut {
+        handle.on_hover_text(&reference.name);
+    }
+}
+
+/// The title, then the picture fitted to what's left.
 fn contents(app: &mut KayeApp, ui: &mut Ui, index: usize, place: &mut Place) {
-    let reference = &app.scene.references[index];
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let reference = app.scene.references[index].clone();
     let id = reference.id;
-    let name = reference.name.clone();
-    let picture = reference.is_picture() && MediaKind::of(Path::new(&reference.path)) == Some(MediaKind::Picture);
-    ui.horizontal(|ui| {
-        ui.set_height(HEADER - 4.0);
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        icons::paint(ui.painter(), rect, if picture { Icon::Image } else { Icon::Animations }, theme::text_dim());
-        ui.label(RichText::new(&name).color(theme::text()));
-        if let Some(progress) = app.references.loading(id) {
-            ui.label(RichText::new(format!("{:.0}%", progress * 100.0)).color(theme::text_faint()));
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 1.0;
-            if chrome::icon_button(ui, Icon::Close, true, false, "Close").clicked() {
-                place.open = false;
-            }
-            let (icon, tip) = if place.popped { (Icon::PopIn, "Back into Kaye") } else { (Icon::PopOut, "Own Window") };
-            if chrome::icon_button(ui, icon, true, false, tip).clicked() {
-                place.popped = !place.popped;
-            }
-        });
-    });
+    title(app, ui, &reference, place);
     let area = ui.available_rect_before_wrap();
     let (area, _) = ui.allocate_exact_size(area.size().max(vec2(1.0, 1.0)), Sense::hover());
     let painter = ui.painter_at(area);
-    painter.rect_filled(area, 2.0, Color32::from_gray(18));
+    let r = if place.popped { 0 } else { theme::WINDOW_RADIUS };
+    painter.rect_filled(area, CornerRadius { nw: 0, ne: 0, sw: r, se: r }, Color32::from_gray(18));
     let player = app.references.players.get(&id);
     match player.and_then(|p| p.texture.as_ref().map(|t| (p, t))) {
         Some((_, texture)) => {

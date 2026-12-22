@@ -13,8 +13,9 @@ use crate::math::Xf;
 use crate::modifiers;
 use crate::plugins::Workspace;
 use crate::scene::{BoneId, BoneKind, DEFAULT_FOV, FolderId, MAX_FOV, PartShape, RigId, RigKind, SHAPE_SIZE, Scene, free_name};
+use crate::templates::Template;
 
-const KINDS: [&str; 8] = ["block", "sphere", "cylinder", "wedge", "corner_wedge", "baseplate", "camera", "folder"];
+const KINDS: [&str; 10] = ["block", "sphere", "cylinder", "wedge", "corner_wedge", "baseplate", "camera", "folder", "r6_rig", "r15_rig"];
 const OBJECT: &str = "The name of a rig, shape, camera or folder, as get_scene lists them.";
 const SMALLEST: f32 = 0.05;
 const BIGGEST: f32 = 2048.0;
@@ -43,14 +44,14 @@ pub(super) fn specs() -> Vec<Spec> {
         })
     };
     let mut add = properties();
-    add["kind"] = json!({ "type": "string", "enum": KINDS, "description": "What to add. A baseplate is Studio's, under everything. A camera starts where the 3D view is, unless placed." });
+    add["kind"] = json!({ "type": "string", "enum": KINDS, "description": "What to add. A baseplate is Studio's, under everything. A camera starts where the 3D view is, unless placed. r6_rig and r15_rig are Roblox characters standing on the floor, ready to animate." });
     let mut set = properties();
     set["object"] = json!({ "type": "string", "description": OBJECT });
     vec![
         Spec {
             name: "add_object",
             title: "Add object",
-            description: "Spawn a shape (block, sphere, cylinder, wedge or corner_wedge), a baseplate, a camera or a folder, as the Objects tab does, and select it. A shape lands on the floor beside what's there unless placed. Anything else it takes is set right away, as set_object would. Shapes and cameras can be animated by keying them with set_object.",
+            description: "Spawn a shape (block, sphere, cylinder, wedge or corner_wedge), a baseplate, a camera, a folder, or a rig (r6_rig or r15_rig), as Kaye's toolbar does, and select it. A shape or rig lands on the floor beside what's there unless placed. Anything else it takes is set right away, as set_object would. Shapes and cameras can be animated by keying them with set_object.",
             kind: Kind::Change,
             schema: schema(add, &["kind"]),
         },
@@ -241,6 +242,8 @@ fn add_object(ws: &mut Workspace, args: &Args) -> Result<String, String> {
         "wedge" => Some(PartShape::Wedge),
         "cornerwedge" => Some(PartShape::CornerWedge),
         "baseplate" | "camera" | "folder" => None,
+        "r6rig" | "r6" => return add_rig(ws, args, Template::R6, &c),
+        "r15rig" | "r15" => return add_rig(ws, args, Template::R15, &c),
         _ => return Err(format!("kind is one of {}.", KINDS.join(", "))),
     };
     if kind == "folder" {
@@ -283,6 +286,19 @@ fn add_object(ws: &mut Workspace, args: &Args) -> Result<String, String> {
     let at = point(ws.scene.bones[bone].frame.pos);
     let keyed = if said.iter().any(|s| s.starts_with("keyed")) { format!(", keyed on frame {}", ws.frame) } else { String::new() };
     Ok(format!("Added the {kind} \"{name}\" at {at}{keyed}, and selected it."))
+}
+
+fn add_rig(ws: &mut Workspace, args: &Args, template: Template, c: &Changes) -> Result<String, String> {
+    not_for(args, &POSED_ONLY, "A rig")?;
+    not_for(args, &SHAPE_ONLY, "A rig")?;
+    let rig = template.open();
+    let middle = beside_everything(ws, rig.size);
+    let id = rig.add_to(&mut ws.scene, Vec3::new(middle.x, ws.floor, middle.z));
+    ws.animation.ensure_clips(&ws.scene);
+    change(ws, Object::Rig(id), c)?;
+    ws.selected = ws.scene.live_bones(id).first().copied().into_iter().collect();
+    let at = point(ws.scene.rig_frame(id).pos);
+    Ok(format!("Added the {} \"{}\", standing at {at}. get_scene lists its bones.", template.label(), ws.scene.rigs[id].name))
 }
 
 /// Where something `size` big lands when it isn't placed: on the floor beside everything

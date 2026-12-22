@@ -31,6 +31,8 @@ icons! {
     Rotate => "arrow-clockwise",
     Bone => "bone",
     Rig => "person-arms-spread",
+    R6 => "rig-r6",
+    R15 => "rig-r15",
     Part => "cube",
     Eye => "eye",
     EyeOff => "eye-slash",

@@ -515,7 +515,7 @@ fn pretty(value: &Value) -> Result<String, String> {
 }
 
 fn nothing_open() -> String {
-    "Nothing is open in Kaye yet. Bring in a rig with import_file, or spawn shapes with add_object.".to_string()
+    "Nothing is open in Kaye yet. Add a rig with add_object (r6_rig or r15_rig), or bring one in with import_file.".to_string()
 }
 
 fn live_rigs(scene: &Scene) -> Vec<RigId> {
