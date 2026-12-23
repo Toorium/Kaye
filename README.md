@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/images/logo.png" alt="Kaye logo" width="128" height="128">
   <h1>Kaye</h1>
-  <p>A Blender-style animation tool made only for Roblox</p>
+  <p>A Blender-style animation tool made only for Roblox.<br><b>Animate your rig, then drag it straight into Studio.</b></p>
   <p>
     <a href="https://github.com/Toorium/Kaye/releases/latest"><img src="https://img.shields.io/github/v/release/Toorium/Kaye?label=release&color=F36B70" alt="Latest release"></a>
     <a href="https://github.com/Toorium/Kaye/releases"><img src="https://img.shields.io/github/downloads/Toorium/Kaye/total?color=F36B70" alt="Downloads"></a>
@@ -19,7 +19,13 @@
   <p><a href="https://github.com/Toorium/Kaye/releases/download/v2.0.0/Kaye-2.0.0-preview.mp4">Get the full trailer with sound</a></p>
 </div>
 
-Kaye is a free animation program for Roblox. Open your rig, animate it, and send it straight back to Studio or publish it to Roblox. If you know Blender, you'll feel at home in minutes.
+Kaye is a free animation program for Roblox. If you know Blender, you'll feel at home in minutes.
+
+## Drag it straight into Studio
+
+Grab your rig in Kaye's Workspace, pull it out of the window and drop it into Roblox Studio. It lands in your game with every animation already on it.
+
+No plugin, no export menu, no files to go looking for.
 
 ![Kaye with an R6 avatar open](docs/images/cover.png)
 
@@ -29,7 +35,7 @@ Kaye is a free animation program for Roblox. Open your rig, animate it, and send
 - **Posing:** IK with a control at each end of the limb, Blender's G and R keys, mirroring, breakdowns and snapping.
 - **Animating:** a timeline and Graph Editor, plus a 3D Graph for bending paths right in the view. Onion skins, animated cameras, sounds and reference videos.
 - **Physics:** ragdolls that land on things and lie still, springs for hair and capes, and Shake for anything that trembles.
-- **Exporting:** publish straight to Roblox, or export for Studio with markers and priority.
+- **Into Roblox:** drag the rig into Studio, publish the animation straight to Roblox, or export a file, with markers and priority.
 - **Rigging:** join parts with Motor6Ds and move their joints.
 - **AI apps:** Claude, ChatGPT and others can work in Kaye while you watch, once you turn it on in Preferences.
 
@@ -44,7 +50,7 @@ Kaye is a free animation program for Roblox. Open your rig, animate it, and send
 1. Open Kaye and add your Roblox API key. It shows you how, and the key stays on your computer. You can skip this, but meshes and clothing may not show.
 2. Click **Import Rig** and pick R6, R15 or a file. For your own rig, right-click it in Studio and pick **Save to File**.
 3. Pose it. Auto Key is on, so every pose gets a key.
-4. Use **File > Publish to Roblox**, or **File > Export** to bring it into Studio.
+4. Drag the rig from the Workspace on the right straight into Studio. You can also use **File > Publish to Roblox** or **File > Export**.
 
 Something broken? [Open an issue](https://github.com/Toorium/Kaye/issues) and attach the `.rbxm` if you can.
 
