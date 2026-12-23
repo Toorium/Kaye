@@ -29,8 +29,6 @@ No plugin, no export menu, no files to go looking for.
 
 ![Dragging a dancing rig out of Kaye and into Roblox Studio, where it does the same dance](docs/images/drag-to-studio.gif)
 
-![Kaye with an R6 avatar open](docs/images/cover.png)
-
 ## What it does
 
 - **Rigs:** R6, R15, custom and skinned rigs from Studio, or a ready-made R6 or R15 in one click. Swap a rig for another and keep its animation.
