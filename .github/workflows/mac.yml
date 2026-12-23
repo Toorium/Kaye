@@ -1,5 +1,6 @@
 # Tests Kaye on Apple and Intel Macs, and builds Kaye.app and its .dmg, which are left on the
 # run's page to download. It publishes nothing.
+# If GitHub has no Mac free it cancels the job after 15 minutes. Nothing is wrong then, so run it again.
 name: Mac
 
 on:
