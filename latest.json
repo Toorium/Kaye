@@ -1,12 +1,12 @@
 {
-    "version":  "0.1.10",
-    "notes":  "Smarter Bezier curves: they never bounce past a key, swing back beside a fast move, or stall between keys, unless you shape them that way. In the Graph tab, clicking or dragging a key no longer bends its curve through a handle hidden under it, and pulling a handle upright no longer sends its partner flying. Animations you already made can shift slightly between keys, never at a key.",
+    "version":  "2.0.0",
+    "notes":  "The biggest Kaye update so far.\n\n- A completely new look, with a new logo and icons\n- IK rebuilt, with a control at each end of the limb. Foot Lock is part of it now, and your old projects play the same\n- Ragdolls rebuilt with real physics\n- 3D Graph, for bending paths right in the view\n- Shake, Walk Speed, Mirror Cycle, Clean Up Keys, Pivot and a trackball\n- R6 and R15 rigs built in, and swapping a rig while keeping its animation\n- Publish to Roblox, straight from the File menu\n- Kaye for Mac is coming to this release very soon\n\nAnd still the best part: drag your rig out of Kaye and drop it straight into Roblox Studio, with every animation on it.\n\nGood to know:\n\n- 2.0.0 comes with a new license, the Kaye License 2.0. It\u0027s still free, and what you make is yours. If you\u0027re updating, the license in this window is the old one, and the new one is at https://github.com/Toorium/Kaye/blob/main/LICENSE\n- The Plugins menu and selection sets are gone\n- Projects that use the new IK or Shake won\u0027t open in older versions",
     "files":  [
                   {
                       "path":  "kaye.exe",
-                      "size":  48924672,
-                      "sha256":  "4fff0aa6bcab65f890594d9ae75e5d219274964bc641876600cdeb6395f61efb",
-                      "url":  "https://github.com/Toorium/Kaye/releases/download/v0.1.10/kaye.exe"
+                      "size":  39302144,
+                      "sha256":  "efdbe4264d3d6a851143e8ac73232fa386c23c0d3b59cbd9998147a23a04ff91",
+                      "url":  "https://github.com/Toorium/Kaye/releases/download/v2.0.0/kaye.exe"
                   }
               ]
 }
