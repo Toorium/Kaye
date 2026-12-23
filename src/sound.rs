@@ -27,8 +27,14 @@ use mixer::Voice;
 
 /// What Kaye reads by itself.
 const OWN_EXTENSIONS: &[&str] = &["wav", "mp3", "ogg", "flac"];
-/// What Windows reads for it, as it does a video's sound.
-const WINDOWS_EXTENSIONS: &[&str] = &["m4a", "aac", "wma"];
+/// What the system reads for it, as it does a video's sound.
+const SYSTEM_EXTENSIONS: &[&str] = if cfg!(windows) {
+    &["m4a", "aac", "wma"]
+} else if cfg!(target_os = "macos") {
+    &["m4a", "aac"]
+} else {
+    &[]
+};
 
 /// Only this much of a long sound is kept, in seconds. It's a quarter of a gigabyte.
 const LONGEST: usize = 20 * 60;
@@ -81,7 +87,7 @@ pub fn next_id(sounds: &[Sound]) -> u64 {
 
 /// Every extension a sound can be added from, for the file picker.
 pub fn extensions() -> Vec<&'static str> {
-    OWN_EXTENSIONS.iter().chain(WINDOWS_EXTENSIONS.iter().filter(|_| cfg!(windows))).copied().collect()
+    OWN_EXTENSIONS.iter().chain(SYSTEM_EXTENSIONS).copied().collect()
 }
 
 fn has_extension(path: &Path, extensions: &[&str]) -> bool {

@@ -230,6 +230,11 @@ fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Fr
         )
     });
     let hovered = response.hovered();
+    // Two fingers on a Mac's trackpad scroll to zoom already, and pinching does it too.
+    let pinch = if cfg!(target_os = "macos") { ctx.input(|i| i.zoom_delta()) } else { 1.0 };
+    if hovered && pinch != 1.0 && app.camera.through.is_none() {
+        app.camera.zoom(1.0 / pinch);
+    }
 
     app.sync_camera_view(rect);
     camera_input(app, &response, delta, modifiers, scroll, hovered, rect, mouse);
@@ -323,7 +328,7 @@ fn camera_input(
     if middle || alt_left {
         if modifiers.shift {
             app.camera.pan(delta.x * nav.pan_speed, delta.y * nav.pan_speed, rect);
-        } else if modifiers.ctrl {
+        } else if modifiers.command {
             app.camera.zoom((delta.y * 0.008 * nav.zoom_speed).exp());
         } else {
             let (dx, dy) = (delta.x * nav.orbit_speed, delta.y * nav.orbit_speed);
@@ -417,7 +422,7 @@ fn pose_input(
     if placing_point(app, ctx, inside, rect, mouse) {
         return;
     }
-    let snap = app.drag_snap(modifiers.ctrl);
+    let snap = app.drag_snap(modifiers.command);
     if let Some(session) = &mut app.session {
         app.hover = Selection::None;
         session.snap = snap;
@@ -461,7 +466,7 @@ fn pose_input(
         ctx.request_repaint();
         if released && app.mode == Mode::Rigging {
             app.box_select = None;
-            let adding = modifiers.shift || modifiers.ctrl;
+            let adding = modifiers.shift || modifiers.command;
             if !adding {
                 app.rig_click(Selection::None, false);
             }
@@ -473,7 +478,7 @@ fn pose_input(
         } else if released {
             app.box_select = None;
             let bones = bones_in_box(app, rect, Rect::from_two_pos(anchor, mouse));
-            app.select_bones(bones, modifiers.shift || modifiers.ctrl);
+            app.select_bones(bones, modifiers.shift || modifiers.command);
             app.scroll_to_selection = true;
         }
         return;
@@ -484,13 +489,13 @@ fn pose_input(
             app.swallow_click = false;
         } else if !modifiers.alt && app.mode == Mode::Rigging {
             let picked = rig_pick(app, rect, mouse);
-            app.rig_click(picked, modifiers.shift || modifiers.ctrl);
+            app.rig_click(picked, modifiers.shift || modifiers.command);
         } else if !modifiers.alt {
             let picked = pick(app, rect, mouse);
             app.scroll_to_selection = true;
             match picked {
-                Selection::Bone(bone) if modifiers.shift || modifiers.ctrl => app.toggle_bone(bone),
-                _ if modifiers.shift || modifiers.ctrl => {}
+                Selection::Bone(bone) if modifiers.shift || modifiers.command => app.toggle_bone(bone),
+                _ if modifiers.shift || modifiers.command => {}
                 other => app.select(other),
             }
         }

@@ -65,9 +65,9 @@ impl GraphicsApi {
     /// Whether this operating system has it at all.
     pub fn exists_here(self) -> bool {
         match self {
-            GraphicsApi::Auto | GraphicsApi::OpenGl => true,
+            GraphicsApi::Auto => true,
             GraphicsApi::Direct3D12 => cfg!(windows),
-            GraphicsApi::Vulkan => !cfg!(target_os = "macos"),
+            GraphicsApi::Vulkan | GraphicsApi::OpenGl => !cfg!(target_os = "macos"),
             GraphicsApi::Metal => cfg!(target_os = "macos"),
         }
     }
@@ -405,7 +405,18 @@ fn settings_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("KAYE_SETTINGS") {
         return Some(PathBuf::from(path));
     }
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Kaye").join("settings.json"))
+    Some(own_folder()?.join("Kaye").join("settings.json"))
+}
+
+/// The folder where programs keep their own files for this account.
+#[cfg(target_os = "macos")]
+fn own_folder() -> Option<PathBuf> {
+    Some(std::env::home_dir()?.join("Library").join("Application Support"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn own_folder() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(PathBuf::from)
 }
 
 /// Exists while Kaye is starting up. Finding it on launch means the last start died
@@ -523,7 +534,7 @@ impl Settings {
         if key_kept_securely() {
             let key = &self.system.roblox_api_key;
             let stored = crate::secrets::load_key().unwrap_or_default() == *key || crate::secrets::save_key(key);
-            // If Windows won't hold it, the file keeps it, so the key isn't lost.
+            // If the system won't hold it, the file keeps it, so the key isn't lost.
             if stored {
                 written.system.roblox_api_key.clear();
             }
@@ -544,7 +555,8 @@ fn key_kept_securely() -> bool {
     crate::secrets::available()
 }
 
-/// A key with its modifiers, stored as text like `Ctrl+Shift+Z`.
+/// A key with its modifiers, stored as text like `Ctrl+Shift+Z`. On a Mac, Ctrl stands for Cmd,
+/// so the same settings file works on both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct KeyCombo {
@@ -578,6 +590,18 @@ impl KeyCombo {
             shift,
             alt,
         })
+    }
+
+    /// As people here know it: `Cmd+Shift+Z` on a Mac.
+    pub fn label(&self) -> String {
+        let text = self.to_string();
+        if cfg!(target_os = "macos") { text.replace("Ctrl+", "Cmd+").replace("Alt+", "Option+") } else { text }
+    }
+
+    /// Whether this is the key pressed. A Mac's delete key is the one Windows calls Backspace,
+    /// so there it counts as Delete too.
+    pub fn is_key(&self, key: Key) -> bool {
+        key == self.key || (cfg!(target_os = "macos") && self.key == Key::Delete && key == Key::Backspace)
     }
 
     pub fn matches(&self, modifiers: egui::Modifiers) -> bool {
@@ -630,7 +654,11 @@ macro_rules! actions {
             }
 
             pub fn default_combo(self) -> KeyCombo {
-                let text = match self { $(Action::$variant => $default,)* };
+                let text = match self {
+                    // macOS keeps F11 for showing the desktop.
+                    Action::Fullscreen if cfg!(target_os = "macos") => "Ctrl+Shift+F",
+                    $(Action::$variant => $default,)*
+                };
                 KeyCombo::parse(text).expect("built-in shortcut is valid")
             }
 
@@ -821,6 +849,22 @@ mod tests {
         assert_eq!((settings.theme.panel, settings.theme.field), (new.panel, new.field), "these were only ever the defaults");
         assert_eq!(settings.theme.text, [10, 20, 30], "this was picked");
         assert_eq!(settings.look, CURRENT_LOOK);
+    }
+
+    #[test]
+    fn shortcuts_read_the_way_each_system_writes_them() {
+        let label = |text: &str| KeyCombo::parse(text).unwrap().label();
+        if cfg!(target_os = "macos") {
+            assert_eq!(label("Ctrl+Shift+Z"), "Cmd+Shift+Z");
+            assert_eq!(label("Ctrl+Alt+P"), "Cmd+Option+P");
+        } else {
+            assert_eq!(label("Ctrl+Shift+Z"), "Ctrl+Shift+Z");
+            assert_eq!(label("Ctrl+Alt+P"), "Ctrl+Alt+P");
+        }
+        let delete = Action::Delete.default_combo();
+        assert!(delete.is_key(Key::Delete));
+        assert_eq!(delete.is_key(Key::Backspace), cfg!(target_os = "macos"));
+        assert!(!Action::Grab.default_combo().is_key(Key::Backspace));
     }
 
     #[test]

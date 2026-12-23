@@ -159,6 +159,18 @@ mod system {
     }
 }
 
+/// Only Windows is asked, so these read 0 elsewhere. The frame times are still right.
+#[cfg(not(windows))]
+mod system {
+    pub fn cpu_seconds() -> f64 {
+        0.0
+    }
+
+    pub fn memory_mb() -> (f64, f64, f64) {
+        (0.0, 0.0, 0.0)
+    }
+}
+
 fn percentile(sorted: &[f64], at: f64) -> f64 {
     sorted.get(((sorted.len() - 1) as f64 * at) as usize).copied().unwrap_or(0.0)
 }

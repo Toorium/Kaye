@@ -372,7 +372,8 @@ fn old_settings_files_load_with_automatic_graphics() {
     settings.system.graphics_api = GraphicsApi::Vulkan;
     let text = serde_json::to_string(&settings).unwrap();
     assert_eq!(serde_json::from_str::<Settings>(&text).unwrap().system.graphics_api, GraphicsApi::Vulkan);
-    assert!(GraphicsApi::Auto.exists_here() && GraphicsApi::OpenGl.exists_here());
+    assert!(GraphicsApi::Auto.exists_here());
+    assert_ne!(GraphicsApi::OpenGl.exists_here(), cfg!(target_os = "macos"));
 }
 
 #[test]

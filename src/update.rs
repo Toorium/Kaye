@@ -115,12 +115,13 @@ pub fn latest_url() -> String {
 }
 
 /// Real builds check on every launch. Debug and test builds don't, since an update would
-/// replace the build being worked on, unless a test sets `KAYE_UPDATE_URL`.
+/// replace the build being worked on, unless a test sets `KAYE_UPDATE_URL`. `latest.json`
+/// only has the Windows program in it, so a Mac must never act on it.
 pub fn checks_on_launch() -> bool {
     if cfg!(feature = "devtools") {
         return std::env::var_os("KAYE_UPDATE_URL").is_some();
     }
-    !cfg!(debug_assertions)
+    cfg!(windows) && !cfg!(debug_assertions)
 }
 
 /// Whether `latest` is a later version than `current`. Anything unreadable counts as not

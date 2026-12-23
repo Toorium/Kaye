@@ -3,15 +3,16 @@
 //! A key in a plain file can be read by anything that copies the folder: a backup, a
 //! sync service, or someone zipping up their settings to share a theme. On Windows it
 //! lives in Credential Manager instead, which encrypts it under the Windows account and
-//! never roams it to another machine. Elsewhere it stays in the settings file.
+//! never roams it to another machine. On a Mac it lives in the login Keychain. Elsewhere it
+//! stays in the settings file.
 
-/// The name the key goes by in Credential Manager.
-#[cfg(windows)]
+/// The name the key goes by in Credential Manager or the Keychain.
+#[cfg(any(windows, target_os = "macos"))]
 const TARGET: &str = "Kaye/Roblox API key";
 
 /// Whether there's a secure place for the key on this system.
 pub fn available() -> bool {
-    cfg!(windows)
+    cfg!(any(windows, target_os = "macos"))
 }
 
 #[cfg(windows)]
@@ -20,13 +21,13 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 /// The saved key, or `None` when there isn't one or it can't be read.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn load_key() -> Option<String> {
     read(TARGET)
 }
 
-/// Saves the key, or removes it when it's empty. Returns false if Windows refused.
-#[cfg(windows)]
+/// Saves the key, or removes it when it's empty. Returns false if the system refused.
+#[cfg(any(windows, target_os = "macos"))]
 pub fn save_key(key: &str) -> bool {
     write(TARGET, key)
 }
@@ -78,17 +79,37 @@ fn write(target: &str, key: &str) -> bool {
     unsafe { CredWriteW(&credential, 0) != 0 }
 }
 
-#[cfg(not(windows))]
+/// Whose key it is, in the Keychain's own window.
+#[cfg(target_os = "macos")]
+const ACCOUNT: &str = "Kaye";
+
+/// macOS asks for the Mac's password first if another program made the entry, and an unsigned
+/// Kaye counts as another program each time it's updated.
+#[cfg(target_os = "macos")]
+fn read(target: &str) -> Option<String> {
+    String::from_utf8(security_framework::passwords::get_generic_password(target, ACCOUNT).ok()?).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn write(target: &str, key: &str) -> bool {
+    use security_framework::passwords::{delete_generic_password, set_generic_password};
+    if key.is_empty() {
+        return delete_generic_password(target, ACCOUNT).is_ok() || read(target).is_none();
+    }
+    set_generic_password(target, ACCOUNT, key.as_bytes()).is_ok()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn load_key() -> Option<String> {
     None
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn save_key(_key: &str) -> bool {
     false
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::{read, write};
 

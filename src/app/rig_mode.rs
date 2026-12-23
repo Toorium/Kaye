@@ -345,7 +345,7 @@ pub fn workspace(app: &mut KayeApp, ui: &mut Ui) {
         });
     });
     let rows = rows(&app.scene);
-    let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+    let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
     Frame::new().fill(theme::panel_deep()).show(ui, |ui| {
     ui.spacing_mut().item_spacing.y = 0.0;
     ScrollArea::vertical().auto_shrink(false).id_salt("rig_workspace").show_rows(ui, ROW_HEIGHT, rows.len(), |ui, range| {

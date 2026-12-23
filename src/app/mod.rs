@@ -498,6 +498,8 @@ pub struct KayeApp {
 
 impl KayeApp {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Vec<PathBuf>, settings: Settings, graphics_failed: Option<GraphicsApi>) -> Self {
+        #[cfg(target_os = "macos")]
+        crate::mac::wake(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
         theme::apply_settings(&cc.egui_ctx, &settings.theme, settings.interface.tooltips);
         cc.egui_ctx.set_zoom_factor(settings.interface.ui_scale);
@@ -3481,7 +3483,7 @@ impl KayeApp {
 
     /// A shortcut as shown in menus.
     pub fn key_text(&self, action: Action) -> String {
-        self.settings.keys.get(action).to_string()
+        self.settings.keys.get(action).label()
     }
 
     /// An action's name and shortcut, for tooltips.
@@ -3959,8 +3961,12 @@ fn backend_label(backend: eframe::wgpu::Backend) -> String {
     }
 }
 
-/// Kaye's logo for the title bar and taskbar.
+/// Kaye's logo for the title bar and taskbar. A Mac's Dock uses the one in `Kaye.app`, which is
+/// shaped like the others there, and an empty icon leaves that alone.
 pub fn window_icon() -> egui::IconData {
+    if cfg!(target_os = "macos") {
+        return egui::IconData::default();
+    }
     let (rgba, width, height) = icons::logo_full();
     egui::IconData { rgba, width, height }
 }
@@ -4057,7 +4063,7 @@ fn consume_combo(ctx: &egui::Context, combo: crate::settings::KeyCombo, repeats:
     ctx.input_mut(|i| {
         let mut hit = false;
         i.events.retain(|event| match event {
-            egui::Event::Key { key, pressed: true, repeat, modifiers, .. } if *key == combo.key && combo.matches(*modifiers) => {
+            egui::Event::Key { key, pressed: true, repeat, modifiers, .. } if combo.is_key(*key) && combo.matches(*modifiers) => {
                 hit |= repeats || !*repeat;
                 false
             }
@@ -4078,11 +4084,17 @@ impl eframe::App for KayeApp {
         self.poll_opens(&ctx);
         self.poll_background(&ctx);
         self.poll_assets();
+        #[cfg(target_os = "macos")]
+        if crate::mac::take_quit() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.handle_close_request(&ctx);
         self.outliner_hovering = false;
         // A rig dragged out and let go over Kaye itself isn't a new file to bring in.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !dragout::is_drag_file(p)).collect());
         self.import_paths(&ctx, dropped);
+        #[cfg(target_os = "macos")]
+        self.import_paths(&ctx, crate::mac::take_files());
         let working = self.renderer.is_none() || self.loads.load(Ordering::SeqCst) > 0;
         self.loader.show(&ctx, working);
         if self.renderer.is_none() {

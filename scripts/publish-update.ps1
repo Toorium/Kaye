@@ -2,13 +2,14 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\publish-update.ps1 -Notes "What's new, in a line or two"
 #
-# Before running it, raise the version in Cargo.toml ([workspace.package], as x.y.z) and commit
-# everything. Then this:
-#   1. builds kaye.exe and the .msi with build-installer.ps1, which also checks nothing private
+# Before running it, raise the version in Cargo.toml ([workspace.package], as x.y.z), commit
+# everything, push it, and wait for the Mac workflow to pass on GitHub. Then this:
+#   1. downloads the Mac app that workflow built from this same commit
+#   2. builds kaye.exe and the .msi with build-installer.ps1, which also checks nothing private
 #      is in them
-#   2. pushes main, and makes the GitHub release v<version> from that commit, with kaye.exe for
-#      the updater and the .msi for new installs
-#   3. writes latest.json with each file's size, SHA-256 and link, then commits and pushes it
+#   3. pushes main, and makes the GitHub release v<version> from that commit, with kaye.exe for
+#      the updater, the .msi and the Mac's .dmg for new installs, and the libraries' notices
+#   4. writes latest.json with each file's size, SHA-256 and link, then commits and pushes it
 #
 # latest.json goes last, so nobody is offered an update whose files aren't up yet. If an upload
 # fails, the half-made release is deleted again. It signs in to GitHub the way git push does,
@@ -64,6 +65,21 @@ $headers = @{
     'User-Agent'           = 'Kaye-publish'
 }
 
+# The Mac app can't be built here, so it comes from .github/workflows/mac.yml, and only from a
+# run that passed.
+$commit = (git -C $project rev-parse HEAD).Trim()
+$runs = (Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/actions/workflows/mac.yml/runs?head_sha=$commit" -Headers $headers).workflow_runs
+$run = $runs | Where-Object { $_.conclusion -eq 'success' } | Select-Object -First 1
+if (-not $run) { throw "There's no Mac app for this commit. Push it, and wait for the Mac workflow to pass on GitHub." }
+$artifact = (Invoke-RestMethod -Uri $run.artifacts_url -Headers $headers).artifacts | Where-Object { $_.name -eq 'Kaye for Mac' } | Select-Object -First 1
+if (-not $artifact) { throw 'The Mac workflow passed, but left no app.' }
+$mac = Join-Path $project 'dist\mac'
+if (Test-Path -LiteralPath $mac) { Remove-Item -LiteralPath $mac -Recurse -Force }
+New-Item -ItemType Directory -Force $mac | Out-Null
+Invoke-WebRequest -UseBasicParsing -Uri $artifact.archive_download_url -Headers $headers -OutFile "$mac\mac.zip"
+Expand-Archive -LiteralPath "$mac\mac.zip" -DestinationPath $mac
+$dmg = Join-Path $mac "Kaye-$version.dmg"
+
 & (Join-Path $PSScriptRoot 'build-installer.ps1')
 . (Join-Path $PSScriptRoot 'release-target.ps1')
 $release = Join-Path (Get-ReleaseTarget $project) 'release'
@@ -72,12 +88,11 @@ $msi = Join-Path $project "dist\Kaye-$version.msi"
 $shipped = @(
     @{ Path = 'kaye.exe'; Source = (Join-Path $release 'kaye.exe') }
 )
-foreach ($file in $shipped + @(@{ Source = $msi })) {
+foreach ($file in $shipped + @(@{ Source = $msi }, @{ Source = $dmg })) {
     if (-not (Test-Path -LiteralPath $file.Source)) { throw "$($file.Source) wasn't built." }
 }
 
 Invoke-Git push origin main
-$commit = (git -C $project rev-parse HEAD).Trim()
 $tag = "v$version"
 $made = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$Repository/releases" -Headers $headers -ContentType 'application/json' `
     -Body (@{ tag_name = $tag; target_commitish = $commit; name = "Kaye $version"; body = $Notes } | ConvertTo-Json)
@@ -100,6 +115,8 @@ try {
         })
     }
     Send-Asset $msi "Kaye-$version.msi" | Out-Null
+    Send-Asset $dmg "Kaye-$version.dmg" | Out-Null
+    Send-Asset (Join-Path $project 'THIRD-PARTY-NOTICES.txt') 'THIRD-PARTY-NOTICES.txt' | Out-Null
 } catch {
     Write-Host 'An upload failed, so the release is being taken down again.'
     Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$Repository/releases/$($made.id)" -Headers $headers | Out-Null

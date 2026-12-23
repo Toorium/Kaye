@@ -1,10 +1,14 @@
 //! Pictures, GIFs and videos for reference windows. Each is read into frames on another
 //! thread, shrunk and kept compressed, so a whole clip fits in memory and scrubbing is
 //! instant. Videos go through Windows' own Media Foundation, so MP4, MOV, WMV, AVI and MKV
-//! work with nothing extra installed. It also reads the sound in them, for `sound.rs`. No
-//! interface code.
+//! work with nothing extra installed, or a Mac's own AVFoundation (`mac.rs`), which plays MP4
+//! and MOV. It also reads the sound in them, for `sound.rs`. No interface code.
 
+#[cfg(any(windows, target_os = "macos"))]
+use std::collections::BTreeMap;
 use std::path::Path;
+#[cfg(any(windows, target_os = "macos"))]
+use std::sync::{Arc, Mutex, mpsc};
 
 use image::{ImageFormat, RgbImage, RgbaImage};
 
@@ -16,6 +20,10 @@ const MEMORY_LIMIT: usize = 768 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 88;
 
 pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm", "3gp"];
+/// Which of those a Mac can't play. A project made on Windows can still have one.
+const NOT_ON_MAC: &[&str] = &["wmv", "mkv", "webm"];
+/// Whether this system reads videos, and the sound in them.
+pub const PLAYS_VIDEOS: bool = cfg!(any(windows, target_os = "macos"));
 pub const PICTURE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "bmp", "webp"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +50,8 @@ impl MediaKind {
 
 /// Every extension a reference can be made from, for the file picker.
 pub fn extensions() -> Vec<&'static str> {
-    PICTURE_EXTENSIONS.iter().chain(["gif"].iter()).chain(VIDEO_EXTENSIONS).copied().collect()
+    let videos = VIDEO_EXTENSIONS.iter().filter(|e| !(cfg!(target_os = "macos") && NOT_ON_MAC.contains(e)));
+    PICTURE_EXTENSIONS.iter().chain(["gif"].iter()).chain(videos).copied().collect()
 }
 
 /// A frame's pixels, kept small.
@@ -181,9 +190,162 @@ fn video_frame(time: f64, image: RgbImage, rotation: u32) -> Option<Frame> {
     Some(Frame { time, width: w, height: h, pixels: Pixels::Jpeg(jpeg) })
 }
 
-#[cfg(not(windows))]
+/// How a decoded frame's bytes are laid out.
+#[cfg(any(windows, target_os = "macos"))]
+struct Layout {
+    width: u32,
+    height: u32,
+    /// Bytes from one row to the next. Negative means the rows run bottom up.
+    stride: i32,
+    /// The part of the frame meant to be seen. Decoders pad 1080 rows to 1088.
+    shown: (u32, u32, u32, u32),
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Layout {
+    /// The shown part of a frame of blue, green, red and an unused byte, shrunk by a whole
+    /// number of times while it's read, so a 1080p frame comes out at 960 by 540 in one
+    /// pass. Each pixel is the average of the block it stands for.
+    fn picture(&self, bytes: &[u8], side: u32) -> Option<RgbImage> {
+        let row = self.stride.unsigned_abs() as usize;
+        if row < self.width as usize * 4 || bytes.len() < row * self.height as usize {
+            return None;
+        }
+        let (x0, y0, w, h) = self.shown;
+        let step = (w.max(h) / side.max(1)).max(1);
+        let (out_w, out_h) = ((w / step).max(1) as usize, (h / step).max(1) as usize);
+        let mut rgb = vec![0u8; out_w * out_h * 3];
+        let mut sums = vec![0u32; out_w * 3];
+        let block = step * step;
+        for oy in 0..out_h {
+            sums.fill(0);
+            for dy in 0..step {
+                let y = y0 + oy as u32 * step + dy;
+                let source = if self.stride < 0 { self.height - 1 - y } else { y } as usize;
+                let line = &bytes[source * row..source * row + self.width as usize * 4];
+                for (ox, sum) in sums.chunks_exact_mut(3).enumerate() {
+                    let start = (x0 + ox as u32 * step) as usize * 4;
+                    for pixel in line[start..start + step as usize * 4].chunks_exact(4) {
+                        sum[0] += pixel[2] as u32;
+                        sum[1] += pixel[1] as u32;
+                        sum[2] += pixel[0] as u32;
+                    }
+                }
+            }
+            for (out, sum) in rgb[oy * out_w * 3..(oy + 1) * out_w * 3].iter_mut().zip(&sums) {
+                *out = (sum / block) as u8;
+            }
+        }
+        RgbImage::from_raw(out_w as u32, out_h as u32, rgb)
+    }
+}
+
+/// Hands frames on in the order they were read, whichever helper finishes first.
+#[cfg(any(windows, target_os = "macos"))]
+struct InOrder {
+    next: usize,
+    waiting: BTreeMap<usize, Option<Frame>>,
+    memory: usize,
+    stopped: bool,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl InOrder {
+    /// Passes on everything that's ready. Returns false once `out` has had enough.
+    fn pass(&mut self, out: &mut dyn FnMut(Loaded) -> bool) -> bool {
+        while !self.stopped {
+            let Some(frame) = self.waiting.remove(&self.next) else {
+                break;
+            };
+            self.next += 1;
+            let Some(frame) = frame else {
+                continue;
+            };
+            self.memory += frame.pixels.bytes();
+            let time = frame.time;
+            if !out(Loaded::Frame(frame)) {
+                self.stopped = true;
+            } else if self.memory > MEMORY_LIMIT {
+                out(Loaded::Cut(time));
+                self.stopped = true;
+            }
+        }
+        !self.stopped
+    }
+}
+
+/// What a system's video reader gives each time it's asked for more.
+#[cfg(any(windows, target_os = "macos"))]
+struct Read {
+    /// When it shows, in seconds from the first, and the picture unless it couldn't be read.
+    frame: Option<(f64, Option<RgbImage>)>,
+    last: bool,
+}
+
+/// Hands every frame `next` reads to `out`, compressed. The system decodes on this thread, and
+/// helpers shrink and compress, which takes as long again.
+#[cfg(any(windows, target_os = "macos"))]
+fn send_frames(rotation: u32, out: &mut dyn FnMut(Loaded) -> bool, next: &mut dyn FnMut() -> Result<Read, String>) -> Result<(), String> {
+    let helpers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(2).clamp(1, 3));
+    let (jobs, job_queue) = mpsc::sync_channel::<(usize, f64, RgbImage)>(helpers * 2);
+    let job_queue = Arc::new(Mutex::new(job_queue));
+    let (finished, results) = mpsc::channel::<(usize, Option<Frame>)>();
+    let mut order = InOrder { next: 0, waiting: BTreeMap::new(), memory: 0, stopped: false };
+    std::thread::scope(|scope| {
+        for _ in 0..helpers {
+            let (queue, finished) = (job_queue.clone(), finished.clone());
+            scope.spawn(move || {
+                loop {
+                    let job = queue.lock().map_err(|_| ()).and_then(|q| q.recv().map_err(|_| ()));
+                    let Ok((index, time, picture)) = job else {
+                        break;
+                    };
+                    if finished.send((index, video_frame(time, picture, rotation))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(finished);
+        let mut read = || -> Result<(), String> {
+            let mut count = 0usize;
+            loop {
+                let Read { frame, last } = next()?;
+                if let Some((seconds, picture)) = frame {
+                    match picture {
+                        Some(picture) => {
+                            if jobs.send((count, seconds, picture)).is_err() {
+                                return Ok(());
+                            }
+                        }
+                        None => {
+                            order.waiting.insert(count, None);
+                        }
+                    }
+                    count += 1;
+                }
+                while let Ok((index, frame)) = results.try_recv() {
+                    order.waiting.insert(index, frame);
+                }
+                if !order.pass(out) || last {
+                    return Ok(());
+                }
+            }
+        };
+        let result = read();
+        drop(jobs);
+        // The helpers finish what they hold, then the rest goes out in order.
+        for (index, frame) in results.iter() {
+            order.waiting.insert(index, frame);
+            order.pass(out);
+        }
+        result
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_video(_path: &Path, _out: &mut dyn FnMut(Loaded) -> bool) -> Result<(), String> {
-    Err("Videos only open on Windows for now.".to_string())
+    Err("Videos only open on Windows and Mac for now.".to_string())
 }
 
 #[cfg(windows)]
@@ -191,41 +353,36 @@ fn read_video(path: &Path, out: &mut dyn FnMut(Loaded) -> bool) -> Result<(), St
     windows_media::read(path, out)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use mac::read as read_video;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn read_sound(_path: &Path, _out: &mut dyn FnMut(u32, usize, &[i16]) -> bool) -> Result<(), String> {
     Err("Kaye can't read this sound.".to_string())
 }
 
-/// Reads the sound in a video, or any sound file Windows plays. `out` is given the samples a
+/// Reads the sound in a video, or any sound file the system plays. `out` is given the samples a
 /// second, how many channels take turns, and the samples, and returns false to stop.
 #[cfg(windows)]
 pub fn read_sound(path: &Path, out: &mut dyn FnMut(u32, usize, &[i16]) -> bool) -> Result<(), String> {
     windows_media::read_sound(path, out)
 }
 
+#[cfg(target_os = "macos")]
+pub use mac::read_sound;
+
+#[cfg(target_os = "macos")]
+mod mac;
+
 #[cfg(windows)]
 mod windows_media {
     use std::path::Path;
 
-    use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex, mpsc};
-
-    use image::RgbImage;
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     use windows::core::HSTRING;
 
-    use super::{Frame, Loaded, MEMORY_LIMIT, VIDEO_SIDE, video_frame};
-
-    /// How a decoded frame's bytes are laid out.
-    struct Layout {
-        width: u32,
-        height: u32,
-        /// Bytes from one row to the next. Negative means the rows run bottom up.
-        stride: i32,
-        /// The part of the frame meant to be seen. Decoders pad 1080 rows to 1088.
-        shown: (u32, u32, u32, u32),
-    }
+    use super::{Layout, Loaded, Read, VIDEO_SIDE, send_frames};
 
     impl Layout {
         unsafe fn of(kind: &IMFMediaType) -> Result<Self, String> {
@@ -247,42 +404,6 @@ mod windows_media {
                 };
                 Ok(Self { width, height, stride, shown })
             }
-        }
-
-        /// The shown part of a frame of blue, green, red and an unused byte, shrunk by a whole
-        /// number of times while it's read, so a 1080p frame comes out at 960 by 540 in one
-        /// pass. Each pixel is the average of the block it stands for.
-        fn picture(&self, bytes: &[u8], side: u32) -> Option<RgbImage> {
-            let row = self.stride.unsigned_abs() as usize;
-            if row < self.width as usize * 4 || bytes.len() < row * self.height as usize {
-                return None;
-            }
-            let (x0, y0, w, h) = self.shown;
-            let step = (w.max(h) / side.max(1)).max(1);
-            let (out_w, out_h) = ((w / step).max(1) as usize, (h / step).max(1) as usize);
-            let mut rgb = vec![0u8; out_w * out_h * 3];
-            let mut sums = vec![0u32; out_w * 3];
-            let block = step * step;
-            for oy in 0..out_h {
-                sums.fill(0);
-                for dy in 0..step {
-                    let y = y0 + oy as u32 * step + dy;
-                    let source = if self.stride < 0 { self.height - 1 - y } else { y } as usize;
-                    let line = &bytes[source * row..source * row + self.width as usize * 4];
-                    for (ox, sum) in sums.chunks_exact_mut(3).enumerate() {
-                        let start = (x0 + ox as u32 * step) as usize * 4;
-                        for pixel in line[start..start + step as usize * 4].chunks_exact(4) {
-                            sum[0] += pixel[2] as u32;
-                            sum[1] += pixel[1] as u32;
-                            sum[2] += pixel[0] as u32;
-                        }
-                    }
-                }
-                for (out, sum) in rgb[oy * out_w * 3..(oy + 1) * out_w * 3].iter_mut().zip(&sums) {
-                    *out = (sum / block) as u8;
-                }
-            }
-            RgbImage::from_raw(out_w as u32, out_h as u32, rgb)
         }
     }
 
@@ -354,38 +475,6 @@ mod windows_media {
         }
     }
 
-    /// Hands frames on in the order they were read, whichever helper finishes first.
-    struct InOrder {
-        next: usize,
-        waiting: BTreeMap<usize, Option<Frame>>,
-        memory: usize,
-        stopped: bool,
-    }
-
-    impl InOrder {
-        /// Passes on everything that's ready. Returns false once `out` has had enough.
-        fn pass(&mut self, out: &mut dyn FnMut(Loaded) -> bool) -> bool {
-            while !self.stopped {
-                let Some(frame) = self.waiting.remove(&self.next) else {
-                    break;
-                };
-                self.next += 1;
-                let Some(frame) = frame else {
-                    continue;
-                };
-                self.memory += frame.pixels.bytes();
-                let time = frame.time;
-                if !out(Loaded::Frame(frame)) {
-                    self.stopped = true;
-                } else if self.memory > MEMORY_LIMIT {
-                    out(Loaded::Cut(time));
-                    self.stopped = true;
-                }
-            }
-            !self.stopped
-        }
-    }
-
     unsafe fn read_frames(path: &Path, out: &mut dyn FnMut(Loaded) -> bool) -> Result<(), String> {
         unsafe {
             let mut attributes = None;
@@ -417,73 +506,24 @@ mod windows_media {
             if !out(Loaded::Started { duration, fps: if fps.is_finite() && fps > 0.0 { fps } else { 30.0 } }) {
                 return Ok(());
             }
-            // Media Foundation decodes on this thread, and helpers shrink and compress, which
-            // takes as long again.
-            let helpers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(2).clamp(1, 3));
-            let (jobs, job_queue) = mpsc::sync_channel::<(usize, f64, RgbImage)>(helpers * 2);
-            let job_queue = Arc::new(Mutex::new(job_queue));
-            let (finished, results) = mpsc::channel::<(usize, Option<Frame>)>();
-            let mut order = InOrder { next: 0, waiting: BTreeMap::new(), memory: 0, stopped: false };
-            std::thread::scope(|scope| {
-                for _ in 0..helpers {
-                    let (queue, finished) = (job_queue.clone(), finished.clone());
-                    scope.spawn(move || {
-                        loop {
-                            let job = queue.lock().map_err(|_| ()).and_then(|q| q.recv().map_err(|_| ()));
-                            let Ok((index, time, picture)) = job else {
-                                break;
-                            };
-                            if finished.send((index, video_frame(time, picture, rotation))).is_err() {
-                                break;
-                            }
-                        }
-                    });
+            let mut first = None;
+            send_frames(rotation, out, &mut || {
+                let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
+                reader.ReadSample(video, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample)).map_err(|e| e.message())?;
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                    layout = Layout::of(&reader.GetCurrentMediaType(video).map_err(|e| e.message())?)?;
                 }
-                drop(finished);
-                let mut read = || -> Result<(), String> {
-                    let (mut first, mut count) = (None, 0usize);
-                    loop {
-                        let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
-                        reader.ReadSample(video, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample)).map_err(|e| e.message())?;
-                        if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
-                            layout = Layout::of(&reader.GetCurrentMediaType(video).map_err(|e| e.message())?)?;
-                        }
-                        if let Some(sample) = sample {
-                            let buffer = sample.ConvertToContiguousBuffer().map_err(|e| e.message())?;
-                            let (mut data, mut length) = (std::ptr::null_mut(), 0u32);
-                            buffer.Lock(&mut data, None, Some(&mut length)).map_err(|e| e.message())?;
-                            let picture = layout.picture(std::slice::from_raw_parts(data, length as usize), VIDEO_SIDE);
-                            let _ = buffer.Unlock();
-                            let start = *first.get_or_insert(time);
-                            let seconds = (time - start) as f64 / 1e7;
-                            match picture {
-                                Some(picture) => {
-                                    if jobs.send((count, seconds, picture)).is_err() {
-                                        return Ok(());
-                                    }
-                                }
-                                None => {
-                                    order.waiting.insert(count, None);
-                                }
-                            }
-                            count += 1;
-                        }
-                        while let Ok((index, frame)) = results.try_recv() {
-                            order.waiting.insert(index, frame);
-                        }
-                        if !order.pass(out) || flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                            return Ok(());
-                        }
-                    }
-                };
-                let result = read();
-                drop(jobs);
-                // The helpers finish what they hold, then the rest goes out in order.
-                for (index, frame) in results.iter() {
-                    order.waiting.insert(index, frame);
-                    order.pass(out);
+                let mut frame = None;
+                if let Some(sample) = sample {
+                    let buffer = sample.ConvertToContiguousBuffer().map_err(|e| e.message())?;
+                    let (mut data, mut length) = (std::ptr::null_mut(), 0u32);
+                    buffer.Lock(&mut data, None, Some(&mut length)).map_err(|e| e.message())?;
+                    let picture = layout.picture(std::slice::from_raw_parts(data, length as usize), VIDEO_SIDE);
+                    let _ = buffer.Unlock();
+                    let start = *first.get_or_insert(time);
+                    frame = Some(((time - start) as f64 / 1e7, picture));
                 }
-                result
+                Ok(Read { frame, last: flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 })
             })
         }
     }
