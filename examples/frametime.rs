@@ -247,7 +247,7 @@ impl Harness {
                 for name in ["LeftAnkle", "RightAnkle", "LeftWrist", "RightWrist"] {
                     let bone = app.scene.rigs[rig].bones.iter().copied().find(|b| app.scene.bones[*b].name == name);
                     if let Some(bone) = bone {
-                        app.add_ik(bone);
+                        app.add_ik(&[bone]);
                         let index = app.scene.modifiers.len() - 1;
                         modifiers::add_pole(&mut app.scene, index);
                     }
