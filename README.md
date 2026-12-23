@@ -43,7 +43,7 @@ No plugin, no export menu, no files to go looking for.
 
 **Windows 10 or 11:** get the `.msi` from the [latest release](https://github.com/Toorium/Kaye/releases/latest) and run it. If Windows says it protected your PC, click **More info**, then **Run anyway**. Kaye updates itself from then on.
 
-**macOS 11 or later:** the Mac version is coming to this release very soon.
+**macOS 11 or later:** get the `.dmg`, open it, and drag Kaye onto Applications. macOS blocks it the first time, so go to **System Settings > Privacy & Security** and click **Open Anyway**. The Mac version is new and doesn't update itself yet.
 
 ## Getting started
 
