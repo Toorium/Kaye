@@ -208,34 +208,6 @@ From 0.1.1 on, Kaye checks for a new version when it starts. Click **Update** an
 4. Animate. Auto Key is on, so posing a bone keys it on the current frame.
 5. Use **File > Export > .rbxm > Rig** for the rig with its animations in `AnimSaves`, or **Keyframe** for the animation alone, and drop the file into Studio.
 
-## Building from source
-
-You need the latest stable [Rust](https://rustup.rs), and the Visual Studio C++ build tools, since the Luau plugin runtime is C++.
-
-```bash
-git clone https://github.com/Toorium/Kaye.git
-cd Kaye
-cargo run --release
-```
-
-Run the tests:
-
-```bash
-cargo test
-```
-
-Build the installer, which needs [WiX 3](https://github.com/wixtoolset/wix3/releases) and lands in `dist\`:
-
-```bash
-powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
-```
-
-Publish a release, after raising the version in `Cargo.toml` and committing:
-
-```bash
-powershell -ExecutionPolicy Bypass -File scripts\publish-update.ps1 -Notes "What's new"
-```
-
 ## Project status
 
 Kaye is early. Releases are test builds, and things will break. If something does, an [issue](https://github.com/Toorium/Kaye/issues) with the `.rbxm` you used helps the most.
@@ -250,6 +222,8 @@ Kaye is built on [egui](https://github.com/emilk/egui) and [wgpu](https://github
 
 ## License
 
-Kaye is free to use, copy and change for yourself, but not to share or sell, under the Kaye License. See [LICENSE](LICENSE) for the full terms. Animations and anything else you make with Kaye are yours. Versions 0.1.4 and earlier were released under the BSD 3-Clause License, and stay under it.
+Kaye is free to use, including for paid work, and everything you make with it is yours. The source code is here so you can read it and check that Kaye is safe. Copying it, changing it, sharing it, reusing parts of it or using its name and logo for something else needs permission first. The [Kaye License](LICENSE) has the full terms.
+
+Versions before 2.0.0 keep the license they came with.
 
 Kaye is a fan-made tool and isn't affiliated with or endorsed by Roblox Corporation. Roblox and Roblox Studio are trademarks of Roblox Corporation.

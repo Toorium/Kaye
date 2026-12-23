@@ -2,6 +2,7 @@
 //! closes Kaye the way the window's X does, asking about unsaved work first, then the updater
 //! takes over. See `crate::update`.
 
+use std::sync::LazyLock;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use egui::{Frame, Id, Key, Margin, Modal, RichText, ScrollArea};
@@ -14,6 +15,27 @@ const TEXT_SIZE: f32 = 12.5;
 /// Updating means taking the newer version under this license, so the popup shows it and the
 /// button says so.
 pub const LICENSE: &str = include_str!("../../LICENSE");
+static PARAGRAPHS: LazyLock<String> = LazyLock::new(|| paragraphs(LICENSE));
+
+/// The license without the line breaks that fit it to a text file, which would leave words on
+/// their own in a narrower window. Blank lines and points like "a." still start a new line.
+fn paragraphs(text: &str) -> String {
+    let point = |line: &str| line.len() > 2 && line.as_bytes()[0].is_ascii_lowercase() && line[1..].starts_with(". ");
+    let mut out = String::new();
+    for line in text.trim().lines().map(str::trim) {
+        if line.is_empty() {
+            out.push_str("\n\n");
+        } else {
+            if point(line) && !out.ends_with('\n') {
+                out.push('\n');
+            } else if !out.is_empty() && !out.ends_with('\n') {
+                out.push(' ');
+            }
+            out.push_str(line);
+        }
+    }
+    out
+}
 
 #[derive(Default)]
 pub struct UpdatePopup {
@@ -96,7 +118,7 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
         ui.label(RichText::new("License").font(theme::strong_font(TEXT_SIZE)).color(theme::ink()));
         Frame::new().fill(theme::well()).inner_margin(Margin::same(6)).corner_radius(theme::RADIUS).show(ui, |ui| {
             ScrollArea::vertical().id_salt("update_license").max_height(110.0).auto_shrink([false, true]).show(ui, |ui| {
-                ui.label(RichText::new(LICENSE.trim()).small().color(theme::text()));
+                ui.label(RichText::new(PARAGRAPHS.as_str()).small().color(theme::text()));
             });
         });
         ui.add_space(4.0);
@@ -114,5 +136,18 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
     }
     if install {
         app.request_leave(ctx, Leave::Update);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_license_reads_as_paragraphs_with_every_word_kept() {
+        let shown = paragraphs(LICENSE);
+        assert!(shown.split_whitespace().eq(LICENSE.split_whitespace()));
+        assert_eq!(paragraphs("One\n\n1. Two\n\n   three\n   four:\n\n   a. five\n      six\n   b. seven\n"), "One\n\n1. Two\n\nthree four:\n\na. five six\nb. seven");
+        assert!(!shown.contains("\n\n\n"));
     }
 }
