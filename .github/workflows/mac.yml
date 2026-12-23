@@ -84,7 +84,8 @@ jobs:
 
   app:
     name: Kaye.app
-    runs-on: macos-latest
+    # An Intel Mac builds it for both chips, and GitHub has more of those free.
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
