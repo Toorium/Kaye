@@ -7,10 +7,12 @@ use glam::{EulerRot, Quat, Vec3};
 use super::chrome::{self, icon_button};
 use super::icons::{self, Icon};
 use super::{KayeApp, Named, PropsTab, RowKey, Selection, theme};
-use crate::animation::{CHANNEL_NAMES, angles_near};
+use crate::animation::{CHANNEL_NAMES, VALUE_CHANNEL, angles_near};
+use crate::camera_effects::{self, CameraEffect};
 use crate::export::Item;
 use crate::math::Xf;
 use crate::modifiers::{self, Collides, CopyBone, Ik, IkEnd, Limit, LookAt, Modifier, ModifierKind, Ragdoll, Shake, Spring, Unparent};
+use crate::movers::{self, Does, Mover};
 use crate::onion::{self, OnionMode};
 use crate::scene::{BoneId, BoneKind, BoneLink, Drive, FolderId, MAX_FOV, PartId, PartShape, RigId, RigKind};
 use crate::settings::Action;
@@ -150,7 +152,9 @@ fn push_rig(app: &KayeApp, rig_id: RigId, depth: usize, rows: &mut Vec<Row>) {
     if rig.kind.is_single() {
         if let Some(&object) = rig.bones.first().filter(|b| !app.scene.bones[**b].removed) {
             let has_root = rig.kind == RigKind::Camera;
-            let key = (has_root || onion).then_some(RowKey::Bone(object));
+            // What its Look At and its path have to move.
+            let controls: Vec<BoneId> = rig.bones.iter().copied().filter(|b| app.scene.bones[*b].kind.is_control() && !app.scene.bones[*b].kind.is_hidden() && !app.scene.bones[*b].removed).collect();
+            let key = (has_root || onion || !controls.is_empty()).then_some(RowKey::Bone(object));
             rows.push(Row { depth, kind: RowKind::Bone(object), key, expandable: key.is_some(), rig: Some(rig_id) });
             if key.is_some_and(|key| !app.collapsed.contains(&key)) {
                 if onion {
@@ -159,6 +163,7 @@ fn push_rig(app: &KayeApp, rig_id: RigId, depth: usize, rows: &mut Vec<Row>) {
                 if has_root {
                     rows.push(Row { depth: depth + 1, kind: RowKind::Root(rig_id), key: None, expandable: false, rig: Some(rig_id) });
                 }
+                rows.extend(controls.into_iter().map(|b| Row { depth: depth + 1, kind: RowKind::Bone(b), key: None, expandable: false, rig: Some(rig_id) }));
             }
         }
         return;
@@ -174,7 +179,7 @@ fn push_rig(app: &KayeApp, rig_id: RigId, depth: usize, rows: &mut Vec<Row>) {
     for &b in &rig.bones {
         // A Shake's control is only for its keys, and what shakes says so on its own row.
         let bone = &app.scene.bones[b];
-        if bone.parent.is_none() && !bone.removed && bone.kind != BoneKind::Shake {
+        if bone.parent.is_none() && !bone.removed && !bone.kind.is_hidden() {
             push_bone(app, b, depth + 1, rig_id, rows);
         }
     }
@@ -1037,9 +1042,10 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
         })
     };
     title_row(ui, &bone.name, bone.kind.label(), |_| {});
-    if bone.kind == BoneKind::Shake {
-        value_row(app, ui, id, "Influence", 0.0..=1.0, "");
-        return;
+    match bone.kind {
+        BoneKind::Effect(effect) => return effect_rows(app, ui, id, effect),
+        kind if kind.is_hidden() => return value_row(app, ui, id, "Influence", 0.0..=1.0, ""),
+        _ => {}
     }
 
     let pose = app.scene.bones[id].pose;
@@ -1091,7 +1097,7 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
         BoneKind::IkTarget => section(ui, "Inverse Kinematics", |ui| value_row(app, ui, id, "Influence", 0.0..=1.0, "")),
         BoneKind::LookTarget => section(ui, "Look At", |ui| value_row(app, ui, id, "Influence", 0.0..=1.0, "")),
         BoneKind::Shape => shape_section(app, ui, id),
-        BoneKind::IkPole | BoneKind::IkTop | BoneKind::Shake => {}
+        BoneKind::IkPole | BoneKind::IkTop | BoneKind::Shake | BoneKind::Dial | BoneKind::PathPoint | BoneKind::Effect(_) => {}
         _ => {
             let bone = &app.scene.bones[id];
             let scene = &app.scene;
@@ -1176,7 +1182,137 @@ fn camera_section(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
                 app.camera_to_view(id);
             }
         });
+        prop_row(ui, "Effects", |ui| {
+            let add = egui::Button::new("Add Effect").min_size(vec2(ui.available_width(), 20.0));
+            egui::containers::menu::MenuButton::from_button(add).ui(ui, |ui| {
+                chrome::menu_rows(ui);
+                for effect in CameraEffect::ALL {
+                    let free = camera_effects::find(&app.scene, id, effect).is_none();
+                    if ui.add_enabled(free, egui::Button::new(effect.label())).clicked() {
+                        app.add_camera_effect(id, effect);
+                        ui.close();
+                    }
+                }
+            });
+        });
     });
+    let effects: Vec<(BoneId, CameraEffect)> = camera_effects::effects_of(&app.scene, id).filter(|(_, e)| *e != CameraEffect::Tint).collect();
+    for (control, effect) in effects {
+        effect_card(app, ui, control, effect);
+    }
+}
+
+/// One of a camera's effects under its own title, with a button that takes it off.
+fn effect_card(app: &mut KayeApp, ui: &mut Ui, control: BoneId, effect: CameraEffect) {
+    let id = ui.make_persistent_id(("effect", effect.label()));
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
+    let (rect, clicked) = section_header(ui, effect.label(), state.is_open(), 26.0);
+    if clicked {
+        state.toggle(ui);
+    }
+    let mut buttons = ui.new_child(egui::UiBuilder::new().max_rect(rect.with_max_x(rect.right() - 3.0)).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    let remove = icon_button(&mut buttons, Icon::Close, true, false, "Remove").clicked();
+    state.show_body_unindented(ui, |ui| ui.push_id(control, |ui| effect_rows(app, ui, control, effect)));
+    state.store(ui.ctx());
+    if remove {
+        app.remove_camera_effect(control);
+    }
+}
+
+fn effect_rows(app: &mut KayeApp, ui: &mut Ui, control: BoneId, effect: CameraEffect) {
+    match effect {
+        CameraEffect::Tint => return tint_row(app, ui, control),
+        // It's one or the other, so a tick says it better than a number.
+        CameraEffect::ColorGrading => {
+            let mark = channel_mark(app, control, 0);
+            let mut on = app.scene.bones[control].pose.pos.x > 0.5;
+            let (changed, toggle) = line(ui, "Retro", Some(mark), |ui| ui.checkbox(&mut on, "").changed());
+            if changed {
+                pose_number(app, control, 0, if on { 1.0 } else { 0.0 });
+            }
+            if toggle {
+                app.toggle_channel_key(control, 0);
+            }
+            return settle_number(app, ui, control);
+        }
+        _ => {}
+    }
+    for setting in effect.settings() {
+        number_row(app, ui, control, setting.channel, setting.name, setting.min..=setting.max, "");
+    }
+    if effect == CameraEffect::ColorCorrection {
+        let tint = camera_effects::camera_of(&app.scene, control).and_then(|camera| camera_effects::find(&app.scene, camera, CameraEffect::Tint));
+        if let Some(tint) = tint {
+            tint_row(app, ui, tint);
+        }
+    }
+}
+
+fn tint_row(app: &mut KayeApp, ui: &mut Ui, control: BoneId) {
+    let now = app.scene.bones[control].pose.pos;
+    let mark = channel_mark(app, control, 0);
+    let mut color = now.to_array().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let (changed, toggle) = line(ui, "Tint", Some(mark), |ui| ui.color_edit_button_srgb(&mut color).changed());
+    if changed {
+        for (channel, value) in color.into_iter().enumerate() {
+            pose_number(app, control, channel, value as f32 / 255.0);
+        }
+    }
+    if toggle {
+        app.toggle_key(control);
+    }
+    settle_number(app, ui, control);
+}
+
+fn channel_mark(app: &KayeApp, bone: BoneId, channel: usize) -> KeyMark {
+    if app.animation.key_at(bone, app.whole_frame()).is_some_and(|k| k.sets(channel)) {
+        KeyMark::Keyed
+    } else if app.animation.tracks.get(&bone).is_some_and(|t| t.keys.iter().any(|k| k.sets(channel))) {
+        KeyMark::Animated
+    } else {
+        KeyMark::Still
+    }
+}
+
+/// A number a control keeps in its pose, or in its value, as a slider that can be keyed.
+fn number_row(app: &mut KayeApp, ui: &mut Ui, control: BoneId, channel: usize, label: &str, range: std::ops::RangeInclusive<f32>, suffix: &str) {
+    if channel == VALUE_CHANNEL {
+        return value_row(app, ui, control, label, range, suffix);
+    }
+    let mut value = app.scene.bones[control].pose.pos[channel];
+    let mark = channel_mark(app, control, channel);
+    let (changed, toggle) = line(ui, label, Some(mark), |ui| {
+        ui.spacing_mut().slider_width = (ui.available_width() - 50.0).max(30.0);
+        let slider = Slider::new(&mut value, range).suffix(suffix).max_decimals(2).clamping(SliderClamping::Edits);
+        theme::sunken(ui);
+        ui.add(slider).changed()
+    });
+    if changed {
+        pose_number(app, control, channel, value);
+    }
+    if toggle {
+        app.toggle_channel_key(control, channel);
+    }
+    settle_number(app, ui, control);
+}
+
+fn pose_number(app: &mut KayeApp, control: BoneId, channel: usize, value: f32) {
+    if app.panel_edit.is_none_or(|(b, _)| b != control) {
+        app.commit_panel_edit();
+        app.pause();
+        app.panel_edit = Some((control, app.scene.bones[control].pose));
+    }
+    let mut pose = app.scene.bones[control].pose;
+    pose.pos[channel] = value;
+    app.scene.set_bone_pose(control, pose);
+}
+
+/// Stores what `pose_number` changed, once the mouse is up and nothing's being typed.
+fn settle_number(app: &mut KayeApp, ui: &Ui, control: BoneId) {
+    let busy = ui.input(|i| i.pointer.any_down()) || ui.memory(|m| m.focused().is_some());
+    if !busy && app.panel_edit.is_some_and(|(b, _)| b == control) {
+        app.commit_panel_edit();
+    }
 }
 
 /// What can be changed about a spawned shape.
@@ -1419,7 +1555,8 @@ pub fn add_modifier_items(app: &mut KayeApp, ui: &mut Ui, bone: BoneId) {
     let is_joint = app.scene.bones[bone].kind.is_joint();
     for (label, kind, add) in add {
         let shake = kind == modifiers::SHAKE_KIND;
-        if !is_joint && !shake {
+        // Look At, Copy and Limit Rotation do for a camera or a shape as well. The others need a limb.
+        if !is_joint && !shake && !matches!(kind, 2..=4) {
             continue;
         }
         // With a control picked, it's that which shakes.
@@ -1427,6 +1564,18 @@ pub fn add_modifier_items(app: &mut KayeApp, ui: &mut Ui, bone: BoneId) {
         let free = if kind == 0 { !app.has_ik(bone) } else { !app.has_modifier(bone, kind) };
         if ui.add_enabled(free, egui::Button::new(label)).clicked() {
             add(app, bone);
+            ui.close();
+        }
+    }
+    ui.separator();
+    // With a foot under IK these go on its target, which is what moves it.
+    let bone = app.shakes_on().unwrap_or(bone);
+    for kind in movers::KINDS {
+        if !movers::fits(kind, app.scene.bones[bone].kind) {
+            continue;
+        }
+        if ui.add_enabled(!app.has_modifier(bone, kind), egui::Button::new(movers::label(kind))).clicked() {
+            app.add_mover(bone, kind);
             ui.close();
         }
     }
@@ -1466,6 +1615,7 @@ fn modifier_card(app: &mut KayeApp, ui: &mut Ui, index: usize) -> bool {
                 ModifierKind::Ragdoll(ragdoll) => ragdoll_properties(app, ui, index, modifier.bone, ragdoll),
                 ModifierKind::Spring(spring) => spring_properties(app, ui, modifier.bone, spring),
                 ModifierKind::Shake(shake) => shake_properties(app, ui, modifier.bone, shake),
+                ModifierKind::Mover(mover) => mover_properties(app, ui, index, modifier.bone, mover),
             });
             let bakes = !matches!(modifier.kind, ModifierKind::Limit(_) | ModifierKind::Inherit(_));
             if bakes && ui.is_enabled() {
@@ -1549,6 +1699,12 @@ fn control_follow_row(app: &mut KayeApp, ui: &mut Ui, control: BoneId, root: Bon
         return;
     };
     prop_row(ui, "Follow", |ui| {
+        if !app.scene.bones[root].kind.is_joint() {
+            if let Some(choice) = target_combo(app, ui, root, follow, "World") {
+                app.edit_rig("Change follow", |scene, _| modifiers::set_follow(scene, control, choice));
+            }
+            return;
+        }
         if let Some(choice) = follow_combo(app, ui, control, follow, anchor_choices(app, root), "World") {
             app.edit_rig("Change follow", |scene, _| modifiers::set_follow(scene, control, choice));
         }
@@ -1821,6 +1977,152 @@ fn shake_properties(app: &mut KayeApp, ui: &mut Ui, bone: BoneId, shake: Shake) 
     value_row(app, ui, shake.control, "Influence", 0.0..=1.0, "");
 }
 
+/// A drop-down of everything in the scene that something on `bone` can go by.
+fn target_combo(app: &KayeApp, ui: &mut Ui, bone: BoneId, current: Option<BoneId>, nothing: &str) -> Option<Option<BoneId>> {
+    let scene = &app.scene;
+    let name = |b: BoneId| {
+        let (it, rig) = (&scene.bones[b], &scene.rigs[scene.bones[b].rig]);
+        if it.rig == scene.bones[bone].rig || rig.kind.is_single() { it.name.clone() } else { format!("{}: {}", rig.name, it.name) }
+    };
+    let mut picked = None;
+    theme::sunken(ui);
+    chrome::dropdown(("target", bone)).selected_text(current.map_or(nothing.to_string(), name)).truncate().width(ui.available_width()).height(320.0).show_ui(ui, |ui| {
+        if ui.selectable_label(current.is_none(), nothing).clicked() {
+            picked = Some(None);
+        }
+        // Worked out only while it's open, since it looks through the whole scene.
+        for choice in movers::targets_for(scene, bone) {
+            if ui.selectable_label(current == Some(choice), name(choice)).clicked() {
+                picked = Some(Some(choice));
+            }
+        }
+    });
+    picked
+}
+
+/// A slider for one of a modifier's settings that has no keys.
+fn slide(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {
+    line(ui, label, None, |ui| {
+        ui.spacing_mut().slider_width = (ui.available_width() - 50.0).max(30.0);
+        theme::sunken(ui);
+        ui.add(Slider::new(value, range).suffix(suffix).clamping(SliderClamping::Edits).max_decimals(2)).changed()
+    })
+    .0
+}
+
+fn mover_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, mover: Mover) {
+    let kind = mover.does.index();
+    if movers::needs_target(kind) {
+        prop_row(ui, "Target", |ui| {
+            if let Some(target) = target_combo(app, ui, bone, mover.target, "None") {
+                app.edit_rig(&format!("Change {}", movers::label(kind)), |scene, _| movers::set_target(scene, index, target));
+            }
+        });
+    }
+    let mut does = mover.does;
+    let mut changed = false;
+    match &mut does {
+        Does::Follow { position, rotation, lag, .. } => {
+            let was = (*position, *rotation);
+            prop_row(ui, "Follow", |ui| {
+                ui.checkbox(position, "Position");
+                ui.checkbox(rotation, "Rotation");
+            });
+            if (*position, *rotation) != was {
+                // It's held from where it is now, so changing what it follows moves nothing.
+                app.edit_rig("Change Follow", |scene, _| {
+                    if let ModifierKind::Mover(mover) = &mut scene.modifiers[index].kind {
+                        mover.does = does;
+                    }
+                    movers::set_target(scene, index, mover.target);
+                });
+                return;
+            }
+            changed |= slide(ui, "Lag", lag, 0.0..=1.0, " s");
+        }
+        Does::Orbit { distance, height, start, speed, face } => {
+            changed |= slide(ui, "Distance", distance, 0.0..=50.0, "");
+            changed |= slide(ui, "Height", height, -89.0..=89.0, "\u{b0}");
+            changed |= slide(ui, "Start", start, -180.0..=180.0, "\u{b0}");
+            changed |= slide(ui, "Speed", speed, -360.0..=360.0, "\u{b0}/s");
+            prop_row(ui, "", |ui| changed |= ui.checkbox(face, "Face Target").changed());
+        }
+        Does::DollyZoom { width } => changed |= slide(ui, "Size", width, 0.1..=50.0, ""),
+        Does::FocusOn => {}
+        Does::Path { face, closed, .. } => {
+            number_row(app, ui, mover.control, 0, "Along Path", 0.0..=1.0, "");
+            prop_row(ui, "Points", |ui| {
+                let half = ((ui.available_width() - 4.0) * 0.5).max(30.0);
+                let count = mover.points().count();
+                let add = ui.add_enabled(count < movers::MAX_POINTS, egui::Button::new("Add").min_size(vec2(half, 20.0)));
+                let remove = ui.add_enabled(count > 2, egui::Button::new("Remove").min_size(vec2(half, 20.0)));
+                if add.clicked() {
+                    let mut new = None;
+                    app.edit_rig("Add path point", |scene, _| new = movers::add_point(scene, index));
+                    if let Some(point) = new {
+                        app.select(Selection::Bone(point));
+                    }
+                }
+                if remove.clicked() {
+                    app.edit_rig("Remove path point", |scene, animation| {
+                        for gone in movers::remove_point(scene, index) {
+                            animation.forget_gone(scene, gone);
+                        }
+                    });
+                }
+            });
+            prop_row(ui, "", |ui| {
+                changed |= ui.checkbox(face, "Face Ahead").changed();
+                changed |= ui.checkbox(closed, "Closed").changed();
+            });
+        }
+        Does::LimitPosition { axes, min, max } => {
+            for (axis, name) in ["Position X", "Position Y", "Position Z"].into_iter().enumerate() {
+                prop_row(ui, name, |ui| {
+                    changed |= ui.checkbox(&mut axes[axis], "").changed();
+                    let width = ((ui.available_width() - 4.0) * 0.5).max(30.0);
+                    theme::sunken(ui);
+                    ui.add_enabled_ui(axes[axis], |ui| {
+                        let (low, high) = (min[axis], max[axis]);
+                        changed |= ui.add_sized([width, 20.0], DragValue::new(&mut min[axis]).range(-2048.0..=high).speed(0.02).max_decimals(2)).changed();
+                        changed |= ui.add_sized([width, 20.0], DragValue::new(&mut max[axis]).range(low..=2048.0).speed(0.02).max_decimals(2)).changed();
+                    });
+                });
+            }
+        }
+        Does::LimitDistance { min, max } => {
+            if slide(ui, "Nearest", min, 0.0..=50.0, "") {
+                *max = max.max(*min);
+                changed = true;
+            }
+            if slide(ui, "Furthest", max, 0.0..=50.0, "") {
+                *min = min.min(*max);
+                changed = true;
+            }
+        }
+        Does::Floor { gap } => changed |= slide(ui, "Gap", gap, 0.0..=10.0, ""),
+        Does::Lag { seconds } => changed |= slide(ui, "Lag", seconds, 0.0..=1.0, " s"),
+        Does::Wave { movement, turn, speed, start } => {
+            for (i, name) in ["Move X", "Move Y", "Move Z"].into_iter().enumerate() {
+                changed |= channel_row(ui, name, channel_field(&mut movement[i], 0.01).range(-50.0..=50.0), None).0.changed();
+            }
+            channel_gap(ui);
+            for (i, name) in ["Turn X", "Turn Y", "Turn Z"].into_iter().enumerate() {
+                changed |= channel_row(ui, name, channel_field(&mut turn[i], 0.2).range(-180.0..=180.0).suffix("\u{b0}"), None).0.changed();
+            }
+            channel_gap(ui);
+            changed |= slide(ui, "Speed", speed, 0.0..=10.0, "");
+            changed |= slide(ui, "Start", start, 0.0..=1.0, "");
+        }
+    }
+    if changed {
+        // Only what was changed goes to the others picked, so each keeps the rest of its own.
+        let (was, now) = (mover.does, does);
+        app.touch_movers(bone, kind, |other| other.take_changes(&was, &now));
+    }
+    value_row(app, ui, mover.control, "Influence", 0.0..=1.0, "");
+}
+
 /// A bone can follow anything in its rig except itself and what hangs from it.
 fn anchor_choices(app: &KayeApp, bone: BoneId) -> Vec<BoneId> {
     let hangs_from_it = |mut at: BoneId| loop {
@@ -1849,7 +2151,8 @@ fn look_at_properties(app: &mut KayeApp, ui: &mut Ui, bone: BoneId, look: LookAt
 
 fn copy_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, copy: CopyBone) {
     prop_row(ui, "Source", |ui| {
-        if let Some(source) = follow_combo(app, ui, bone, copy.source, anchor_choices(app, bone), "None") {
+        let picked = if app.scene.bones[bone].kind.is_joint() { follow_combo(app, ui, bone, copy.source, anchor_choices(app, bone), "None") } else { target_combo(app, ui, bone, copy.source, "None") };
+        if let Some(source) = picked {
             app.edit_rig("Change Copy Bone", |scene, _| modifiers::set_copy_source(scene, index, source));
         }
     });

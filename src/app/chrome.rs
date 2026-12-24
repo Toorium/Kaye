@@ -66,7 +66,9 @@ pub fn strip_title(ui: &mut Ui, title: &str) {
 pub fn bone_icon(kind: BoneKind) -> (Icon, Color32) {
     match kind {
         BoneKind::Camera => (Icon::Camera, theme::camera_icon()),
-        BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget => (Icon::Target, theme::accent_soft()),
+        BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget | BoneKind::PathPoint => (Icon::Target, theme::accent_soft()),
+        BoneKind::Effect(_) => (Icon::Effect, theme::camera_icon()),
+        BoneKind::Dial => (Icon::Dial, theme::modifier_icon()),
         BoneKind::Shake => (Icon::Shake, theme::modifier_icon()),
         BoneKind::Shape => (Icon::Part, theme::part_icon()),
         _ => (Icon::Bone, theme::bone_icon()),

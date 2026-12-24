@@ -3,7 +3,6 @@
 //! them. Everything dragged here can also be typed into the inspector on the right.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ops::Range;
 
 use egui::{Align2, Color32, DragValue, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 
@@ -13,6 +12,7 @@ use super::timeline::{KEY_PICK, Layout2, ROW_HEIGHT, easing_editor, key_shape};
 use super::{HandleKind, KayeApp, chrome, theme};
 use crate::animation::{Animation, CHANNEL_NAMES, CHANNELS, EaseStyle, FrameNumber, HandleType, KeyId, Track, VALUE_CHANNEL, angles_near};
 use crate::gizmo::axis_colors;
+use crate::modifiers::ModifierKind;
 use crate::scene::{BoneId, BoneKind};
 
 pub const CHANNEL_WIDTH: f32 = 176.0;
@@ -148,26 +148,41 @@ pub(super) fn channel_color(channel: usize) -> Color32 {
 fn value_name(app: &KayeApp, bone: BoneId) -> Option<&'static str> {
     match app.scene.bones[bone].kind {
         BoneKind::Camera => Some("Field of View"),
-        BoneKind::IkTarget | BoneKind::LookTarget | BoneKind::Shake => Some("Influence"),
+        BoneKind::IkTarget | BoneKind::LookTarget | BoneKind::Shake | BoneKind::Dial => Some("Influence"),
+        BoneKind::Effect(effect) => effect.settings().iter().find(|s| s.channel == VALUE_CHANNEL).map(|s| s.name),
         _ => app.scene.modifiers.iter().any(|m| m.influence_bone() == Some(bone)).then_some("Influence"),
     }
 }
 
 pub(super) fn channel_name(app: &KayeApp, bone: BoneId, channel: usize) -> &'static str {
+    if let BoneKind::Effect(effect) = app.scene.bones[bone].kind {
+        return effect.settings().iter().find(|s| s.channel == channel).map_or("", |s| s.name);
+    }
+    if app.scene.bones[bone].kind == BoneKind::Dial && channel == 0 {
+        return "Along Path";
+    }
     match CHANNEL_NAMES.get(channel) {
         Some(name) => name,
         None => value_name(app, bone).unwrap_or(""),
     }
 }
 
-/// The channels worth showing. Where a Shake's control is means nothing.
-pub(super) fn channels(app: &KayeApp, bone: BoneId) -> Range<usize> {
-    let first = if app.scene.bones[bone].kind == BoneKind::Shake { VALUE_CHANNEL } else { 0 };
-    first..if value_name(app, bone).is_some() { CHANNELS } else { VALUE_CHANNEL }
+/// The channels worth showing. Where a control is that's only there for its numbers means
+/// nothing, apart from the ones it keeps something else in.
+pub(super) fn channels(app: &KayeApp, bone: BoneId) -> Vec<usize> {
+    match app.scene.bones[bone].kind {
+        BoneKind::Effect(effect) => effect.settings().iter().map(|s| s.channel).collect(),
+        BoneKind::Shake => vec![VALUE_CHANNEL],
+        BoneKind::Dial => {
+            let along = app.scene.modifiers.iter().any(|m| matches!(m.kind, ModifierKind::Mover(mover) if mover.control == bone && mover.does.index() == crate::movers::PATH));
+            if along { vec![0, VALUE_CHANNEL] } else { vec![VALUE_CHANNEL] }
+        }
+        _ => (0..if value_name(app, bone).is_some() { CHANNELS } else { VALUE_CHANNEL }).collect(),
+    }
 }
 
 fn visible_channels(app: &KayeApp, bone: BoneId) -> Vec<usize> {
-    channels(app, bone).filter(|c| !app.timeline.graph.hidden.contains(&(bone, *c))).collect()
+    channels(app, bone).into_iter().filter(|c| !app.timeline.graph.hidden.contains(&(bone, *c))).collect()
 }
 
 /// A bone's channels at this moment, from its live pose.
@@ -775,7 +790,7 @@ fn channel_rows(app: &KayeApp) -> Vec<ChannelRow> {
         if bones.len() > 1 {
             rows.push(ChannelRow::Bone(bone));
         }
-        rows.extend(channels(app, bone).map(|c| ChannelRow::Channel(bone, c)));
+        rows.extend(channels(app, bone).into_iter().map(|c| ChannelRow::Channel(bone, c)));
     }
     rows
 }

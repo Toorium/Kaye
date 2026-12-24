@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use crate::animation::angles_near;
 use crate::dynamics;
 use crate::math::Xf;
+use crate::movers::{self, Does, Mover};
 use crate::posing::mirrored_name;
 use crate::scene::{Bone, BoneId, BoneKind, BoneLink, Drive, FolderId, PartId, Placement, RigId, Scene};
 use crate::spring::spring_bones;
@@ -312,6 +313,8 @@ pub enum ModifierKind {
     Ragdoll(Ragdoll),
     Spring(Spring),
     Shake(Shake),
+    /// Everything in `movers.rs`.
+    Mover(Mover),
 }
 
 impl ModifierKind {
@@ -327,6 +330,7 @@ impl ModifierKind {
             ModifierKind::Ragdoll(_) => RAGDOLL_KIND,
             ModifierKind::Spring(_) => SPRING_KIND,
             ModifierKind::Shake(_) => SHAKE_KIND,
+            ModifierKind::Mover(mover) => mover.does.index(),
         }
     }
 }
@@ -350,6 +354,7 @@ impl Modifier {
             ModifierKind::Ragdoll(_) => "Ragdoll",
             ModifierKind::Spring(_) => "Spring",
             ModifierKind::Shake(_) => "Shake",
+            ModifierKind::Mover(mover) => movers::label(mover.does.index()),
         }
     }
 
@@ -365,6 +370,7 @@ impl Modifier {
             ModifierKind::Ragdoll(_) => "Ragdoll",
             ModifierKind::Spring(_) => "Spring",
             ModifierKind::Shake(_) => "Shake",
+            ModifierKind::Mover(mover) => movers::label(mover.does.index()),
         }
     }
 
@@ -374,6 +380,7 @@ impl Modifier {
             ModifierKind::Ik(ik) => Some(ik.target),
             ModifierKind::LookAt(look) => Some(look.target),
             ModifierKind::Shake(shake) => Some(shake.control),
+            ModifierKind::Mover(mover) => Some(mover.control),
             ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_) => Some(self.bone),
             ModifierKind::Copy(_) | ModifierKind::Limit(_) => None,
         }
@@ -405,7 +412,7 @@ fn owner_modifier(scene: &Scene, control: BoneId) -> Option<usize> {
 /// matter, and others aren't while their IK or Look At isn't doing anything, as an IK target
 /// isn't while an old Foot Lock has its limb. The pole still steers the knee.
 pub fn control_is_idle(scene: &Scene, bone: BoneId) -> bool {
-    if scene.bones[bone].kind == BoneKind::Shake {
+    if scene.bones[bone].kind.is_hidden() {
         return true;
     }
     let owner = owner_modifier(scene, bone).map(|i| &scene.modifiers[i]);
@@ -572,13 +579,23 @@ fn current_bend(scene: &Scene, tip: BoneId, ik: &Ik, chain: &[BoneId]) -> Option
     (chain.len() > 1 && bend.length() > span.length() * CLEAR_BEND).then(|| bend.normalize())
 }
 
+/// Whether it moves its bone about on top of its pose, as a Shake and a Wave do.
+pub(crate) fn trembles(kind: &ModifierKind) -> bool {
+    matches!(kind, ModifierKind::Shake(_) | ModifierKind::Mover(Mover { does: Does::Wave { .. }, .. }))
+}
+
+/// Whether it changes what its bone hangs from.
+pub(crate) fn rebases(modifier: &Modifier) -> bool {
+    matches!(modifier.kind, ModifierKind::Unparent(_) | ModifierKind::Inherit(_)) || movers::follows(modifier).is_some()
+}
+
 fn shakes(scene: &Scene) -> bool {
-    !scene.steady && scene.modifiers.iter().any(|m| matches!(m.kind, ModifierKind::Shake(_)))
+    !scene.steady && scene.modifiers.iter().any(|m| trembles(&m.kind))
 }
 
 /// Makes a change that goes by where things are with nothing shaking, or where the shake had
 /// got to would be in the result for good.
-fn steadily<T>(scene: &mut Scene, change: impl FnOnce(&mut Scene) -> T) -> T {
+pub(crate) fn steadily<T>(scene: &mut Scene, change: impl FnOnce(&mut Scene) -> T) -> T {
     scene.steady = true;
     scene.evaluate();
     let result = change(scene);
@@ -704,7 +721,7 @@ pub fn remove_top(scene: &mut Scene, index: usize) -> Vec<BoneId> {
 
 /// Takes these controls out of the scene, and any Shake on one of them. Returns all that
 /// went.
-fn drop_controls(scene: &mut Scene, mut gone: Vec<BoneId>) -> Vec<BoneId> {
+pub(crate) fn drop_controls(scene: &mut Scene, mut gone: Vec<BoneId>) -> Vec<BoneId> {
     while let Some(index) = scene.modifiers.iter().position(|m| gone.contains(&m.bone)) {
         gone.extend(controls_of(&scene.modifiers.remove(index)));
     }
@@ -839,6 +856,9 @@ pub fn add_unparent(scene: &mut Scene, bone: BoneId) {
 /// The way the character on this bone's rig faces, as Roblox has it.
 fn rig_forward(scene: &Scene, bone: BoneId) -> Vec3 {
     let rig = &scene.rigs[scene.bones[bone].rig];
+    if !scene.bones[bone].kind.is_joint() {
+        return scene.bones[bone].frame.rot * Vec3::NEG_Z;
+    }
     let standing_on = rig.parts.iter().find(|p| scene.parts[**p].drive == Drive::Root);
     standing_on.map_or(Quat::IDENTITY, |p| scene.parts[*p].world.rot) * Vec3::NEG_Z
 }
@@ -1003,6 +1023,7 @@ fn needed_controls(modifier: &Modifier) -> Vec<BoneId> {
         ModifierKind::Ik(ik) => vec![ik.target],
         ModifierKind::LookAt(look) => vec![look.target],
         ModifierKind::Shake(shake) => vec![shake.control],
+        ModifierKind::Mover(mover) => vec![mover.control],
         _ => Vec::new(),
     }
 }
@@ -1014,6 +1035,9 @@ pub(crate) fn controls_of(modifier: &Modifier) -> Vec<BoneId> {
         controls.extend(ik.pole);
         controls.extend(ik.top);
     }
+    if let ModifierKind::Mover(mover) = modifier.kind {
+        controls.extend(mover.points());
+    }
     controls
 }
 
@@ -1024,6 +1048,7 @@ fn let_go_of(modifier: &mut Modifier, kept: impl Fn(BoneId) -> bool) {
         ModifierKind::Ik(ik) => (ik.pole, ik.top) = (ik.pole.filter(|p| kept(*p)), ik.top.filter(|t| kept(*t))),
         ModifierKind::Copy(copy) => copy.source = copy.source.filter(|s| kept(*s)),
         ModifierKind::Unparent(unparent) => unparent.anchor = unparent.anchor.filter(|a| kept(*a)),
+        ModifierKind::Mover(mover) => *mover = mover.moved(|b| kept(b).then_some(b)).unwrap_or(*mover),
         _ => {}
     }
 }
@@ -1036,6 +1061,7 @@ pub(crate) fn moved(modifier: &Modifier, bone: impl Fn(BoneId) -> Option<BoneId>
         ModifierKind::Ik(ik) => ModifierKind::Ik(Ik { target: bone(ik.target)?, pole: ik.pole.and_then(&bone), top: ik.top.and_then(&bone), ..ik }),
         ModifierKind::LookAt(look) => ModifierKind::LookAt(LookAt { target: bone(look.target)?, ..look }),
         ModifierKind::Shake(shake) => ModifierKind::Shake(Shake { control: bone(shake.control)?, ..shake }),
+        ModifierKind::Mover(mover) => ModifierKind::Mover(mover.moved(&bone)?),
         ModifierKind::Unparent(unparent) => ModifierKind::Unparent(Unparent { anchor: unparent.anchor.and_then(&bone), ..unparent }),
         ModifierKind::Copy(copy) => ModifierKind::Copy(CopyBone { source: copy.source.and_then(&bone), ..copy }),
         ModifierKind::Ragdoll(ragdoll) => {
@@ -1124,8 +1150,11 @@ pub fn delete_bones(scene: &mut Scene, bones: &[BoneId]) -> Vec<BoneId> {
             ModifierKind::Ik(ik) => ik.target == bone,
             ModifierKind::LookAt(look) => look.target == bone,
             ModifierKind::Shake(shake) => shake.control == bone,
+            // A path needs two points to be one.
+            ModifierKind::Mover(mover) => mover.control == bone || (mover.points().count() <= 2 && mover.points().any(|p| p == bone)),
             _ => false,
         });
+        let path = scene.modifiers.iter().position(|m| matches!(m.kind, ModifierKind::Mover(mover) if mover.points().any(|p| p == bone)));
         let pole = scene.modifiers.iter().position(|m| matches!(m.kind, ModifierKind::Ik(ik) if ik.pole == Some(bone)));
         let top = scene.modifiers.iter().position(|m| matches!(m.kind, ModifierKind::Ik(ik) if ik.top == Some(bone)));
         if let Some(index) = top {
@@ -1134,6 +1163,17 @@ pub fn delete_bones(scene: &mut Scene, bones: &[BoneId]) -> Vec<BoneId> {
             gone.extend(remove(scene, index));
         } else if let Some(index) = pole {
             gone.extend(remove_pole(scene, index));
+        } else if let Some(index) = path {
+            let_go_of(&mut scene.modifiers[index], |b| b != bone);
+            gone.extend(drop_controls(scene, vec![bone]));
+        } else if let BoneKind::Effect(_) = scene.bones[bone].kind {
+            gone.extend(crate::camera_effects::remove(scene, bone));
+        } else if scene.bones[bone].kind == BoneKind::Camera {
+            let effects: Vec<BoneId> = crate::camera_effects::effects_of(scene, bone).map(|(b, _)| b).collect();
+            for b in effects.into_iter().chain([bone]) {
+                scene.bones[b].removed = true;
+                gone.push(b);
+            }
         } else if matches!(scene.bones[bone].link, BoneLink::Joint { .. }) {
             // Only the joint goes. The limb it held stays where it is, on its own.
             crate::rigging::detach(scene, bone);
@@ -1157,6 +1197,7 @@ pub fn delete_bones(scene: &mut Scene, bones: &[BoneId]) -> Vec<BoneId> {
         match scene.modifiers[index].kind {
             ModifierKind::Unparent(Unparent { anchor: Some(anchor), .. }) if gone.contains(&anchor) => set_anchor(scene, index, None),
             ModifierKind::Copy(CopyBone { source: Some(source), .. }) if gone.contains(&source) => set_copy_source(scene, index, None),
+            ModifierKind::Mover(Mover { target: Some(target), .. }) if gone.contains(&target) => movers::set_target(scene, index, None),
             _ => {}
         }
     }
@@ -1280,6 +1321,9 @@ pub fn driven_bones(scene: &Scene, index: usize) -> Vec<BoneId> {
     }
     if let ModifierKind::Spring(_) = modifier.kind {
         return spring_bones(scene, modifier.bone);
+    }
+    if let ModifierKind::Mover(Mover { does: Does::FocusOn, .. }) = modifier.kind {
+        return crate::camera_effects::find(scene, modifier.bone, crate::camera_effects::CameraEffect::DepthOfField).into_iter().collect();
     }
     let ModifierKind::Ik(ik) = modifier.kind else {
         return vec![modifier.bone];
@@ -1534,6 +1578,9 @@ pub fn control_of(scene: &Scene, bone: BoneId) -> BoneId {
 /// The bone whose modifiers apply to this selection. A control stands for its owner, and a
 /// Shake's control for that of what shakes, which can be a control too.
 pub fn owner_of(scene: &Scene, mut bone: BoneId) -> BoneId {
+    if let BoneKind::Effect(_) = scene.bones[bone].kind {
+        return crate::camera_effects::camera_of(scene, bone).unwrap_or(bone);
+    }
     for _ in 0..3 {
         let Some(index) = owner_modifier(scene, bone) else {
             break;
@@ -1566,7 +1613,7 @@ pub fn is_unparented(scene: &Scene, bone: BoneId) -> bool {
 }
 
 pub(crate) fn has_anchors(scene: &Scene) -> bool {
-    scene.modifiers.iter().any(|m| matches!(m.kind, ModifierKind::Unparent(Unparent { anchor: Some(_), .. })))
+    scene.modifiers.iter().any(|m| matches!(m.kind, ModifierKind::Unparent(Unparent { anchor: Some(_), .. })) || movers::follows(m).is_some())
 }
 
 /// Where a bone hangs from once Unparent and Inherit Rotation have had their say.
@@ -1591,6 +1638,7 @@ pub(crate) fn held_base(scene: &Scene, bone: BoneId, joint_base: Xf) -> Xf {
                     base.rot = base.rot.slerp(held.rot, amount).normalize();
                 }
             }
+            ModifierKind::Mover(mover) => base = movers::held(scene, bone, &mover, base, amount),
             ModifierKind::Inherit(inherit) => base.rot = base.rot.slerp(placement.rot * inherit.held, amount).normalize(),
             _ => {}
         }
@@ -1610,31 +1658,37 @@ pub(crate) fn solve(scene: &mut Scene) {
         }
         count
     };
-    let handled_elsewhere = |kind: ModifierKind| matches!(kind, ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_));
+    let handled_elsewhere = |kind: ModifierKind| matches!(kind, ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_)) || matches!(kind, ModifierKind::Mover(m) if m.does.stands_aside());
     let mut order: Vec<usize> = (0..scene.modifiers.len()).filter(|i| !handled_elsewhere(scene.modifiers[*i].kind)).collect();
     let locks = |kind: ModifierKind| matches!(kind, ModifierKind::Ik(ik) if ik.lock);
     let moved_by: Vec<(BoneId, usize)> = if shakes(scene) { moves(scene).flat_map(|i| driven_bones(scene, i).into_iter().map(move |b| (b, i))).collect() } else { Vec::new() };
     order.sort_by_key(|i| {
         let m = &scene.modifiers[*i];
-        if let ModifierKind::Shake(_) = m.kind {
+        if trembles(&m.kind) {
             let after = moved_by.iter().filter(|(b, _)| *b == m.bone).map(|(_, i)| depth(scene, scene.modifiers[*i].bone) + 1).max();
-            return (false, after.unwrap_or(0), true, true);
+            return (false, after.unwrap_or(0), 2, true);
         }
-        (matches!(m.kind, ModifierKind::Limit(_)), depth(scene, m.bone) + 1, locks(m.kind), false)
+        let does = if let ModifierKind::Mover(mover) = m.kind { Some(mover.does) } else { None };
+        let holds_back = does.is_some_and(|d| d.holds_back());
+        // Something goes where it's sent, and only then turns to look at anything.
+        let rank = if does.is_some_and(|d| d.takes_over()) { 0 } else { 1 + u8::from(locks(m.kind)) };
+        (holds_back || matches!(m.kind, ModifierKind::Limit(_)), depth(scene, m.bone) + 1, rank, false)
     });
     if order.is_empty() {
         dynamics::apply(scene);
+        if scene.follows {
+            scene.place_all();
+        }
         return;
     }
     // A chain only moves its own rig, so that's all that needs placing again.
     let placements = if crosses_rigs(scene) { Vec::new() } else { scene.rig_placements() };
-    let mut physics_done = false;
-    for index in order {
-        let modifier = scene.modifiers[index];
-        if !physics_done && matches!(modifier.kind, ModifierKind::Limit(_)) {
+    for step in steps(scene, order) {
+        let Some(index) = step else {
             dynamics::apply(scene);
-            physics_done = true;
-        }
+            continue;
+        };
+        let modifier = scene.modifiers[index];
         let amount = influence(scene, &modifier);
         if amount <= 0.0 {
             continue;
@@ -1656,36 +1710,107 @@ pub(crate) fn solve(scene: &mut Scene) {
             ModifierKind::LookAt(look) => solve_look_at(scene, modifier.bone, &look, amount, placement),
             ModifierKind::Copy(copy) => solve_copy(scene, modifier.bone, &copy, amount, placement),
             ModifierKind::Limit(limit) => solve_limit(scene, modifier.bone, &limit, placement),
-            ModifierKind::Shake(shake) => solve_shake(scene, modifier.bone, &shake, amount, placement),
+            ModifierKind::Shake(shake) => {
+                let full = crate::shake::at(&shake, &scene.dynamics.clock, scene.bones[modifier.bone].rig, scene.dynamics.frame);
+                tremble(scene, modifier.bone, full, amount, placement);
+            }
+            ModifierKind::Mover(Mover { does: Does::Wave { movement, turn, speed, start }, .. }) => {
+                let full = movers::wave_at(scene, modifier.bone, movement, turn, speed, start);
+                tremble(scene, modifier.bone, full, amount, placement);
+            }
+            ModifierKind::Mover(mover) => {
+                if let Some(wanted) = movers::wanted(scene, modifier.bone, &mover) {
+                    settle(scene, modifier.bone, wanted, amount, placement);
+                }
+            }
             ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_) => {}
         }
     }
-    if !physics_done {
-        dynamics::apply(scene);
+    if scene.follows {
+        scene.place_all();
     }
+}
+
+/// The order to solve these in, with `None` for the physics, which goes before the first limit.
+///
+/// A camera on a character's head has to wait for the character, and a hand on a sword for the
+/// sword. So one that goes by something waits for whatever moves that. This only has a say
+/// where a camera, a shape or a Mover is involved, or two rigs, and leaves the rest be.
+fn steps(scene: &Scene, order: Vec<usize>) -> Vec<Option<usize>> {
+    let limits = |i: &usize| match scene.modifiers[*i].kind {
+        ModifierKind::Limit(_) => true,
+        ModifierKind::Mover(mover) => mover.does.holds_back(),
+        _ => false,
+    };
+    let first_limit = order.iter().position(limits).unwrap_or(order.len());
+    let mut steps: Vec<Option<usize>> = order.into_iter().map(Some).collect();
+    steps.insert(first_limit, None);
+    let newer = |i: usize| {
+        let m = &scene.modifiers[i];
+        matches!(m.kind, ModifierKind::Mover(_)) || (!scene.bones[m.bone].kind.is_joint() && !trembles(&m.kind))
+    };
+    if !(0..scene.modifiers.len()).any(newer) {
+        return steps;
+    }
+    let physics = |i: &usize| matches!(scene.modifiers[*i].kind, ModifierKind::Ragdoll(_) | ModifierKind::Spring(_));
+    let drives: Vec<Vec<BoneId>> = steps
+        .iter()
+        .map(|step| match step {
+            Some(i) => driven_bones(scene, *i),
+            None => (0..scene.modifiers.len()).filter(physics).flat_map(|i| driven_bones(scene, i)).collect(),
+        })
+        .collect();
+    let goes_by: Vec<Vec<BoneId>> = steps.iter().map(|step| step.map_or_else(Vec::new, |i| movers::goes_by(scene, i))).collect();
+    let rig = |step: Option<usize>| step.map(|i| scene.bones[scene.modifiers[i].bone].rig);
+    let waits = |later: usize, first: usize| -> bool {
+        let (a, b) = (steps[later], steps[first]);
+        if later == first {
+            return false;
+        }
+        // On one bone they go in the order they're in.
+        if let (Some(a), Some(b)) = (a, b) {
+            if scene.modifiers[a].bone == scene.modifiers[b].bone {
+                return first < later;
+            }
+        }
+        let counts = [a, b].into_iter().flatten().any(newer) || (a.is_some() && b.is_some() && rig(a) != rig(b));
+        counts && drives[first].iter().any(|bone| goes_by[later].contains(bone))
+    };
+    let mut left: Vec<usize> = (0..steps.len()).collect();
+    let mut out = Vec::with_capacity(steps.len());
+    while !left.is_empty() {
+        // With two waiting on each other, the first goes first.
+        let next = left.iter().position(|a| !left.iter().any(|b| waits(*a, *b))).unwrap_or(0);
+        out.push(steps[left.remove(next)]);
+    }
+    out
 }
 
 /// The modifiers that say where a bone goes whatever its own keys say.
 pub(crate) fn moves(scene: &Scene) -> impl Iterator<Item = usize> {
-    let moving = |m: &Modifier| m.enabled && matches!(m.kind, ModifierKind::Ik(_) | ModifierKind::LookAt(_) | ModifierKind::Copy(_));
+    let moving = |m: &Modifier| m.enabled && match m.kind {
+        ModifierKind::Ik(_) | ModifierKind::LookAt(_) | ModifierKind::Copy(_) => true,
+        ModifierKind::Mover(mover) => mover.does.takes_over(),
+        _ => false,
+    };
     (0..scene.modifiers.len()).filter(move |i| moving(&scene.modifiers[*i]))
 }
 
-fn solve_shake(scene: &mut Scene, bone: BoneId, shake: &Shake, amount: f32, placement: Option<&Placement>) {
+fn tremble(scene: &mut Scene, bone: BoneId, full: Xf, amount: f32, placement: Option<&Placement>) {
     if scene.steady {
         return;
     }
-    let full = crate::shake::at(shake, &scene.dynamics.clock, scene.bones[bone].rig, scene.dynamics.frame);
     let b = &mut scene.bones[bone];
-    b.shake = Xf::new(Quat::from_scaled_axis(full.rot.to_scaled_axis() * amount), full.pos * amount);
-    b.solved = Xf::new((b.solved.rot * b.shake.rot).normalize(), b.solved.pos + b.shake.pos);
+    let part = Xf::new(Quat::from_scaled_axis(full.rot.to_scaled_axis() * amount), full.pos * amount);
+    b.shake = Xf::new((b.shake.rot * part.rot).normalize(), b.shake.pos + part.pos);
+    b.solved = Xf::new((b.solved.rot * part.rot).normalize(), b.solved.pos + part.pos);
     place_again(scene, placement);
 }
 
 /// Moves a bone part of the way to where a modifier wants it.
 fn settle(scene: &mut Scene, bone: BoneId, wanted: Xf, amount: f32, placement: Option<&Placement>) {
+    let goal = scene.hanging(bone, wanted);
     let b = &mut scene.bones[bone];
-    let goal = b.base.inverse() * wanted;
     b.solved = Xf::new(b.solved.rot.slerp(goal.rot, amount).normalize(), b.solved.pos.lerp(goal.pos, amount));
     place_again(scene, placement);
 }
@@ -1695,8 +1820,13 @@ fn solve_look_at(scene: &mut Scene, bone: BoneId, look: &LookAt, amount: f32, pl
     let Some(toward) = (scene.bones[look.target].head() - b.head()).try_normalize() else {
         return;
     };
-    let turn = Quat::from_rotation_arc((b.frame.rot * look.axis).normalize(), toward);
-    let wanted = Xf::new((turn * b.frame.rot).normalize(), b.head());
+    let wanted = if b.kind == BoneKind::Camera {
+        // The shortest way there would leave it leaning over more and more.
+        Xf::new(movers::look_upright(scene, bone, scene.bones[look.target].head()), b.head())
+    } else {
+        let turn = Quat::from_rotation_arc((b.frame.rot * look.axis).normalize(), toward);
+        Xf::new((turn * b.frame.rot).normalize(), b.head())
+    };
     settle(scene, bone, wanted, amount, placement);
 }
 
@@ -1732,6 +1862,7 @@ fn crosses_rigs(scene: &Scene) -> bool {
             ModifierKind::Unparent(u) => u.anchor.is_some_and(|a| rig(a) != rig(m.bone)),
             ModifierKind::LookAt(look) => rig(look.target) != rig(m.bone),
             ModifierKind::Copy(copy) => copy.source.is_some_and(|s| rig(s) != rig(m.bone)),
+            ModifierKind::Mover(mover) => mover.target.is_some_and(|t| rig(t) != rig(m.bone)),
             ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_) | ModifierKind::Shake(_) => false,
         })
 }

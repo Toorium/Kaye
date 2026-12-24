@@ -14,6 +14,9 @@
 //! rig of its own: a root part where its root is, like a character's HumanoidRootPart,
 //! and a part for the object, joined by a Motor6D. A camera's part is one stud across and
 //! faces the way the camera looks. See `single_model`.
+//!
+//! No Roblox animation holds a field of view or an effect, so a camera also comes with its
+//! effects and a ModuleScript, `camera_player.luau`, that plays all of it on a player's screen.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -23,10 +26,12 @@ use rbx_types::{Attributes, CFrame, Color3, ContentId, Enum, Matrix3, Ref, Varia
 use ustr::ustr;
 
 use crate::animation::{Animation, FrameNumber, Marker, Priority};
+use crate::camera_effects::{self, CameraEffect};
 use crate::dynamics;
 use crate::materials::Material;
 use crate::math::Xf;
-use crate::scene::{BoneId, BoneLink, FolderId, PartShape, RigId, RigKind, Scene};
+use crate::movers;
+use crate::scene::{BoneId, BoneKind, BoneLink, FolderId, PartShape, RigId, RigKind, Scene};
 
 pub const EXTENSION: &str = "rbxm";
 
@@ -376,6 +381,8 @@ struct SingleMoves {
     rest: Xf,
     /// The camera's field of view at rest.
     value: f32,
+    /// Its effects as they are where the first animation starts.
+    effects: Vec<Shown>,
     clips: Vec<SingleClip>,
 }
 
@@ -386,6 +393,24 @@ struct SingleClip {
     priority: Priority,
     /// Relative to the root, one per frame.
     frames: Vec<Xf>,
+    /// What a camera shows on each of them.
+    shots: Vec<Shot>,
+}
+
+/// An effect's settings, in the order it lists them.
+type Shown = (CameraEffect, Vec<f32>);
+
+#[derive(Clone, PartialEq)]
+struct Shot {
+    fov: f32,
+    effects: Vec<Shown>,
+}
+
+fn shot(scene: &Scene, object: BoneId) -> Option<Shot> {
+    (scene.bones[object].kind == BoneKind::Camera).then(|| Shot {
+        fov: movers::fov(scene, object),
+        effects: camera_effects::effects_of(scene, object).map(|(control, effect)| (effect, camera_effects::shown(scene, control, effect))).collect(),
+    })
 }
 
 fn single_moves(scene: &Scene, animation: &Animation, rig: RigId) -> Result<SingleMoves, String> {
@@ -394,32 +419,33 @@ fn single_moves(scene: &Scene, animation: &Animation, rig: RigId) -> Result<Sing
     let mut animation = animation.clone();
     animation.ensure_clips(scene);
     let mut clips = Vec::new();
-    let mut value = None;
+    let mut first_shot = None;
     for clip in animation.clips_of(rig) {
         let mut world = scene.clone();
         let playing = animation.playing_clip(&mut world, clip);
         world.dynamics.set_baked(dynamics::bake(&world, &playing));
         let mut frames = Vec::new();
-        let mut first_value = None;
+        let mut shots = Vec::new();
         for frame in playing.start..=playing.end.max(playing.start) {
             playing.apply(&mut world, frame as f32);
             frames.push(root * world.bones[object].frame);
-            first_value.get_or_insert(world.bones[object].value);
+            shots.extend(shot(&world, object));
         }
-        let moves = frames.iter().any(|f| f.pos.distance(frames[0].pos) > STILL || f.rot.angle_between(frames[0].rot) > STILL);
+        let moves = frames.iter().any(|f| f.pos.distance(frames[0].pos) > STILL || f.rot.angle_between(frames[0].rot) > STILL) || shots.iter().any(|s| *s != shots[0]);
         if moves {
             // Only an animation that goes out gives the part its field of view.
-            value = value.or(first_value);
-            clips.push(SingleClip { clip, name: animation.clips[clip].name.clone(), looping: playing.looping, priority: animation.clips[clip].priority, frames });
+            first_shot = first_shot.or_else(|| shots.first().cloned());
+            clips.push(SingleClip { clip, name: animation.clips[clip].name.clone(), looping: playing.looping, priority: animation.clips[clip].priority, frames, shots });
         }
     }
     let rest = clips.first().map_or_else(|| root * scene.bones[object].frame, |c| c.frames[0]);
-    let value = if clips.is_empty() { scene.bones[object].value } else { value.unwrap_or(scene.bones[object].value) };
+    let resting = first_shot.or_else(|| shot(scene, object));
+    let (value, effects) = resting.map_or((scene.bones[object].value, Vec::new()), |s| (s.fov, s.effects));
     let part = match scene.rigs[rig].kind {
         RigKind::Camera => CAMERA_PART.to_string(),
         _ => scene.bones[object].name.clone(),
     };
-    Ok(SingleMoves { rig, object, part, rest, value, clips })
+    Ok(SingleMoves { rig, object, part, rest, value, effects, clips })
 }
 
 /// A camera or shape as a rig Studio can animate: a model holding an anchored root part
@@ -520,7 +546,140 @@ fn single_model(scene: &Scene, moves: &SingleMoves, fps: f32) -> WeakDom {
             saved.transfer(sequence, &mut dom, saves);
         }
     }
+    if rig.kind == RigKind::Camera {
+        add_effects(&mut dom, model, &moves.effects);
+        if !moves.clips.is_empty() {
+            add_camera_player(&mut dom, model, moves, fps);
+        }
+    }
     dom
+}
+
+/// A camera's effects as Roblox has them, in a folder where they do nothing until the script
+/// puts copies in Lighting.
+fn add_effects(dom: &mut WeakDom, model: Ref, effects: &[Shown]) {
+    if effects.is_empty() {
+        return;
+    }
+    let folder = dom.insert(model, InstanceBuilder::new("Folder").with_name("Effects"));
+    for (effect, numbers) in effects.iter().filter(|(e, _)| *e != CameraEffect::Tint) {
+        let mut builder = InstanceBuilder::new(effect.class());
+        for (setting, number) in effect.settings().iter().zip(numbers) {
+            let value = if effect.is_switch() { Variant::Enum(Enum::from_u32(*number as u32)) } else { Variant::Float32(*number) };
+            builder = builder.with_property(setting.property, value);
+        }
+        if let (CameraEffect::ColorCorrection, Some((_, tint))) = (effect, effects.iter().find(|(e, _)| *e == CameraEffect::Tint)) {
+            builder = builder.with_property("TintColor", Variant::Color3(Color3::new(tint[0], tint[1], tint[2])));
+        }
+        dom.insert(folder, builder);
+    }
+}
+
+/// Something about the picture that a camera's script sets: its class, its property, and how
+/// many numbers it takes.
+struct Column {
+    class: &'static str,
+    property: &'static str,
+    /// One row for each frame.
+    rows: Vec<Vec<f32>>,
+}
+
+fn columns(shots: &[Shot]) -> Vec<Column> {
+    let mut columns = vec![Column { class: "Camera", property: "FieldOfView", rows: shots.iter().map(|s| vec![s.fov]).collect() }];
+    let Some(first) = shots.first() else {
+        return columns;
+    };
+    for (i, (effect, _)) in first.effects.iter().enumerate() {
+        let numbers = || shots.iter().map(move |s| &s.effects[i].1);
+        if *effect == CameraEffect::Tint {
+            columns.push(Column { class: effect.class(), property: "TintColor", rows: numbers().cloned().collect() });
+            continue;
+        }
+        for (k, setting) in effect.settings().iter().enumerate() {
+            columns.push(Column { class: effect.class(), property: setting.property, rows: numbers().map(|n| vec![n[k]]).collect() });
+        }
+    }
+    columns
+}
+
+/// The most text one script gets. Studio takes no more than 200,000 characters in one.
+const SCRIPT_ROOM: usize = 150_000;
+
+fn add_camera_player(dom: &mut WeakDom, model: Ref, moves: &SingleMoves, fps: f32) {
+    let script = |name: &str, source: String| InstanceBuilder::new("ModuleScript").with_name(name).with_property("Source", Variant::String(source));
+    let mut data = Vec::new();
+    let mut clips = String::from("{");
+    for (index, clip) in moves.clips.iter().enumerate() {
+        let (moving, still): (Vec<Column>, Vec<Column>) = columns(&clip.shots).into_iter().partition(|c| c.rows.iter().any(|r| *r != c.rows[0]));
+        let mut parts = vec![String::new()];
+        for (i, frame) in clip.frames.iter().enumerate() {
+            let (p, r) = (frame.pos, frame.rot);
+            let mut line = String::new();
+            let spot = [(p.x, 4), (p.y, 4), (p.z, 4), (r.x, 6), (r.y, 6), (r.z, 6), (r.w, 6)];
+            for (number, places) in spot.into_iter().chain(moving.iter().flat_map(|c| &c.rows[i]).map(|n| (*n, 4))) {
+                line.push_str(&short(number, places));
+                line.push(',');
+            }
+            line.push('\n');
+            if parts.last().is_some_and(|p| p.len() + line.len() > SCRIPT_ROOM) {
+                parts.push(String::new());
+            }
+            parts.last_mut().expect("there's always one").push_str(&line);
+        }
+        let names: Vec<String> = (1..=parts.len()).map(|n| format!("Data{}_{n}", index + 1)).collect();
+        data.extend(names.iter().cloned().zip(parts));
+        let column = |c: &Column| format!("{{Class = \"{}\", Property = \"{}\", Width = {}}}", c.class, c.property, c.rows[0].len());
+        let fixed = |c: &Column| format!("{{Column = {}, Values = {{{}}}}}", column(c), c.rows[0].iter().map(|n| short(*n, 4)).collect::<Vec<_>>().join(", "));
+        clips.push_str(&format!(
+            "\n\t{{\n\t\tName = {},\n\t\tLooping = {},\n\t\tFps = {},\n\t\tCount = {},\n\t\tColumns = {{{}}},\n\t\tFixed = {{{}}},\n\t\tCuts = {{{}}},\n\t\tData = {{{}}},\n\t}},",
+            luau_text(&clip.name),
+            clip.looping,
+            short(fps, 4),
+            clip.frames.len(),
+            moving.iter().map(column).collect::<Vec<_>>().join(", "),
+            still.iter().map(fixed).collect::<Vec<_>>().join(", "),
+            cuts(&clip.frames).iter().map(|f| format!("[{f}] = true")).collect::<Vec<_>>().join(", "),
+            names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", "),
+        ));
+    }
+    clips.push_str("\n}");
+    let player = dom.insert(model, script("CameraPlayer", include_str!("camera_player.luau").replace("\r\n", "\n").replace("--[[CLIPS]]", &clips)));
+    for (name, rows) in data {
+        dom.insert(player, script(&name, format!("return {{\n{rows}}}\n")));
+    }
+}
+
+/// A number with no more digits than it needs.
+fn short(number: f32, places: usize) -> String {
+    let text = format!("{number:.places$}");
+    let text = if places > 0 { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
+    if text == "-0" { "0".to_string() } else { text.to_string() }
+}
+
+/// A name as Luau writes text, whatever is in it.
+fn luau_text(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The frames a camera cuts right after: ones it leaves in a jump far bigger than how it was
+/// moving before and after. Gliding across a cut would smear one shot into the next.
+fn cuts(frames: &[Xf]) -> Vec<usize> {
+    // A turn counts as what it moves something a few studs ahead.
+    let steps: Vec<f32> = frames.windows(2).map(|w| w[0].pos.distance(w[1].pos) + w[0].rot.angle_between(w[1].rot) * 5.0).collect();
+    let around = |i: usize| {
+        let near = |i: Option<usize>| i.and_then(|i| steps.get(i)).copied().unwrap_or(0.0);
+        near(i.checked_sub(1)).max(near(Some(i + 1)))
+    };
+    (0..steps.len()).filter(|i| steps[*i] > 1.0 && steps[*i] > around(*i) * 6.0).collect()
 }
 
 fn single_sequence(moves: &SingleMoves, clip: &SingleClip, fps: f32) -> WeakDom {

@@ -517,7 +517,7 @@ fn track_rows(app: &KayeApp, bones: &[BoneId]) -> Vec<TrackRow> {
     for &bone in bones {
         rows.push(TrackRow::Bone(bone));
         if app.timeline.open_channels.contains(&bone) && app.animation.tracks.contains_key(&bone) {
-            rows.extend(graph::channels(app, bone).map(|c| TrackRow::Channel(bone, c)));
+            rows.extend(graph::channels(app, bone).into_iter().map(|c| TrackRow::Channel(bone, c)));
         }
     }
     rows

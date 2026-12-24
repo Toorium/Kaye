@@ -97,6 +97,8 @@ pub fn with_extension(path: PathBuf) -> PathBuf {
 /// The oldest Kaye that can open this, as the number a project carries. Older ones say it was
 /// saved by a newer version, rather than that it's damaged.
 fn version_of(scene: &Scene, animation: &Animation) -> u32 {
+    let newest = |b: BoneKind| matches!(b, BoneKind::Dial | BoneKind::PathPoint | BoneKind::Effect(_));
+    let all = || scene.modifiers.iter().chain(animation.clips.iter().filter_map(|c| c.setup.as_ref()).flat_map(|s| &s.modifiers));
     let newer = |m: &Modifier| match m.kind {
         ModifierKind::Ik(ik) => ik.smooth || ik.planted || ik.top.is_some(),
         ModifierKind::Shake(_) => true,
@@ -106,7 +108,7 @@ fn version_of(scene: &Scene, animation: &Animation) -> u32 {
     // A control that's been deleted is still in the file.
     let controls = scene.bones.iter().any(|b| matches!(b.kind, BoneKind::IkTop | BoneKind::Shake));
     // An older Kaye would open a scaled rig, and then export it with only some of it scaled.
-    if scene.rigs.iter().any(|r| r.scale != 1.0) {
+    if scene.rigs.iter().any(|r| r.scale != 1.0) || scene.bones.iter().any(|b| newest(b.kind)) || all().any(|m| matches!(m.kind, ModifierKind::Mover(_))) {
         VERSION
     } else if controls || modifiers.into_iter().any(newer) {
         3
@@ -397,6 +399,7 @@ fn check(project: &Project) -> Result<(), String> {
             ModifierKind::Unparent(u) => u.anchor.map_or(Ok(()), bone),
             ModifierKind::LookAt(look) => bone(look.target),
             ModifierKind::Shake(shake) => bone(shake.control),
+            ModifierKind::Mover(mover) => [mover.control].into_iter().chain(mover.target).chain(mover.points()).try_for_each(bone),
             ModifierKind::Copy(copy) => copy.source.map_or(Ok(()), bone),
             ModifierKind::Ragdoll(ragdoll) => ragdoll.objects.iter().flatten().try_for_each(|r| rig(*r)),
             ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Spring(_) => Ok(()),

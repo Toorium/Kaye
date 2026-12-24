@@ -5,11 +5,13 @@ use serde_json::{Value, json};
 
 use super::{Args, Kind, Outcome, Spec, bone_names, count, find_bone, find_bones, find_rig, flag, focus, frame, go, list, number, plain, pretty, round, schema, text, within};
 use crate::modifiers::{self, Collides, Ik, IkEnd, MAX_LEAN, MAX_OBJECTS, Modifier, ModifierKind, RAGDOLL_KIND, SHAKE_KIND, SPRING_KIND};
+use crate::camera_effects::{self, CameraEffect};
+use crate::movers::{self, Does};
 use crate::plugins::Workspace;
 use crate::posing;
 use crate::scene::{BoneId, BoneKind, BoneLink, RigId, Scene};
 
-const KINDS: [(&str, u8); 9] = [
+const KINDS: [(&str, u8); 19] = [
     ("ik", 0),
     ("unparent", 1),
     ("look_at", 2),
@@ -19,6 +21,16 @@ const KINDS: [(&str, u8); 9] = [
     ("ragdoll", RAGDOLL_KIND),
     ("spring", SPRING_KIND),
     ("shake", SHAKE_KIND),
+    ("follow", movers::FOLLOW),
+    ("orbit", movers::ORBIT),
+    ("follow_path", movers::PATH),
+    ("lag", movers::LAG),
+    ("dolly_zoom", movers::DOLLY_ZOOM),
+    ("focus_on", movers::FOCUS_ON),
+    ("limit_position", movers::LIMIT_POSITION),
+    ("limit_distance", movers::LIMIT_DISTANCE),
+    ("floor", movers::FLOOR),
+    ("wave", movers::WAVE),
 ];
 
 /// What each kind's card has, beyond enabled, which every one has.
@@ -32,6 +44,16 @@ fn takes(kind: u8) -> &'static [&'static str] {
         5 => &["influence"],
         RAGDOLL_KIND => &["influence", "gravity", "affects_body", "collides_with", "objects", "stiffness", "push", "push_direction", "push_lift"],
         SPRING_KIND => &["influence", "stiffness", "damping", "gravity"],
+        movers::FOLLOW => &["influence", "target", "position", "rotation", "lag"],
+        movers::ORBIT => &["influence", "target", "distance", "height", "start", "speed", "face"],
+        movers::PATH => &["influence", "along", "points", "face", "closed"],
+        movers::LAG => &["influence", "lag"],
+        movers::DOLLY_ZOOM => &["influence", "target", "width"],
+        movers::FOCUS_ON => &["influence", "target"],
+        movers::LIMIT_POSITION => &["influence", "x", "y", "z"],
+        movers::LIMIT_DISTANCE => &["influence", "target", "min", "max"],
+        movers::FLOOR => &["influence", "gap"],
+        movers::WAVE => &["influence", "move_by", "turn_by", "speed", "start"],
         _ => &["influence", "move", "turn", "speed", "roughness", "seed"],
     }
 }
@@ -39,7 +61,7 @@ fn takes(kind: u8) -> &'static [&'static str] {
 const SETTINGS: [&str; 26] = [
     "enabled", "influence", "mode", "chain", "end", "match_rotation", "pole", "twist", "lean", "bend_limit", "target_follows", "pole_follows", "snap_target", "position", "rotation", "follow", "hold_here", "source", "amount", "x", "y", "z", "gravity", "affects_body", "objects", "stiffness",
 ];
-const MORE_SETTINGS: [&str; 13] = ["damping", "top", "top_follows", "planted", "move", "turn", "speed", "roughness", "seed", "collides_with", "push", "push_direction", "push_lift"];
+const MORE_SETTINGS: [&str; 29] = ["target", "lag", "distance", "height", "start", "face", "along", "points", "closed", "width", "min", "max", "gap", "move_by", "turn_by", "influence", "damping", "top", "top_follows", "planted", "move", "turn", "speed", "roughness", "seed", "collides_with", "push", "push_direction", "push_lift"];
 
 fn kind_names() -> String {
     list(KINDS.iter().map(|(name, _)| *name))
@@ -56,6 +78,16 @@ fn kind_of(name: &str) -> Result<u8, String> {
         "ragdoll" => RAGDOLL_KIND,
         "spring" => SPRING_KIND,
         "shake" => SHAKE_KIND,
+        "follow" => movers::FOLLOW,
+        "orbit" => movers::ORBIT,
+        "followpath" | "path" => movers::PATH,
+        "lag" => movers::LAG,
+        "dollyzoom" => movers::DOLLY_ZOOM,
+        "focuson" | "focus" => movers::FOCUS_ON,
+        "limitposition" => movers::LIMIT_POSITION,
+        "limitdistance" => movers::LIMIT_DISTANCE,
+        "floor" => movers::FLOOR,
+        "wave" => movers::WAVE,
         _ => return Err(format!("There's no modifier called \"{name}\". The kinds are: {}.", kind_names())),
     };
     Ok(kind)
@@ -76,19 +108,20 @@ fn label(kind: u8) -> &'static str {
         5 => "Inherit Rotation",
         RAGDOLL_KIND => "Ragdoll",
         SPRING_KIND => "Spring",
-        _ => "Shake",
+        SHAKE_KIND => "Shake",
+        kind => movers::label(kind),
     }
 }
 
 pub(super) fn specs() -> Vec<Spec> {
     let rig = json!({ "type": "string", "description": super::RIG });
-    let bone = json!({ "type": "string", "description": "The bone the modifier is on, as list_bones gives it. A target stands for the bone it drives, except with shake, which can go on a target, a camera or a shape too. For those two, name it as the rig and leave bone out." });
+    let bone = json!({ "type": "string", "description": "The bone the modifier is on, as list_bones gives it. A target stands for the bone it drives, except with shake and the kinds after it, which can go on a target, a camera or a shape too. For those two, name it as the rig and leave bone out. look_at, copy_bone and limit_rotation go on cameras and shapes as well." });
     let kind = json!({ "type": "string", "enum": KINDS.iter().map(|(name, _)| *name).collect::<Vec<_>>() });
     // Apart from the rest because the macro only takes so many at once.
     let shake = json!({
         "move": { "type": "number", "description": "shake: about how far it moves each way, in studs from 0 to 5." },
         "turn": { "type": "number", "description": "shake: about how far it turns each way, in degrees from 0 to 90." },
-        "speed": { "type": "number", "description": "shake: how many times a second it changes its mind, from 0.1 to 30." },
+        "speed": { "type": "number", "description": "shake: how many times a second it changes its mind, from 0.1 to 30. orbit: degrees a second, from -360 to 360. wave: times a second, from 0 to 10." },
         "roughness": { "type": "number", "description": "shake: how much finer shaking there is on top, from 0 (smooth) to 1 (a rattle)." },
         "seed": { "type": "integer", "description": "shake: which shake it is, from 0 to 9999. Two with the same one shake the same." },
         "collides_with": { "type": "string", "enum": ["everything", "floor", "chosen"], "description": "ragdoll: what it lands on besides itself and the floor. everything is every rig and shape, and chosen is only its objects." },
@@ -96,13 +129,30 @@ pub(super) fn specs() -> Vec<Spec> {
         "push_direction": { "type": "number", "description": "ragdoll: which way the push goes, in degrees from -180 to 180. 0 is the way the rig faces, 90 its right and 180 back." },
         "push_lift": { "type": "number", "description": "ragdoll: how far up from level the push goes, in degrees from -90 to 90." },
     });
+    let movers = json!({
+        "target": { "type": "string", "description": "follow, orbit, dolly_zoom, focus_on and limit_distance: what to go by. A bone of the same rig, a camera's or shape's name, or \"Rig/Bone\" for another rig's, or \"none\"." },
+        "lag": { "type": "number", "description": "follow and lag: how far behind it runs, in seconds from 0 to 1. lag smooths a camera's or shape's own movement." },
+        "distance": { "type": "number", "description": "orbit: how far from the target, in studs." },
+        "height": { "type": "number", "description": "orbit: how far up it looks down from, in degrees from -89 to 89." },
+        "start": { "type": "number", "description": "orbit: where around it starts, in degrees. wave: how far into a wave it starts, from 0 to 1." },
+        "face": { "type": "boolean", "description": "orbit: keeps looking at the target. follow_path: faces the way it's going." },
+        "along": { "type": "number", "description": "follow_path: how far along the path it is on the frame, from 0 to 1. It's animated, and keyed unless key is false, so key 0 on one frame and 1 on a later one." },
+        "points": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "follow_path: 2 to 16 spots in the world, each [x, y, z] in studs, for the curve to go through." },
+        "closed": { "type": "boolean", "description": "follow_path: the path goes back round to its first point." },
+        "width": { "type": "number", "description": "dolly_zoom: how much of the world stays in view at the target, from top to bottom in studs. Picking a target sets it from the view now." },
+        "min": { "type": "number", "description": "limit_distance: the nearest it comes, in studs." },
+        "max": { "type": "number", "description": "limit_distance: the furthest it goes, in studs." },
+        "gap": { "type": "number", "description": "floor: how far above the ground it stops, in studs from 0 to 10." },
+        "move_by": { "type": "array", "items": { "type": "number" }, "description": "wave: how far it moves each way as [x, y, z], in studs." },
+        "turn_by": { "type": "array", "items": { "type": "number" }, "description": "wave: how far it turns each way as [x, y, z], in degrees." },
+    });
     let settings = |rig: &Value, bone: &Value, kind: &Value| {
         let mut all = json!({
             "rig": rig,
             "bone": bone,
             "kind": kind,
             "enabled": { "type": "boolean", "description": "Any kind. Off hides its effect, as the eye on its card does, without taking it off." },
-            "influence": { "type": "number", "description": "ik, unparent, look_at, inherit_rotation, ragdoll, spring and shake: how strongly it acts, from 0 to 1. It's animated, and keyed unless key is false." },
+            "influence": { "type": "number", "description": "Every kind but copy_bone and limit_rotation: how strongly it acts, from 0 to 1. It's animated, and keyed unless key is false." },
             "mode": { "type": "string", "enum": ["ik", "fk", "unparent", "parent"], "description": "Switches a limb with nothing moving, keyed unless key is false: ik or fk for ik, unparent or parent for unparent." },
             "chain": { "type": "integer", "description": "ik: how many bones bend." },
             "end": { "type": "string", "enum": ["joint", "tip"], "description": "ik: which point of the bone goes to the target. tip is for one-bone limbs such as R6's." },
@@ -117,13 +167,13 @@ pub(super) fn specs() -> Vec<Spec> {
             "top_follows": { "type": "string", "description": "ik: a bone of the rig for the top control to move with, or \"world\"." },
             "planted": { "type": "boolean", "description": "ik: the foot stays on its target even out of reach, with the gap shared between hip, knee and ankle. A one-bone limb always does." },
             "snap_target": { "type": "boolean", "description": "ik: true moves the target onto the end of the limb, for switching to IK without a jump." },
-            "position": { "type": "boolean", "description": "unparent: lets go of the parent's position. copy_bone: copies the source's position." },
-            "rotation": { "type": "boolean", "description": "unparent: lets go of the parent's rotation. copy_bone: copies the source's rotation." },
+            "position": { "type": "boolean", "description": "unparent: lets go of the parent's position. copy_bone: copies the source's position. follow: goes where the target goes." },
+            "rotation": { "type": "boolean", "description": "unparent: lets go of the parent's rotation. copy_bone: copies the source's rotation. follow: turns as the target turns." },
             "follow": { "type": "string", "description": "unparent: a bone of the rig to follow in place of the parent, or \"world\" to stay still in the world." },
             "hold_here": { "type": "boolean", "description": "unparent: true holds the bone wherever it would be right now." },
             "source": { "type": "string", "description": "copy_bone: the bone to copy, or \"none\"." },
             "amount": { "type": "number", "description": "copy_bone: how strongly it copies, from 0 to 1." },
-            "x": { "description": "limit_rotation: [min, max] in degrees for turns about X, or false to leave X free." },
+            "x": { "description": "limit_rotation: [min, max] in degrees for turns about X, or false to leave X free. limit_position: the same in studs." },
             "y": { "description": "limit_rotation: [min, max] in degrees for turns about Y, or false." },
             "z": { "description": "limit_rotation: [min, max] in degrees for turns about Z, or false." },
             "gravity": { "type": "number", "description": "ragdoll and spring: in studs per second squared, from 0 to 500. Roblox's is 196.2." },
@@ -137,13 +187,16 @@ pub(super) fn specs() -> Vec<Spec> {
         if let (Value::Object(all), Value::Object(shake)) = (&mut all, shake.clone()) {
             all.extend(shake);
         }
+        if let (Value::Object(all), Value::Object(movers)) = (&mut all, movers.clone()) {
+            all.extend(movers);
+        }
         all
     };
     vec![
         Spec {
             name: "add_modifier",
             title: "Add modifier",
-            description: "Add a modifier to a bone, as the Modifiers tab does, and set anything it takes right away. ik has a foot or hand stay on a target named after it, such as \"LeftWrist IK\", while the body moves, and gives the hip or shoulder a control such as \"LeftShoulder Top\": pose and key either with set_pose. Any part of the limb will do for it. unparent frees a bone from its parent, look_at keeps it aimed at a target, copy_bone copies another bone, limit_rotation keeps turns in a range, inherit_rotation keeps a head looking the same way, ragdoll hands a limb or the body to gravity, spring has a bone and the chain below it swing behind, for hair and capes, and shake trembles a limb, an IK target, a camera or a shape, as strongly as its keyed influence says.",
+            description: "Add a modifier to a bone, as the Modifiers tab does, and set anything it takes right away. ik has a foot or hand stay on a target named after it, such as \"LeftWrist IK\", while the body moves, and gives the hip or shoulder a control such as \"LeftShoulder Top\": pose and key either with set_pose. Any part of the limb will do for it. unparent frees a bone from its parent, look_at keeps it aimed at a target, copy_bone copies another bone, limit_rotation keeps turns in a range, inherit_rotation keeps a head looking the same way, ragdoll hands a limb or the body to gravity, spring has a bone and the chain below it swing behind, for hair and capes, and shake trembles a limb, an IK target, a camera or a shape, as strongly as its keyed influence says. For a camera, a shape or a limb: follow goes along with anything in the scene, orbit circles it, follow_path goes along a curve, limit_position, limit_distance and floor hold it back, and wave sways it. lag smooths out a camera or shape, dolly_zoom keeps a camera's subject the same size as it moves, and focus_on keeps its Depth of Field sharp on something.",
             kind: Kind::Change,
             schema: schema(settings(&rig, &bone, &kind), &["kind"]),
         },
@@ -153,6 +206,27 @@ pub(super) fn specs() -> Vec<Spec> {
             description: "Change a bone's modifier of a kind, as its card in the Modifiers tab does. Each setting says which kinds have it, and get_modifiers shows what they're set to.",
             kind: Kind::Change,
             schema: schema(settings(&rig, &bone, &kind), &["kind"]),
+        },
+        Spec {
+            name: "set_camera_effect",
+            title: "Set camera effect",
+            description: "Add, change or take off one of a camera's effects, the same ones Roblox has. They show when looking through the camera and come with its export. Each setting is animated, and keyed unless key is false. get_object lists a camera's effects.",
+            kind: Kind::Change,
+            schema: schema(
+                json!({
+                    "camera": { "type": "string", "description": "The camera's name, as get_scene gives it." },
+                    "effect": { "type": "string", "enum": CameraEffect::ALL.iter().map(|e| effect_name(e.label())).collect::<Vec<_>>() },
+                    "settings": {
+                        "type": "object",
+                        "description": format!("What to set. {}", CameraEffect::ALL.iter().map(|e| format!("{} takes {}.", effect_name(e.label()), effect_settings(*e).iter().map(|(_, s)| format!("{} ({} to {})", effect_name(s.name), s.min, s.max)).collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join(" ")),
+                        "additionalProperties": { "type": "number" }
+                    },
+                    "remove": { "type": "boolean", "description": "Takes the effect off." },
+                    "frame": { "type": "integer", "description": super::FRAME },
+                    "key": { "type": "boolean", "description": "Whether to key it on the frame. True unless set to false." },
+                }),
+                &["camera", "effect"],
+            ),
         },
         Spec {
             name: "get_modifiers",
@@ -189,6 +263,7 @@ pub(super) fn run(name: &str, args: &Args, ws: &mut Workspace) -> Option<Result<
     let text = match name {
         "add_modifier" => add_modifier(ws, args),
         "set_modifier" => set_modifier(ws, args),
+        "set_camera_effect" => set_camera_effect(ws, args),
         "get_modifiers" => get_modifiers(ws, args),
         "remove_modifier" => remove_modifier(ws, args),
         "bake_modifiers" => bake_modifiers(ws, args),
@@ -207,12 +282,19 @@ fn bone_and_kind(ws: &Workspace, args: &Args) -> Result<(RigId, BoneId, u8), Str
         (None, None) => return Err(format!("Which bone of {}? list_bones gives their names.", ws.scene.rigs[rig].name)),
         (Some(name), _) => find_bone(ws, rig, &name)?,
     };
-    if kind == SHAKE_KIND {
-        let is_shake = ws.scene.bones[named].kind == BoneKind::Shake;
+    if kind == SHAKE_KIND || kind >= movers::FOLLOW {
+        let is_shake = ws.scene.bones[named].kind.is_hidden() || ws.scene.bones[named].kind == BoneKind::PathPoint;
         let bone = if is_shake { modifiers::owner_of(&ws.scene, named) } else { named };
         // A foot's goes on its IK target, as adding one in the window does.
         let has_one = index_of(&ws.scene, bone, kind).is_some();
-        return Ok((rig, if has_one { bone } else { modifiers::control_of(&ws.scene, bone) }, kind));
+        let bone = if has_one { bone } else { modifiers::control_of(&ws.scene, bone) };
+        if kind != SHAKE_KIND && !movers::fits(kind, ws.scene.bones[bone].kind) {
+            return Err(match kind {
+                movers::LAG => "Lag goes on a camera, a shape or an IK target. For a limb, use spring.".to_string(),
+                _ => format!("{} only goes on a camera.", label(kind)),
+            });
+        }
+        return Ok((rig, bone, kind));
     }
     let bone = modifiers::owner_of(&ws.scene, named);
     let bone = match modifiers::ik_moving(&ws.scene, bone) {
@@ -220,8 +302,9 @@ fn bone_and_kind(ws: &Workspace, args: &Args) -> Result<(RigId, BoneId, u8), Str
         Some(index) => ws.scene.modifiers[index].bone,
         None => modifiers::limb_tip(&ws.scene, bone),
     };
-    if !ws.scene.bones[bone].kind.is_joint() {
-        return Err(format!("{} is an {}, and modifiers go on joints.", ws.scene.bones[bone].name, ws.scene.bones[bone].kind.label()));
+    let single = matches!(ws.scene.bones[bone].kind, BoneKind::Camera | BoneKind::Shape) && matches!(kind, 2..=4);
+    if !ws.scene.bones[bone].kind.is_joint() && !single {
+        return Err(format!("{} isn't a joint but a {}, and modifiers like that go on joints.", ws.scene.bones[bone].name, ws.scene.bones[bone].kind.label()));
     }
     Ok((rig, bone, kind))
 }
@@ -276,8 +359,11 @@ fn add_modifier(ws: &mut Workspace, args: &Args) -> Result<String, String> {
         5 => modifiers::add_inherit(scene, bone),
         RAGDOLL_KIND => modifiers::add_ragdoll(scene, bone),
         SPRING_KIND => modifiers::add_spring(scene, bone),
-        _ => {
+        SHAKE_KIND => {
             modifiers::add_shake(scene, bone);
+        }
+        kind => {
+            movers::add(scene, bone, kind);
         }
     }
     let index = find_modifier(ws, bone, kind)?;
@@ -296,6 +382,7 @@ fn add_modifier(ws: &mut Workspace, args: &Args) -> Result<String, String> {
             }
         }
         ModifierKind::LookAt(look) => text.push_str(&format!(" Move and key \"{}\" to aim it.", ws.scene.bones[look.target].name)),
+        ModifierKind::Mover(mover) if movers::needs_target(kind) && mover.target.is_none() => text.push_str(" It does nothing until it's given a target with set_modifier."),
         ModifierKind::Copy(copy) if copy.source.is_none() => text.push_str(" Give it a source with set_modifier."),
         _ => {}
     }
@@ -325,6 +412,9 @@ fn follow_bone(ws: &Workspace, args: &Args, key: &str, from: BoneId) -> Result<O
         return Ok(Some(None));
     }
     let scene = &ws.scene;
+    if !scene.bones[from].kind.is_joint() {
+        return target(ws, args, key, from);
+    }
     let rig = scene.bones[from].rig;
     let bone = find_bone(ws, rig, &name)?;
     if !scene.bones[bone].kind.is_joint() {
@@ -334,6 +424,96 @@ fn follow_bone(ws: &Workspace, args: &Args, key: &str, from: BoneId) -> Result<O
         return Err(format!("{} moves with {}, so following it would chase its own tail. Pick a bone it hangs from, or \"world\".", scene.bones[bone].name, scene.bones[from].name));
     }
     Ok(Some(Some(bone)))
+}
+
+/// Anything in the scene for something on `on` to go by, or `None` for nothing.
+fn target(ws: &Workspace, args: &Args, key: &str, on: BoneId) -> Result<Option<Option<BoneId>>, String> {
+    let Some(name) = text(args, key)? else {
+        return Ok(None);
+    };
+    if name.is_empty() || ["world", "none", "nothing"].iter().any(|w| name.eq_ignore_ascii_case(w)) {
+        return Ok(Some(None));
+    }
+    let scene = &ws.scene;
+    let live = super::objects::live_objects(scene);
+    let called = |name: &str| live.iter().copied().find(|r| scene.rigs[*r].name.eq_ignore_ascii_case(name.trim()));
+    let bone = match name.rsplit_once('/') {
+        Some((rig, bone)) => {
+            let rig = called(rig).ok_or_else(|| format!("There's no rig called \"{rig}\"."))?;
+            find_bone(ws, rig, bone)?
+        }
+        None => match called(&name).and_then(|r| super::objects::single_bone(scene, r)) {
+            Some(object) => object,
+            None if called(&name).is_some() => return Err(format!("{name} is a whole rig, so say which bone of it, as \"{name}/Head\".")),
+            None => find_bone(ws, scene.bones[on].rig, &name)?,
+        },
+    };
+    if movers::leads_back(scene, bone, on) {
+        return Err(format!("{} moves with {}, so going by it would chase its own tail.", scene.bones[bone].name, scene.bones[on].name));
+    }
+    Ok(Some(Some(bone)))
+}
+
+fn effect_name(label: &str) -> String {
+    label.to_lowercase().replace(' ', "_")
+}
+
+/// An effect's settings, with which control each is on, as a tint has one of its own.
+fn effect_settings(effect: CameraEffect) -> Vec<(CameraEffect, camera_effects::Setting)> {
+    let tint = if effect == CameraEffect::ColorCorrection { CameraEffect::Tint.settings() } else { &[] };
+    effect.settings().iter().map(|s| (effect, *s)).chain(tint.iter().map(|s| (CameraEffect::Tint, *s))).collect()
+}
+
+fn set_camera_effect(ws: &mut Workspace, args: &Args) -> Result<String, String> {
+    let name = text(args, "camera")?.unwrap_or_default();
+    let rig = super::objects::live_objects(&ws.scene).into_iter().find(|r| ws.scene.rigs[*r].name.eq_ignore_ascii_case(name.trim()));
+    let camera = rig.and_then(|r| super::objects::single_bone(&ws.scene, r)).filter(|b| ws.scene.bones[*b].kind == BoneKind::Camera).ok_or_else(|| format!("There's no camera called \"{name}\"."))?;
+    let wanted = text(args, "effect")?.unwrap_or_default();
+    let effect = CameraEffect::ALL.into_iter().find(|e| plain(e.label()) == plain(&wanted)).ok_or_else(|| format!("There's no effect called \"{wanted}\"."))?;
+    let known = effect_settings(effect);
+    // Everything's looked at first, so a mistake changes nothing.
+    let mut sets = Vec::new();
+    match args.get("settings") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(settings)) => {
+            for (key, value) in settings {
+                let (on, setting) = known.iter().find(|(_, s)| plain(s.name) == plain(key)).ok_or_else(|| format!("{} doesn't take {key}. It takes {}.", effect.label(), known.iter().map(|(_, s)| effect_name(s.name)).collect::<Vec<_>>().join(", ")))?;
+                let value = value.as_f64().map(|v| v as f32).filter(|v| (setting.min..=setting.max).contains(v)).ok_or_else(|| format!("{key} should be a number from {} to {}.", setting.min, setting.max))?;
+                sets.push((*on, *setting, value));
+            }
+        }
+        Some(_) => return Err("settings should be an object of names and numbers.".to_string()),
+    }
+    let camera_name = ws.scene.bones[camera].name.clone();
+    if flag(args, "remove")? == Some(true) {
+        let control = camera_effects::find(&ws.scene, camera, effect).ok_or_else(|| format!("{camera_name} has no {}.", effect.label()))?;
+        for gone in camera_effects::remove(&mut ws.scene, control) {
+            ws.animation.forget_gone(&ws.scene, gone);
+        }
+        ws.show();
+        return Ok(format!("Took {} off {camera_name}.", effect.label()));
+    }
+    go(ws, frame(args, "frame")?);
+    let had = camera_effects::find(&ws.scene, camera, effect).is_some();
+    camera_effects::add(&mut ws.scene, camera, effect);
+    let mut touched = Vec::new();
+    for (on, setting, value) in &sets {
+        let control = camera_effects::find(&ws.scene, camera, *on).ok_or("That effect is missing its tint. Take it off and add it again.")?;
+        camera_effects::set_number(&mut ws.scene.bones[control], setting.channel, *value);
+        if !touched.contains(&control) {
+            touched.push(control);
+        }
+    }
+    ws.scene.evaluate();
+    if flag(args, "key")?.unwrap_or(true) {
+        for control in touched {
+            ws.set_key(control);
+        }
+    }
+    let said: Vec<String> = sets.iter().map(|(_, s, v)| format!("{} {}", s.name.to_lowercase(), round(*v))).collect();
+    let what = if had { "Set" } else { "Added" };
+    let ending = if said.is_empty() { String::new() } else { format!(": {}", said.join(", ")) };
+    Ok(format!("{what} {} on {camera_name}{ending}.", effect.label()))
 }
 
 fn hangs_from(scene: &Scene, mut at: BoneId, bone: BoneId) -> bool {
@@ -354,14 +534,14 @@ fn with<T>(ws: &mut Workspace, index: usize, change: impl FnOnce(&mut ModifierKi
 }
 
 /// A limit for one axis: [min, max], or false for none.
-fn axis_limit(args: &Args, key: &str) -> Result<Option<Option<(f32, f32)>>, String> {
-    let wrong = || format!("{key} should be [min, max] in degrees, from -360 to 360, or false.");
+fn axis_limit(args: &Args, key: &str, most: f32, unit: &str) -> Result<Option<Option<(f32, f32)>>, String> {
+    let wrong = || format!("{key} should be [min, max] in {unit}, from -{most} to {most}, or false.");
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(false)) => Ok(Some(None)),
         Some(Value::Array(pair)) if pair.len() == 2 => {
             let (low, high) = (pair[0].as_f64().ok_or_else(wrong)? as f32, pair[1].as_f64().ok_or_else(wrong)? as f32);
-            if !(-360.0..=360.0).contains(&low) || !(-360.0..=360.0).contains(&high) {
+            if !(-most..=most).contains(&low) || !(-most..=most).contains(&high) {
                 return Err(wrong());
             }
             if low > high {
@@ -582,7 +762,7 @@ fn apply(ws: &mut Workspace, mut index: usize, args: &Args) -> Result<Vec<String
         }
         ModifierKind::Limit(_) => {
             for (axis, key) in ["x", "y", "z"].into_iter().enumerate() {
-                if let Some(limit) = axis_limit(args, key)? {
+                if let Some(limit) = axis_limit(args, key, 360.0, "degrees")? {
                     with(ws, index, |k| {
                         if let ModifierKind::Limit(l) = k {
                             l.axes[axis] = limit.is_some();
@@ -691,6 +871,106 @@ fn apply(ws: &mut Workspace, mut index: usize, args: &Args) -> Result<Vec<String
                 }
             }
         }
+        ModifierKind::Mover(mover) => {
+            if let Some(target) = target(ws, args, "target", bone)? {
+                movers::set_target(&mut ws.scene, index, target);
+                said.push(format!("going by {}", target.map_or("nothing".to_string(), |b| ws.scene.bones[b].name.clone())));
+            }
+            let speed = if matches!(mover.does, Does::Wave { .. }) { (0.0, 10.0) } else { (-360.0, 360.0) };
+            let start = if matches!(mover.does, Does::Wave { .. }) { (0.0, 1.0) } else { (-360.0, 360.0) };
+            for (key, least, most) in [("lag", 0.0, 1.0), ("distance", 0.0, 2048.0), ("height", -89.0, 89.0), ("start", start.0, start.1), ("speed", speed.0, speed.1), ("width", 0.1, 2048.0), ("min", 0.0, 2048.0), ("max", 0.0, 2048.0), ("gap", 0.0, 10.0)] {
+                if let Some(value) = within(args, key, least, most)? {
+                    with(ws, index, |k| {
+                        let ModifierKind::Mover(mover) = k else { return };
+                        match (&mut mover.does, key) {
+                            (Does::Follow { lag, .. }, "lag") => *lag = value,
+                            (Does::Lag { seconds }, "lag") => *seconds = value,
+                            (Does::Orbit { distance, .. }, "distance") => *distance = value,
+                            (Does::Orbit { height, .. }, "height") => *height = value,
+                            (Does::Orbit { start, .. } | Does::Wave { start, .. }, "start") => *start = value,
+                            (Does::Orbit { speed, .. } | Does::Wave { speed, .. }, "speed") => *speed = value,
+                            (Does::DollyZoom { width }, "width") => *width = value,
+                            (Does::LimitDistance { min, .. }, "min") => *min = value,
+                            (Does::LimitDistance { max, .. }, "max") => *max = value,
+                            (Does::Floor { gap }, "gap") => *gap = value,
+                            _ => {}
+                        }
+                    });
+                    said.push(format!("{key} {}", round(value)));
+                }
+            }
+            let (position, rotation) = (flag(args, "position")?, flag(args, "rotation")?);
+            if position.is_some() || rotation.is_some() {
+                let mut target = None;
+                with(ws, index, |k| {
+                    if let ModifierKind::Mover(mover) = k {
+                        target = mover.target;
+                        if let Does::Follow { position: p, rotation: r, .. } = &mut mover.does {
+                            (*p, *r) = (position.unwrap_or(*p), rotation.unwrap_or(*r));
+                        }
+                    }
+                });
+                movers::set_target(&mut ws.scene, index, target);
+                said.push(format!("{} its position and {} its rotation", if position != Some(false) { "following" } else { "leaving" }, if rotation != Some(false) { "following" } else { "leaving" }));
+            }
+            for (key, on) in [("face", flag(args, "face")?), ("closed", flag(args, "closed")?)] {
+                if let Some(on) = on {
+                    with(ws, index, |k| {
+                        let ModifierKind::Mover(mover) = k else { return };
+                        match (&mut mover.does, key) {
+                            (Does::Orbit { face, .. } | Does::Path { face, .. }, "face") => *face = on,
+                            (Does::Path { closed, .. }, "closed") => *closed = on,
+                            _ => {}
+                        }
+                    });
+                    said.push(format!("{key} {}", if on { "on" } else { "off" }));
+                }
+            }
+            for key in ["move_by", "turn_by"] {
+                if let Some(by) = super::vector(args, key)? {
+                    with(ws, index, |k| {
+                        if let ModifierKind::Mover(movers::Mover { does: Does::Wave { movement, turn, .. }, .. }) = k {
+                            if key == "move_by" { *movement = by } else { *turn = by }
+                        }
+                    });
+                    said.push(format!("{} by {}, {}, {}", if key == "move_by" { "moving" } else { "turning" }, round(by.x), round(by.y), round(by.z)));
+                }
+            }
+            if matches!(mover.does, Does::LimitPosition { .. }) {
+                for (axis, key) in ["x", "y", "z"].into_iter().enumerate() {
+                    if let Some(limit) = axis_limit(args, key, 2048.0, "studs")? {
+                        with(ws, index, |k| {
+                            if let ModifierKind::Mover(movers::Mover { does: Does::LimitPosition { axes, min, max }, .. }) = k {
+                                axes[axis] = limit.is_some();
+                                if let Some((low, high)) = limit {
+                                    (min[axis], max[axis]) = (low, high);
+                                }
+                            }
+                        });
+                        said.push(limit.map_or_else(|| format!("{} free", key.to_uppercase()), |(low, high)| format!("{} from {} to {}", key.to_uppercase(), round(low), round(high))));
+                    }
+                }
+            }
+            if let Some(Value::Array(spots)) = args.get("points") {
+                let wrong = "points should be 2 to 16 spots, each [x, y, z].";
+                let spot = |v: &Value| -> Option<glam::Vec3> {
+                    let [x, y, z] = v.as_array()?.as_slice() else { return None };
+                    Some(glam::Vec3::new(x.as_f64()? as f32, y.as_f64()? as f32, z.as_f64()? as f32)).filter(|v| v.is_finite())
+                };
+                let spots: Vec<glam::Vec3> = spots.iter().map(spot).collect::<Option<_>>().filter(|s: &Vec<_>| (2..=movers::MAX_POINTS).contains(&s.len())).ok_or(wrong)?;
+                let gone = movers::set_points(&mut ws.scene, index, &spots);
+                index = forget(ws, modifier, gone);
+                said.push(format!("through {} points", spots.len()));
+            }
+            if let Some(along) = within(args, "along", 0.0, 1.0)? {
+                ws.scene.bones[mover.control].pose.pos.x = along;
+                ws.scene.evaluate();
+                if key {
+                    ws.set_key(mover.control);
+                }
+                said.push(format!("{}% along{}", (along * 100.0).round(), if key { format!(", keyed on frame {}", ws.frame) } else { String::new() }));
+            }
+        }
     }
     if let Some(influence) = within(args, "influence", 0.0, 1.0)? {
         let carrier = ws.scene.modifiers[index].influence_bone().ok_or("It has no influence.")?;
@@ -780,6 +1060,33 @@ fn describe(scene: &Scene, index: usize) -> Value {
         }),
         ModifierKind::Spring(s) => json!({ "stiffness": round(s.stiffness), "damping": round(s.damping), "gravity": round(s.gravity) }),
         ModifierKind::Shake(s) => json!({ "move": round(s.movement), "turn": round(s.turn), "speed": round(s.speed), "roughness": round(s.roughness), "seed": s.seed, "keyed_on": name(s.control) }),
+        ModifierKind::Mover(mover) => {
+            let mut fields = match mover.does {
+                Does::Follow { position, rotation, lag, .. } => json!({ "position": position, "rotation": rotation, "lag": round(lag) }),
+                Does::Orbit { distance, height, start, speed, face } => json!({ "distance": round(distance), "height": round(height), "start": round(start), "speed": round(speed), "face": face }),
+                Does::DollyZoom { width } => json!({ "width": round(width) }),
+                Does::FocusOn => json!({}),
+                Does::Path { face, closed, .. } => json!({
+                    "along": round(scene.bones[mover.control].pose.pos.x),
+                    "points": mover.points().map(|p| super::point(scene.bones[p].head())).collect::<Vec<_>>(),
+                    "face": face,
+                    "closed": closed,
+                }),
+                Does::LimitPosition { axes, min, max } => {
+                    let axis = |i: usize| if axes[i] { json!([round(min[i]), round(max[i])]) } else { json!(false) };
+                    json!({ "x": axis(0), "y": axis(1), "z": axis(2) })
+                }
+                Does::LimitDistance { min, max } => json!({ "min": round(min), "max": round(max) }),
+                Does::Floor { gap } => json!({ "gap": round(gap) }),
+                Does::Lag { seconds } => json!({ "lag": round(seconds) }),
+                Does::Wave { movement, turn, speed, start } => json!({ "move_by": super::point(movement), "turn_by": super::point(turn), "speed": round(speed), "start": round(start) }),
+            };
+            if movers::needs_target(mover.does.index()) {
+                fields["target"] = mover.target.map_or(json!("none"), |t| json!(format!("{}/{}", scene.rigs[scene.bones[t].rig].name, scene.bones[t].name)));
+            }
+            fields["keyed_on"] = name(mover.control);
+            fields
+        }
     };
     if let (Value::Object(entry), Value::Object(fields)) = (&mut entry, fields) {
         entry.extend(fields);

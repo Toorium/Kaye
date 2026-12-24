@@ -9,6 +9,7 @@ use crate::animation::{Animation, EaseStyle, Easing, FrameNumber, Key, KeyId, ch
 use crate::dynamics;
 use crate::math::Xf;
 use crate::modifiers::{self, Modifier, ModifierKind};
+use crate::movers;
 use crate::scene::{BoneId, Drive, RigId, Scene};
 
 /// One bone's pose on the clipboard. The name is what finds it on another rig.
@@ -328,7 +329,10 @@ pub fn bake(scene: &mut Scene, animation: &mut Animation, indices: &[usize]) {
         let Modifier { bone, kind, .. } = scene.modifiers[index];
         match kind {
             ModifierKind::Ik(_) => indices.extend((0..scene.modifiers.len()).filter(|i| scene.modifiers[*i].bone == bone && matches!(scene.modifiers[*i].kind, ModifierKind::Ik(_)))),
-            ModifierKind::Shake(_) => indices.extend(modifiers::moves(scene).filter(|i| modifiers::driven_bones(scene, *i).contains(&bone))),
+            _ if modifiers::trembles(&kind) => {
+                indices.extend(modifiers::moves(scene).filter(|i| modifiers::driven_bones(scene, *i).contains(&bone)));
+                indices.extend((0..scene.modifiers.len()).filter(|i| scene.modifiers[*i].bone == bone && modifiers::trembles(&scene.modifiers[*i].kind)));
+            }
             _ => {}
         }
     }
@@ -336,7 +340,7 @@ pub fn bake(scene: &mut Scene, animation: &mut Animation, indices: &[usize]) {
     indices.dedup();
     let mut baked: Vec<(BoneId, bool)> = Vec::new();
     for index in &indices {
-        let unparent = matches!(scene.modifiers[*index].kind, ModifierKind::Unparent(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_));
+        let unparent = modifiers::rebases(&scene.modifiers[*index]) || matches!(scene.modifiers[*index].kind, ModifierKind::Ragdoll(_));
         for bone in modifiers::driven_bones(scene, *index) {
             match baked.iter_mut().find(|(b, _)| *b == bone) {
                 Some((_, held)) => *held |= unparent,
@@ -350,7 +354,8 @@ pub fn bake(scene: &mut Scene, animation: &mut Animation, indices: &[usize]) {
         left.flat_map(|i| modifiers::driven_bones(scene, i)).collect()
     };
     let swinging = staying(|k| matches!(k, ModifierKind::Spring(_)));
-    let shaking = staying(|k| matches!(k, ModifierKind::Shake(_)));
+    let shaking = staying(modifiers::trembles);
+    let kinds: Vec<(BoneId, u8)> = indices.iter().map(|i| (scene.modifiers[*i].bone, scene.modifiers[*i].kind.index())).collect();
     // Each bone over its own rig's animation, which needn't end where the one showing does.
     let ranges: Vec<(FrameNumber, FrameNumber)> = baked.iter().map(|(bone, _)| animation.range_of(scene.bones[*bone].rig)).collect();
     let start = ranges.iter().map(|r| r.0).min().unwrap_or(animation.start);
@@ -368,7 +373,10 @@ pub fn bake(scene: &mut Scene, animation: &mut Animation, indices: &[usize]) {
             // These results are only true of the bone's real joint. IK's is a pose.
             let pose = if *unparent { bone.output() } else { bone.solved };
             let pose = bone.without(pose, swinging.contains(id), shaking.contains(id));
-            keys.push((*id, frame, pose, bone.value));
+            let owner = crate::camera_effects::camera_of(scene, *id).unwrap_or(*id);
+            let kinds: Vec<u8> = kinds.iter().filter(|(b, _)| *b == owner).map(|(_, k)| *k).collect();
+            let (pose, value) = movers::baked(scene, *id, &kinds, pose, bone.value);
+            keys.push((*id, frame, pose, value));
         }
     }
     // One can take another along, so they're found again each time.

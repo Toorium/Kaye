@@ -62,6 +62,8 @@ icons! {
     Camera => "video-camera",
     Unparent => "link-break",
     Shake => "shake",
+    Dial => "sliders-horizontal",
+    Effect => "aperture",
     Target => "target",
     Close => "x",
     Animations => "film-strip",

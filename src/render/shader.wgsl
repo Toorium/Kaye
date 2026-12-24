@@ -39,6 +39,21 @@ struct Globals {
     // rgb: the sky's colors at `SKY_HEIGHTS`
     acc_sky: array<vec4<f32>, 9>,
     lights: array<Light, 16>,
+    // What a camera's effects come to. x: 1 while there are any, y and z: how far Blur and
+    // Bloom spread in pixels, w: 1 for Retro
+    look: vec4<f32>,
+    // Brightness, contrast and saturation
+    look_color: vec4<f32>,
+    // rgb: the tint, w: 1 when colors have been fitted to the screen as Roblox does
+    look_tint: vec4<f32>,
+    // Bloom's strength and threshold, then Sun Rays' strength and spread
+    look_light: vec4<f32>,
+    // How far away is sharp, how far either side of that, and how blurred nearer and further is
+    look_focus: vec4<f32>,
+    // xy: where the sun is in the picture, z: 1 when it's ahead, w: a pixel of a screen 764 high
+    look_sun: vec4<f32>,
+    // x: 1 with Depth of Field
+    look_more: vec4<f32>,
 };
 
 struct Light {
@@ -552,4 +567,200 @@ fn fs_overlay(in: VertexOut) -> @location(0) vec4<f32> {
     let ndv = max(dot(n, normalize(g.eye.xyz - in.world)), 0.0);
     let shade = mix(0.42, 1.0, smoothstep(0.0, 0.45, ndv));
     return vec4<f32>(in.color.rgb * shade, 1.0);
+}
+
+// ---- Camera effects --------------------------------------------------------
+
+// What a camera's effects need besides the picture so far, all measured against Studio.
+@group(2) @binding(0) var shot: texture_2d<f32>;
+@group(2) @binding(1) var shot_soft: texture_2d<f32>;
+@group(2) @binding(2) var shot_bright: texture_2d<f32>;
+@group(2) @binding(3) var shot_veil: texture_2d<f32>;
+
+// How far something this far away is blurred, in the pixels of a screen 764 high.
+fn out_of_focus(away: f32) -> f32 {
+    let off = max(abs(away - g.look_focus.x) - g.look_focus.y, 0.0);
+    if (away < g.look_focus.x) {
+        return 13.0 * (1.0 - exp(-off / 22.0)) * g.look_focus.z;
+    }
+    return 4.9 * pow(min(off / 38.0, 1.0), 1.3) * g.look_focus.w;
+}
+
+// Red is how far each spot is blurred, and green is where the sky shows.
+@fragment
+fn fs_veil(in: VertexOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(out_of_focus(distance(in.world, g.eye.xyz)) / 16.0, 0.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_veil_sky(in: FullscreenOut) -> @location(0) vec4<f32> {
+    let near = g.inv_view_proj * vec4<f32>(in.ndc, 0.0, 1.0);
+    let far = g.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
+    let dir = normalize(far.xyz / far.w - near.xyz / near.w);
+    // The floor isn't a part, so where it is comes from the way this looks.
+    let down = (g.params.x - g.eye.y) / dir.y;
+    let away = select(1000.0, min(down, 1000.0), down > 0.0);
+    return vec4<f32>(out_of_focus(away) / 16.0, select(0.0, 1.0, dir.y > 0.0), 0.0, 1.0);
+}
+
+// The light a color stands for before Roblox fits it to the screen, and back.
+fn to_light(c: vec3<f32>) -> vec3<f32> {
+    if (g.look_tint.w < 0.5) {
+        return c;
+    }
+    let y = clamp(c, vec3<f32>(0.0), vec3<f32>(0.97));
+    let b = 0.03 - 0.59 * y;
+    return (-b + sqrt(b * b + 4.0 * (2.51 - 2.43 * y) * 0.14 * y)) / (2.0 * (2.51 - 2.43 * y));
+}
+
+fn from_light(x: vec3<f32>) -> vec3<f32> {
+    if (g.look_tint.w < 0.5) {
+        return min(x, vec3<f32>(1.0));
+    }
+    return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn soft_picture(at: vec2<f32>, way: vec2<f32>, spread: f32) -> vec4<f32> {
+    // The pictures blurred are a quarter of the size.
+    return blur(at, way * max(spread / 4.0 * 0.28, 0.25));
+}
+
+fn shrunk(ndc: vec2<f32>) -> vec4<f32> {
+    let uv = ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    let texel = 1.0 / vec2<f32>(textureDimensions(part_texture));
+    var total = vec4<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        let off = vec2<f32>(f32(i & 1) * 2.0 - 1.0, f32(i >> 1u) * 2.0 - 1.0) * texel;
+        total += textureSampleLevel(part_texture, part_sampler, clamp(uv + off, texel, 1.0 - texel), 0.0) * 0.25;
+    }
+    return total;
+}
+
+@fragment
+fn fs_shrink(in: FullscreenOut) -> @location(0) vec4<f32> {
+    return shrunk(in.ndc);
+}
+
+// What Bloom spreads: whatever's brighter than its threshold.
+@fragment
+fn fs_bright(in: FullscreenOut) -> @location(0) vec4<f32> {
+    let light = to_light(shrunk(in.ndc).rgb);
+    let most = max(light.r, max(light.g, light.b));
+    return vec4<f32>(light * max(most - g.look_light.y, 0.0) / max(most, 0.0001) / 4.0, 1.0);
+}
+
+@fragment
+fn fs_soft_across(in: FullscreenOut) -> @location(0) vec4<f32> {
+    return soft_picture(in.pos.xy, vec2<f32>(1.0, 0.0), g.look.y);
+}
+
+@fragment
+fn fs_soft_down(in: FullscreenOut) -> @location(0) vec4<f32> {
+    return soft_picture(in.pos.xy, vec2<f32>(0.0, 1.0), g.look.y);
+}
+
+@fragment
+fn fs_bright_across(in: FullscreenOut) -> @location(0) vec4<f32> {
+    return soft_picture(in.pos.xy, vec2<f32>(1.0, 0.0), g.look.z);
+}
+
+@fragment
+fn fs_bright_down(in: FullscreenOut) -> @location(0) vec4<f32> {
+    return soft_picture(in.pos.xy, vec2<f32>(0.0, 1.0), g.look.z);
+}
+
+fn encoded(c: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+
+fn decoded(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+// Color Grading's Retro, as a line through what Studio made of these shades.
+fn retro(c: f32) -> f32 {
+    var from_ = array<f32, 14>(0.0, 12.0, 20.0, 27.0, 40.0, 53.0, 68.0, 89.0, 115.0, 140.0, 157.0, 175.0, 193.0, 255.0);
+    var to_ = array<f32, 14>(12.0, 29.0, 40.0, 48.0, 60.0, 70.0, 80.0, 95.0, 114.0, 135.0, 152.0, 172.0, 197.0, 255.0);
+    let at = clamp(c, 0.0, 1.0) * 255.0;
+    for (var i = 1; i < 14; i++) {
+        if (at <= from_[i]) {
+            return mix(to_[i - 1], to_[i], (at - from_[i - 1]) / (from_[i] - from_[i - 1])) / 255.0;
+        }
+    }
+    return 1.0;
+}
+
+// The picture with everything the camera's effects do to it.
+@fragment
+fn fs_look(in: FullscreenOut) -> @location(0) vec4<f32> {
+    let uv = in.ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    let size = vec2<f32>(textureDimensions(shot));
+    let edge = 0.5 / size;
+    let unit = g.look_sun.w;
+    var color = textureSampleLevel(shot, part_sampler, uv, 0.0);
+
+    let own = textureSampleLevel(shot_veil, part_sampler, clamp(uv, edge, 1.0 - edge), 0.0).r * 16.0 * unit;
+    let evenly = min(g.look.y, 6.0 * unit);
+    let widest = max(length(vec2<f32>(max(g.look_focus.z * 13.0, g.look_focus.w * 4.9) * unit * g.look_more.x, evenly)), 0.0);
+    if (widest > 0.4) {
+        let still = max(length(vec2<f32>(own * g.look_more.x, evenly)), 0.05);
+        var weight = widest * widest * 0.2 / max(still * still, 0.01);
+        var total = color * weight;
+        for (var i = 1; i < 48; i++) {
+            let share = f32(i) / 48.0;
+            let turn = f32(i) * 2.399963;
+            let away = sqrt(share) * 2.2 * widest;
+            let at = clamp(uv + vec2<f32>(cos(turn), sin(turn)) * away / size, edge, 1.0 - edge);
+            let theirs = textureSampleLevel(shot_veil, part_sampler, at, 0.0).r * 16.0 * unit * g.look_more.x;
+            // Something sharp doesn't spill onto what's blurred next to it, nor get spilled on
+            // by it unless that's in front.
+            let spread = max(length(vec2<f32>(min(theirs, max(own * g.look_more.x, theirs * 0.7)), evenly)), 0.05);
+            // Rings further out stand for the same area, so this is a plain bell curve.
+            let w = exp(-away * away / (2.0 * spread * spread)) / max(spread * spread, 0.01);
+            total += textureSampleLevel(shot, part_sampler, at, 0.0) * w * widest * widest * 0.2;
+            weight += w * widest * widest * 0.2;
+        }
+        color = total / weight;
+    }
+    let far_blur = smoothstep(4.0 * unit, 7.0 * unit, g.look.y);
+    if (far_blur > 0.0) {
+        color = mix(color, textureSampleLevel(shot_soft, part_sampler, clamp(uv, 2.0 * edge, 1.0 - 2.0 * edge), 0.0), far_blur);
+    }
+
+    var light = vec3<f32>(0.0);
+    if (g.look_light.x > 0.0) {
+        light += textureSampleLevel(shot_bright, part_sampler, clamp(uv, 2.0 * edge, 1.0 - 2.0 * edge), 0.0).rgb * 4.0 * 5.0 * g.look_light.x;
+    }
+    if (g.look_light.z > 0.0 && g.look_sun.z > 0.5) {
+        let sun = g.look_sun.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+        // As much of the way to the sun as is open sky, the end by the sun most of all.
+        var open = 0.0;
+        var weight = 0.0;
+        for (var i = 0; i < 32; i++) {
+            let share = (f32(i) + 0.5) / 32.0;
+            let at = clamp(mix(sun, uv, share), edge, 1.0 - edge);
+            let w = exp(-share * 3.0);
+            open += textureSampleLevel(shot_veil, part_sampler, at, 0.0).g * w;
+            weight += w;
+        }
+        let spread = max(g.look_light.w, 0.05);
+        let away = length((uv - sun) * size) / size.y;
+        let reach = 0.28 * pow(spread, 0.6);
+        light += vec3<f32>(g.look_light.z * 4.2 / pow(spread, 1.6) * exp(-away / reach) * open / weight);
+    }
+    var rgb = color.rgb;
+    if (max(light.r, max(light.g, light.b)) > 0.0) {
+        rgb = from_light(to_light(rgb) + light);
+    }
+
+    var shown = encoded(max(rgb, vec3<f32>(0.0)));
+    if (g.look.w > 0.5) {
+        shown = vec3<f32>(retro(shown.r), retro(shown.g), retro(shown.b));
+    }
+    let grey = dot(shown, vec3<f32>(0.34, 0.55, 0.11));
+    shown = mix(vec3<f32>(grey), shown, 1.0 + g.look_color.z);
+    shown = (shown - 0.5) * (1.0 + g.look_color.y) + 0.5 + g.look_color.x;
+    shown = clamp(clamp(shown, vec3<f32>(0.0), vec3<f32>(4.0)) * g.look_tint.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let alpha = max(color.a, 0.0);
+    return vec4<f32>(decoded(shown) * select(1.0, alpha, alpha < 0.999), alpha);
 }

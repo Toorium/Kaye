@@ -50,6 +50,13 @@ struct Globals {
     acc_around: [[f32; 4]; 3],
     acc_sky: [[f32; 4]; crate::accustomed::SKY_COLORS],
     lights: [[[f32; 4]; 3]; crate::accustomed::MOST_LIGHTS],
+    look: [f32; 4],
+    look_color: [f32; 4],
+    look_tint: [f32; 4],
+    look_light: [f32; 4],
+    look_focus: [f32; 4],
+    look_sun: [f32; 4],
+    look_more: [f32; 4],
 }
 
 #[repr(C)]
@@ -200,6 +207,8 @@ pub struct FrameInput {
     /// Draw bones over the parts instead of letting parts hide them.
     pub bones_on_top: bool,
     pub style: SceneStyle,
+    /// What the camera looked through does to the picture.
+    pub look: crate::camera_effects::Look,
 }
 
 struct Target {
@@ -210,6 +219,8 @@ struct Target {
     depth_view: wgpu::TextureView,
     /// The last step on OpenGL, which can't see one texture as both formats.
     encode: Option<EncodeStep>,
+    /// Made the first time a camera's effects show in it.
+    effects: Option<EffectTarget>,
     /// Made the first time something in it glows.
     glow: Option<GlowTarget>,
     /// The finished picture egui shows, which `read_pixels` copies out.
@@ -242,6 +253,58 @@ impl GlowTarget {
             views: textures.each_ref().map(|t| t.create_view(&Default::default())),
             groups: textures.each_ref().map(|t| create_texture_group(device, layout, sampler, t)),
             depth: make("kaye glow depth", DEPTH).create_view(&Default::default()),
+        }
+    }
+}
+
+/// What a camera's effects are worked out in: the picture before them, small blurred pictures,
+/// and how blurred each spot is.
+struct EffectTarget {
+    shot: wgpu::TextureView,
+    shot_group: wgpu::BindGroup,
+    soft: [wgpu::TextureView; 2],
+    soft_groups: [wgpu::BindGroup; 2],
+    bright: [wgpu::TextureView; 2],
+    bright_groups: [wgpu::BindGroup; 2],
+    veil: wgpu::TextureView,
+    veil_depth: wgpu::TextureView,
+    /// Everything the last step reads.
+    all: wgpu::BindGroup,
+}
+
+impl EffectTarget {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, all_layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, size: [u32; 2]) -> Self {
+        let make = |label: &str, format: wgpu::TextureFormat, less: u32| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: (size[0] / less).max(1), height: (size[1] / less).max(1), depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let view = |texture: &wgpu::Texture| texture.create_view(&Default::default());
+        let group = |texture: &wgpu::Texture| create_texture_group(device, layout, sampler, texture);
+        let shot = make("kaye shot", COLOR_TARGET, 1);
+        let soft = [make("kaye soft", COLOR_TARGET, 4), make("kaye soft across", COLOR_TARGET, 4)];
+        let bright = [make("kaye bright", COLOR_TARGET, 4), make("kaye bright across", COLOR_TARGET, 4)];
+        let veil = make("kaye veil", COLOR_TARGET, 2);
+        let read = [&shot, &soft[0], &bright[0], &veil].map(view);
+        let entries: Vec<wgpu::BindGroupEntry> = read.iter().enumerate().map(|(i, view)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(view) }).collect();
+        let all = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("kaye effects"), layout: all_layout, entries: &entries });
+        Self {
+            shot_group: group(&shot),
+            soft_groups: soft.each_ref().map(group),
+            bright_groups: bright.each_ref().map(group),
+            soft: soft.each_ref().map(view),
+            bright: bright.each_ref().map(view),
+            veil: view(&veil),
+            veil_depth: view(&make("kaye veil depth", DEPTH, 2)),
+            shot: view(&shot),
+            all,
         }
     }
 }
@@ -318,6 +381,15 @@ struct Pipelines {
     blur_across: wgpu::RenderPipeline,
     blur_down: wgpu::RenderPipeline,
     add_glow: wgpu::RenderPipeline,
+    veil: wgpu::RenderPipeline,
+    veil_sky: wgpu::RenderPipeline,
+    shrink: wgpu::RenderPipeline,
+    bright: wgpu::RenderPipeline,
+    soft_across: wgpu::RenderPipeline,
+    soft_down: wgpu::RenderPipeline,
+    bright_across: wgpu::RenderPipeline,
+    bright_down: wgpu::RenderPipeline,
+    look: wgpu::RenderPipeline,
 }
 
 pub struct ViewportRenderer {
@@ -325,6 +397,8 @@ pub struct ViewportRenderer {
     globals: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
+    effects_layout: wgpu::BindGroupLayout,
+    effects_pipeline_layout: wgpu::PipelineLayout,
     bind_group: wgpu::BindGroup,
     shadow_globals: wgpu::BindGroup,
     shadow_sampler: wgpu::Sampler,
@@ -531,7 +605,8 @@ fn vertex_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
     ]
 }
 
-fn create_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, samples: u32) -> Pipelines {
+fn create_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layouts: [&wgpu::PipelineLayout; 2], samples: u32) -> Pipelines {
+    let [layout, effects_layout] = layouts;
     let multisample = wgpu::MultisampleState {
         count: samples,
         mask: !0,
@@ -555,7 +630,7 @@ fn create_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: 
     let fullscreen = |label: &str, fragment: &str, depth_state: Option<wgpu::DepthStencilState>, multisample: wgpu::MultisampleState, blend: Option<wgpu::BlendState>| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
-            layout: Some(layout),
+            layout: Some(if fragment == "fs_look" { effects_layout } else { layout }),
             vertex: wgpu::VertexState {
                 module: shader,
                 entry_point: Some("vs_fullscreen"),
@@ -635,6 +710,15 @@ fn create_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: 
         glow: mesh("kaye glow", "fs_glow", depth(true, wgpu::CompareFunction::Less), single, None),
         blur_across: fullscreen("kaye blur across", "fs_blur_across", None, single, None),
         blur_down: fullscreen("kaye blur down", "fs_blur_down", None, single, None),
+        veil: mesh("kaye veil", "fs_veil", depth(true, wgpu::CompareFunction::Less), single, None),
+        veil_sky: fullscreen("kaye veil sky", "fs_veil_sky", Some(depth(false, wgpu::CompareFunction::Always)), single, None),
+        shrink: fullscreen("kaye shrink", "fs_shrink", None, single, None),
+        bright: fullscreen("kaye bright", "fs_bright", None, single, None),
+        soft_across: fullscreen("kaye soft across", "fs_soft_across", None, single, None),
+        soft_down: fullscreen("kaye soft down", "fs_soft_down", None, single, None),
+        bright_across: fullscreen("kaye bright across", "fs_bright_across", None, single, None),
+        bright_down: fullscreen("kaye bright down", "fs_bright_down", None, single, None),
+        look: fullscreen("kaye look", "fs_look", Some(depth(false, wgpu::CompareFunction::Always)), multisample, None),
         add_glow: fullscreen(
             "kaye add glow",
             "fs_add_glow",
@@ -774,6 +858,25 @@ impl ViewportRenderer {
             immediate_size: 0,
         });
 
+        let effects_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("kaye effects layout"),
+            entries: &std::array::from_fn::<_, 4, _>(|i| wgpu::BindGroupLayoutEntry {
+                binding: i as u32,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }),
+        });
+        let effects_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("kaye effects pipeline layout"),
+            bind_group_layouts: &[Some(&layout), Some(&texture_layout), Some(&effects_layout)],
+            immediate_size: 0,
+        });
+
         // The shadow pass writes the map, so it can't also have the map bound.
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("kaye shadow layout"),
@@ -832,7 +935,7 @@ impl ViewportRenderer {
         let shadow_view = create_shadow_map(device, shadow_size);
         let material_maps = MaterialMaps::new(device);
         let bind_group = create_bind_group(device, &layout, &globals, &shadow_view, &shadow_sampler, &material_maps);
-        let pipelines = create_pipelines(device, &shader, &pipeline_layout, samples);
+        let pipelines = create_pipelines(device, &shader, [&pipeline_layout, &effects_pipeline_layout], samples);
 
         let (mesh, ranges) = meshes::build_all();
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -863,6 +966,8 @@ impl ViewportRenderer {
             globals,
             layout,
             pipeline_layout,
+            effects_layout,
+            effects_pipeline_layout,
             bind_group,
             shadow_globals,
             shadow_sampler,
@@ -897,7 +1002,7 @@ impl ViewportRenderer {
         let samples = if antialiasing { 4 } else { 1 };
         if samples != self.samples {
             self.samples = samples;
-            self.pipelines = create_pipelines(device, &self.shader, &self.pipeline_layout, samples);
+            self.pipelines = create_pipelines(device, &self.shader, [&self.pipeline_layout, &self.effects_pipeline_layout], samples);
             self.target = None;
         }
         let shadow_size = shadow_size.max(1);
@@ -987,6 +1092,7 @@ impl ViewportRenderer {
             msaa_view,
             depth_view,
             encode,
+            effects: None,
             glow: None,
             shown: shown_texture,
         });
@@ -1113,6 +1219,14 @@ impl ViewportRenderer {
         let style = &input.style;
         let has_shadows = style.shaded && style.shadow_matrix.is_some();
 
+        let look = &input.look;
+        let has_look = !look.is_plain();
+        // Blur and Bloom sizes against how far they spread, and focus, measured in Studio with
+        // a picture this high.
+        let unit = size[1] as f32 / 764.0;
+        let spread = |amount: f32| amount * (0.44 - 0.0017 * amount);
+        let sun = input.view_proj * style.sun_dir.extend(0.0);
+
         queue.write_buffer(
             &self.globals,
             0,
@@ -1142,6 +1256,16 @@ impl ViewportRenderer {
                 acc_more: style.accustomed.map_or([0.0; 4], |a| [input.lights.len().min(crate::accustomed::MOST_LIGHTS) as f32, if a.sky { 1.0 } else { 0.0 }, 0.0, 0.0]),
                 acc_around: style.accustomed.map_or([[0.0; 4]; 3], |a| a.daylight.around.map(|c| c.extend(0.0).into())),
                 acc_sky: style.accustomed.map_or([[0.0; 4]; crate::accustomed::SKY_COLORS], |a| a.daylight.sky.map(|c| c.extend(0.0).into())),
+                look: [if has_look { 1.0 } else { 0.0 }, spread(look.blur) * unit, look.bloom.map_or(0.0, |b| spread(b.y) * unit), if look.retro { 1.0 } else { 0.0 }],
+                look_color: [look.brightness, look.contrast, look.saturation, 0.0],
+                look_tint: look.tint.extend(if style.accustomed.is_some() { 1.0 } else { 0.0 }).into(),
+                look_light: {
+                    let ([bloom, threshold], [rays, wide]) = (look.bloom.map_or([0.0; 2], |b| [b.x, b.z]), look.rays.unwrap_or([0.0; 2]));
+                    [bloom, threshold, rays, wide]
+                },
+                look_focus: look.focus.unwrap_or([0.0; 4]),
+                look_sun: [sun.x / sun.w.abs().max(1e-6), sun.y / sun.w.abs().max(1e-6), if sun.w > 0.0 { 1.0 } else { 0.0 }, unit],
+                look_more: [if look.focus.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
                 lights: std::array::from_fn(|i| input.lights.get(i).map_or([[0.0; 4]; 3], |l| [l.pos.extend(l.range).into(), l.color.extend(l.spread).into(), l.dir.extend(l.cone).into()])),
             }),
         );
@@ -1281,9 +1405,25 @@ impl ViewportRenderer {
                 pass.draw(0..3, 0..1);
             }
         }
+        if has_look {
+            let effects = target.effects.get_or_insert_with(|| EffectTarget::new(device, &self.texture_layout, &self.effects_layout, &self.texture_sampler, size));
+            if look.focus.is_some() || look.rays.is_some() {
+                let mut pass = begin_small_pass(&mut encoder, &effects.veil, Some(&effects.veil_depth));
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(1, &self.no_texture, &[]);
+                pass.set_pipeline(&self.pipelines.veil_sky);
+                pass.draw(0..3, 0..1);
+                pass.set_vertex_buffer(0, self.vertices.slice(..));
+                pass.set_vertex_buffer(1, self.instances.slice(..));
+                pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_pipeline(&self.pipelines.veil);
+                draw_runs(&mut pass, &opaque, 0, false);
+            }
+        }
         let target = &*target;
+        let effects = target.effects.as_ref().filter(|_| has_look);
         {
-            let mut pass = begin_pass(&mut encoder, target, true, wgpu::LoadOp::Clear(1.0), false);
+            let mut pass = begin_pass(&mut encoder, target, true, wgpu::LoadOp::Clear(1.0), effects.map(|e| &e.shot), false);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_bind_group(1, &self.no_texture, &[]);
             pass.set_pipeline(&self.pipelines.background);
@@ -1311,6 +1451,28 @@ impl ViewportRenderer {
             for (i, item) in see_through.iter().enumerate() {
                 draw_runs(&mut pass, &[*item], opaque.len() + decals.len() + i, true);
             }
+            if let Some(glow) = target.glow.as_ref().filter(|_| glows) {
+                pass.set_bind_group(1, &glow.groups[0], &[]);
+                pass.set_pipeline(&self.pipelines.add_glow);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        if let Some(effects) = effects {
+            let p = &self.pipelines;
+            let mut steps: Vec<(&wgpu::RenderPipeline, &wgpu::BindGroup, &wgpu::TextureView)> = Vec::new();
+            if look.blur > 0.0 {
+                steps.extend([(&p.shrink, &effects.shot_group, &effects.soft[0]), (&p.soft_across, &effects.soft_groups[0], &effects.soft[1]), (&p.soft_down, &effects.soft_groups[1], &effects.soft[0])]);
+            }
+            if look.bloom.is_some_and(|b| b.x > 0.0) {
+                steps.extend([(&p.bright, &effects.shot_group, &effects.bright[0]), (&p.bright_across, &effects.bright_groups[0], &effects.bright[1]), (&p.bright_down, &effects.bright_groups[1], &effects.bright[0])]);
+            }
+            for (pipeline, from, to) in steps {
+                let mut pass = begin_small_pass(&mut encoder, to, None);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(1, from, &[]);
+                pass.set_pipeline(pipeline);
+                pass.draw(0..3, 0..1);
+            }
         }
         {
             // Clearing depth here is what puts bones on top of the parts.
@@ -1319,14 +1481,14 @@ impl ViewportRenderer {
             } else {
                 wgpu::LoadOp::Load
             };
-            let mut pass = begin_pass(&mut encoder, target, false, depth_load, true);
+            let mut pass = begin_pass(&mut encoder, target, false, depth_load, None, true);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            if let Some(glow) = target.glow.as_ref().filter(|_| glows) {
-                pass.set_bind_group(1, &glow.groups[0], &[]);
-                pass.set_pipeline(&self.pipelines.add_glow);
+            pass.set_bind_group(1, &self.no_texture, &[]);
+            if let Some(effects) = effects {
+                pass.set_bind_group(2, &effects.all, &[]);
+                pass.set_pipeline(&self.pipelines.look);
                 pass.draw(0..3, 0..1);
             }
-            pass.set_bind_group(1, &self.no_texture, &[]);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_vertex_buffer(1, self.instances.slice(..));
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1365,11 +1527,13 @@ fn begin_pass<'a>(
     target: &'a Target,
     clear_color: bool,
     depth_load: wgpu::LoadOp<f32>,
+    // Where the picture goes to be worked on, in place of what's shown.
+    aside: Option<&'a wgpu::TextureView>,
     resolve: bool,
 ) -> wgpu::RenderPass<'a> {
     let (view, resolve_target) = match &target.msaa_view {
-        Some(msaa) => (msaa, resolve.then_some(&target.resolved_view)),
-        None => (&target.resolved_view, None),
+        Some(msaa) => (msaa, aside.or(resolve.then_some(&target.resolved_view))),
+        None => (aside.unwrap_or(&target.resolved_view), None),
     };
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("kaye viewport"),

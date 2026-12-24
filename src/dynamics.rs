@@ -23,6 +23,7 @@ use serde::Serialize;
 use crate::animation::{Animation, FrameNumber};
 use crate::math::Xf;
 use crate::modifiers::{self, Modifier, ModifierKind, RAGDOLL_KIND, SPRING_KIND};
+use crate::movers::{self, Does, Mover};
 use crate::ragdoll::Ragdolls;
 use crate::scene::{BoneId, BoneLink, Drive, Scene};
 use crate::shake::Clock;
@@ -44,6 +45,16 @@ pub struct Baked {
     effects: Vec<Effect>,
     frames: Vec<Vec<Xf>>,
     swings: Vec<Swing>,
+    trails: Vec<Trail>,
+}
+
+/// Where something with a lag had got to on each frame: what it follows, or itself.
+#[derive(Debug)]
+struct Trail {
+    bone: BoneId,
+    kind: u8,
+    start: FrameNumber,
+    frames: Vec<Xf>,
 }
 
 /// What `Scene::evaluate` needs to show physics. Never saved, since it can be worked out.
@@ -59,6 +70,8 @@ pub struct Dynamics {
     /// What Ragdoll comes to, while `bake` is still working things out. Springs wait until
     /// it's done.
     live: Option<Vec<(Effect, Xf)>>,
+    /// The same for trails: which modifier's, by its bone and kind.
+    live_trails: Vec<(BoneId, u8, Xf)>,
 }
 
 impl Dynamics {
@@ -68,6 +81,18 @@ impl Dynamics {
 
     pub fn baked(&self) -> Option<Arc<Baked>> {
         self.baked.clone()
+    }
+
+    /// Where a modifier with a lag has got to by now, or `None` before that's worked out.
+    pub(crate) fn late(&self, bone: BoneId, kind: u8) -> Option<Xf> {
+        if let Some((.., at)) = self.live_trails.iter().find(|t| (t.0, t.1) == (bone, kind)) {
+            return Some(*at);
+        }
+        let trail = self.baked.as_ref()?.trails.iter().find(|t| (t.bone, t.kind) == (bone, kind))?;
+        let last = trail.frames.len().checked_sub(1)?;
+        let at = (self.frame - trail.start as f32).clamp(0.0, last as f32);
+        let first = at.floor() as usize;
+        Some(lerp(trail.frames[first], trail.frames[(first + 1).min(last)], at.fract()))
     }
 
     pub fn has_baked(&self) -> bool {
@@ -128,7 +153,17 @@ pub(crate) fn apply(scene: &mut Scene) {
 }
 
 fn is_dynamic(modifier: &Modifier) -> bool {
-    matches!(modifier.kind, ModifierKind::Ragdoll(_) | ModifierKind::Spring(_))
+    matches!(modifier.kind, ModifierKind::Ragdoll(_) | ModifierKind::Spring(_)) || lag_of(modifier).is_some()
+}
+
+/// How long a modifier takes to catch up, in seconds, for one that has to.
+fn lag_of(modifier: &Modifier) -> Option<f32> {
+    match modifier.kind {
+        ModifierKind::Mover(Mover { does: Does::Follow { lag, .. }, target: Some(_), .. }) => Some(lag),
+        ModifierKind::Mover(Mover { does: Does::Lag { seconds }, .. }) => Some(seconds),
+        _ => None,
+    }
+    .filter(|lag| *lag > 0.0)
 }
 
 pub fn has_dynamics(scene: &Scene) -> bool {
@@ -215,7 +250,74 @@ pub fn bake_over(scene: &Scene, animation: &Animation, start: FrameNumber, end: 
         }
         animation.apply(world, frame as f32);
     });
-    Some(Arc::new(Baked { start, effects, frames, swings }))
+    world.dynamics.live = None;
+    let baked = Baked { start, effects, frames, swings, trails: Vec::new() };
+    if !world.modifiers.iter().any(|m| lag_of(m).is_some()) {
+        return Some(Arc::new(baked));
+    }
+    // Last of all what trails behind, since what it follows may be falling or swinging.
+    let baked = Arc::new(baked);
+    world.dynamics.baked = Some(baked.clone());
+    let trails = trail(&mut world, animation, start, end);
+    drop(world);
+    Arc::into_inner(baked).map(|baked| Arc::new(Baked { trails, ..baked }))
+}
+
+/// Plays the animation through for everything with a lag. Each frame it goes part of the way
+/// to where it's headed, so at a steady speed it runs exactly its lag behind.
+fn trail(world: &mut Scene, animation: &Animation, start: FrameNumber, end: FrameNumber) -> Vec<Trail> {
+    let late: Vec<(Modifier, f32)> = world.modifiers.iter().filter_map(|m| Some((*m, lag_of(m)?))).collect();
+    let heading = |world: &Scene, m: &Modifier| world.bones[movers::follows(m).unwrap_or(m.bone)].frame;
+    let ranges: Vec<(FrameNumber, FrameNumber, bool)> = late
+        .iter()
+        .map(|(m, _)| {
+            let rig = world.bones[m.bone].rig;
+            let (first, last) = animation.range_of(rig);
+            (first, last, animation.loops(rig) && last > first)
+        })
+        .collect();
+    let mut trails: Vec<Trail> = late.iter().zip(&ranges).map(|((m, _), (first, ..))| Trail { bone: m.bone, kind: m.kind.index(), start: *first, frames: Vec::new() }).collect();
+    // One can follow another, so each is worked out by itself with the rest as they are, again
+    // and again until the last in line has it right.
+    let rounds = late.len().min(4);
+    for _ in 0..rounds {
+        for index in 0..late.len() {
+            let ((modifier, lag), (first, last, loops)) = (&late[index], ranges[index]);
+            let others: Vec<(BoneId, u8, Vec<Xf>, FrameNumber)> = trails.iter().enumerate().filter(|(i, t)| *i != index && !t.frames.is_empty()).map(|(_, t)| (t.bone, t.kind, t.frames.clone(), t.start)).collect();
+            let to = if loops { last } else { last.max(end) };
+            let from = if loops { first } else { first.min(start) };
+            let mut headings = Vec::with_capacity((to - from + 1).max(1) as usize);
+            for frame in from..=to.max(from) {
+                world.dynamics.live_trails = others.iter().map(|(bone, kind, frames, start)| (*bone, *kind, frames[((frame - start).max(0) as usize).min(frames.len() - 1)])).collect();
+                animation.apply(world, frame as f32);
+                headings.push(heading(world, modifier));
+            }
+            let kept = (-1.0 / (lag * animation.fps.max(1.0))).exp();
+            let catch_up = |at: Xf, headings: &[Xf]| {
+                let mut at = at;
+                let mut way = vec![at];
+                for next in &headings[1.min(headings.len())..] {
+                    at = lerp(*next, at, kept);
+                    way.push(at);
+                }
+                way
+            };
+            let mut way = catch_up(headings[0], &headings);
+            if loops {
+                // Gone round until how it began doesn't show, so its end runs into its start.
+                let laps = (lag * animation.fps * 7.0 / (last - first) as f32).ceil().min(40.0) as usize;
+                for _ in 0..laps {
+                    way = catch_up(way[way.len() - 1], &headings);
+                }
+            }
+            (trails[index].frames, trails[index].start) = (way, from);
+        }
+        if late.len() == 1 {
+            break;
+        }
+    }
+    world.dynamics.live_trails.clear();
+    trails
 }
 
 /// What `bake` found, along with where each motion path runs.

@@ -438,7 +438,7 @@ fn gizmo_view(app: &KayeApp, rect: Rect) -> Option<GizmoView<'_>> {
             size: app.settings.viewport.gizmo_size,
         });
     }
-    let selected = app.selected_bone().filter(|b| app.scene.bones[*b].kind != BoneKind::Shake)?;
+    let selected = app.selected_bone().filter(|b| !app.scene.bones[*b].kind.is_hidden())?;
     // Nothing done by hand can show on a bone that IK fully decides. A bone at the
     // end of a chain hands its handles to its target instead.
     if modifiers::locked_by_ik(&app.scene, selected) {
@@ -1518,11 +1518,13 @@ fn build_frame(app: &KayeApp, rect: Rect, ppp: f32) -> FrameInput {
         bones_on_top: app.view.bones_on_top,
         lights: part_lights(app),
         style: scene_style(app),
+        look: app.camera_look(),
     }
 }
 
 /// The scene as a camera sees it: parts only, with nothing that isn't in the game.
-fn camera_frame(app: &KayeApp, picture: Rect, ppp: f32, view: ThroughView) -> FrameInput {
+fn camera_frame(app: &KayeApp, picture: Rect, ppp: f32, camera: BoneId) -> FrameInput {
+    let view = view_of(app, camera);
     let parts = part_items(app, PartLook::Camera);
     FrameInput {
         size: [(picture.width() * ppp).round() as u32, (picture.height() * ppp).round() as u32],
@@ -1540,12 +1542,13 @@ fn camera_frame(app: &KayeApp, picture: Rect, ppp: f32, view: ThroughView) -> Fr
         bones_on_top: false,
         lights: part_lights(app),
         style: scene_style(app),
+        look: crate::camera_effects::look(&app.scene, camera),
     }
 }
 
 /// The scene from `camera`, for a picture an AI app asked for: parts only, outlined as in
 /// the 3D view, on the view's own background.
-pub(super) fn picture_frame(app: &KayeApp, camera: &crate::camera::OrbitCamera, size: [u32; 2]) -> FrameInput {
+pub(super) fn picture_frame(app: &KayeApp, camera: &crate::camera::OrbitCamera, look: crate::camera_effects::Look, size: [u32; 2]) -> FrameInput {
     let parts = part_items(app, PartLook::Picture);
     let mut style = scene_style(app);
     style.background_alpha = 1.0;
@@ -1565,13 +1568,13 @@ pub(super) fn picture_frame(app: &KayeApp, camera: &crate::camera::OrbitCamera, 
         bones_on_top: false,
         lights: part_lights(app),
         style,
+        look,
     }
 }
 
 /// Where a camera's view is pointing, as the preview needs it.
 fn view_of(app: &KayeApp, camera: BoneId) -> ThroughView {
-    let bone = &app.scene.bones[camera];
-    ThroughView { frame: bone.frame, fov: bone.value.clamp(1.0, 120.0).to_radians() }
+    ThroughView { frame: app.scene.bones[camera].frame, fov: crate::movers::fov(&app.scene, camera).to_radians() }
 }
 
 /// The picture in the corner, showing what the camera sees on this frame.
@@ -1602,8 +1605,7 @@ fn camera_inset(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::
         app.camera_view.inset_width = (width - resize.drag_delta().x).max(INSET_MIN_WIDTH);
     }
 
-    let view = view_of(app, camera);
-    let input = camera_frame(app, picture, ui.ctx().pixels_per_point(), view);
+    let input = camera_frame(app, picture, ui.ctx().pixels_per_point(), camera);
     let render_state = frame.wgpu_render_state().expect("Kaye needs the wgpu renderer");
     let (antialiasing, shadows) = (app.settings.system.antialiasing, app.settings.system.shadow_resolution);
     let renderer = app.preview_renderer.get_or_insert_with(|| ViewportRenderer::new(&render_state.device, antialiasing, shadows));
@@ -1674,7 +1676,7 @@ fn paint_cameras(app: &KayeApp, painter: &egui::Painter, rect: Rect) {
             continue;
         }
         let bone = &app.scene.bones[id];
-        let half_height = CAMERA_WIRE_DEPTH * (bone.value.clamp(1.0, 120.0).to_radians() * 0.5).tan();
+        let half_height = CAMERA_WIRE_DEPTH * (crate::movers::fov(&app.scene, id).to_radians() * 0.5).tan();
         let half_width = half_height * ratio;
         let at = |x: f32, y: f32, z: f32| app.camera.world_to_screen(bone.frame.point(Vec3::new(x, y, z)), rect);
         let corners = [
@@ -1745,6 +1747,32 @@ fn paint_square(painter: &egui::Painter, center: Pos2, radius: f32, color: Color
     painter.rect_stroke(Rect::from_center_size(center, Vec2::splat(radius * 2.0)), 0.0, Stroke::new(1.8, color), StrokeKind::Middle);
 }
 
+/// A path's curve with its points on it, and a line to whatever the one picked goes by.
+fn paint_mover(app: &KayeApp, painter: &egui::Painter, index: usize, mover: &crate::movers::Mover, on_screen: &dyn Fn(Vec3) -> Option<Pos2>) {
+    let scene = &app.scene;
+    let owner = scene.modifiers[index].bone;
+    if let crate::movers::Does::Path { closed, .. } = mover.does {
+        let points: Vec<BoneId> = mover.points().collect();
+        let spots: Vec<Vec3> = points.iter().map(|p| scene.bones[*p].head()).collect();
+        let line: Vec<Option<Pos2>> = crate::movers::path_line(&spots, closed).into_iter().map(on_screen).collect();
+        for pair in line.windows(2) {
+            if let [Some(a), Some(b)] = pair {
+                painter.line_segment([*a, *b], Stroke::new(1.4, overlay_color(app, owner)));
+            }
+        }
+        for point in points {
+            if let Some(at) = on_screen(scene.bones[point].head()) {
+                paint_diamond(painter, at, 5.0, overlay_color(app, point));
+            }
+        }
+    }
+    if let Some(target) = mover.target.filter(|_| app.modifier_bone() == Some(modifiers::owner_of(scene, owner))) {
+        if let (Some(a), Some(b)) = (on_screen(scene.bones[owner].head()), on_screen(scene.bones[target].head())) {
+            painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, overlay_color(app, target)), 5.0, 4.0));
+        }
+    }
+}
+
 /// IK targets as diamonds, top controls as squares and poles as circles, each with a dashed
 /// line back to the joint it's pulling on.
 fn paint_ik_controls(app: &KayeApp, painter: &egui::Painter, rect: Rect) {
@@ -1754,7 +1782,13 @@ fn paint_ik_controls(app: &KayeApp, painter: &egui::Painter, rect: Rect) {
     let scene = &app.scene;
     let to_screen = app.camera.projector(rect);
     let on_screen = |p: Vec3| to_screen(p);
-    for modifier in &scene.modifiers {
+    for (index, modifier) in scene.modifiers.iter().enumerate() {
+        if let ModifierKind::Mover(mover) = &modifier.kind {
+            if modifier.enabled && scene.bone_is_visible(modifier.bone) {
+                paint_mover(app, painter, index, mover, &on_screen);
+            }
+            continue;
+        }
         if let ModifierKind::LookAt(look) = modifier.kind {
             if modifier.enabled && scene.bone_is_visible(look.target) && !modifiers::control_is_idle(scene, look.target) {
                 let color = overlay_color(app, look.target);

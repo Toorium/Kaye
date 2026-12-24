@@ -549,6 +549,14 @@ fn get_object(ws: &mut Workspace, args: &Args) -> Result<String, String> {
                     }
                     if b.kind == BoneKind::Camera {
                         entry["fov"] = json!(round(b.value));
+                        let effects: serde_json::Map<String, Value> = crate::camera_effects::effects_of(scene, bone)
+                            .map(|(control, effect)| {
+                                let numbers = crate::camera_effects::shown(scene, control, effect);
+                                let settings: serde_json::Map<String, Value> = effect.settings().iter().zip(numbers).map(|(s, n)| (s.name.to_lowercase().replace(' ', "_"), json!(round(n)))).collect();
+                                (effect.label().to_lowercase().replace(' ', "_"), Value::Object(settings))
+                            })
+                            .collect();
+                        entry["effects"] = Value::Object(effects);
                     }
                     if let Some(part) = b.part {
                         let p = &scene.parts[part];

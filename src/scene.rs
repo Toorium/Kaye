@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::dynamics::Dynamics;
 use crate::materials::Material;
 use crate::math::Xf;
-use crate::modifiers::{self, Modifier, ModifierKind};
+use crate::modifiers::{self, Modifier};
+use crate::movers;
 use crate::onion::OnionSkin;
 use crate::strip::Clips;
 
@@ -240,6 +241,13 @@ pub enum BoneKind {
     /// Holds how strongly a Shake acts, since a camera's own number is its field of view. It
     /// sits on what shakes and isn't drawn.
     Shake,
+    /// Holds how strongly a `Mover` acts, and how far along its path something is. Like a
+    /// Shake's, it isn't drawn.
+    Dial,
+    /// One of the points a Follow Path goes through.
+    PathPoint,
+    /// One of a camera's effects, whose settings are its numbers. See `camera_effects.rs`.
+    Effect(crate::camera_effects::CameraEffect),
     /// A shape spawned in Kaye. The bone moves it, and `Bone::part` is what it moves.
     Shape,
 }
@@ -257,6 +265,9 @@ impl BoneKind {
             BoneKind::IkTop => "IK Top",
             BoneKind::LookTarget => "Look At Target",
             BoneKind::Shake => "Shake",
+            BoneKind::Dial => "Modifier",
+            BoneKind::PathPoint => "Path Point",
+            BoneKind::Effect(_) => "Camera Effect",
             BoneKind::Shape => "Shape",
         }
     }
@@ -267,7 +278,12 @@ impl BoneKind {
     }
 
     pub fn is_control(self) -> bool {
-        matches!(self, BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget | BoneKind::Shake)
+        matches!(self, BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget | BoneKind::PathPoint) || self.is_hidden()
+    }
+
+    /// A control that's only there for its numbers, so there's nothing of it to see or move.
+    pub fn is_hidden(self) -> bool {
+        matches!(self, BoneKind::Shake | BoneKind::Dial | BoneKind::Effect(_))
     }
 }
 
@@ -329,7 +345,7 @@ pub struct Bone {
     /// What a Shake has added to `solved`, under what a Spring has.
     #[serde(skip)]
     pub(crate) shake: Xf,
-    /// Has an Unparent or Inherit Rotation modifier. Set by `evaluate`, so placing a bone
+    /// Has an Unparent, Inherit Rotation or Follow modifier. Set by `evaluate`, so placing a bone
     /// without one doesn't have to look through every modifier.
     #[serde(skip)]
     pub(crate) rebased: bool,
@@ -631,6 +647,9 @@ pub struct Scene {
     /// Nothing shakes, for working out where something should go or how it moves.
     #[serde(skip)]
     pub steady: bool,
+    /// Something has a Follow, so placing takes another round.
+    #[serde(skip)]
+    pub(crate) follows: bool,
     /// What Ragdoll and Spring came to on every frame, see `dynamics.rs`.
     #[serde(skip)]
     pub dynamics: Dynamics,
@@ -683,10 +702,11 @@ impl Scene {
             return;
         }
         for modifier in &self.modifiers {
-            if matches!(modifier.kind, ModifierKind::Unparent(_) | ModifierKind::Inherit(_)) {
+            if modifiers::rebases(modifier) {
                 self.bones[modifier.bone].rebased = true;
             }
         }
+        self.follows = self.modifiers.iter().any(|m| m.enabled && movers::follows(m).is_some());
         self.place_all();
         // An Unparent anchor can sit later in the order than the bone that uses it.
         if modifiers::has_anchors(self) {
@@ -703,6 +723,10 @@ impl Scene {
             skinned: std::mem::take(&mut self.skinned_order),
         };
         self.place(&order);
+        // What something follows can be placed after it.
+        if self.follows {
+            self.place(&order);
+        }
         self.free_order = order.free;
         self.part_order = order.parts;
         self.skinned_order = order.skinned;
@@ -767,6 +791,12 @@ impl Scene {
                 self.place_bone(id, self.bones[bone].frame * rest);
             }
         }
+        if self.follows {
+            for &id in order.free.iter().filter(|id| self.bones[**id].rebased).collect::<Vec<_>>() {
+                let joint_base = self.bones[id].joint_base;
+                self.place_bone(id, joint_base);
+            }
+        }
     }
 
     fn place_bone(&mut self, id: BoneId, joint_base: Xf) {
@@ -791,8 +821,18 @@ impl Scene {
 
     /// The pose that puts a bone at `frame`, given where what it hangs from is now.
     pub fn pose_at(&self, bone: BoneId, frame: Xf) -> Xf {
-        let bone = &self.bones[bone];
-        bone.posed(bone.base.inverse() * frame)
+        self.bones[bone].posed(self.hanging(bone, frame))
+    }
+
+    /// `frame` from what a bone hangs from.
+    pub(crate) fn hanging(&self, bone: BoneId, frame: Xf) -> Xf {
+        let b = &self.bones[bone];
+        let mut out = b.base.inverse() * frame;
+        if b.rebased && movers::only_turns(self, bone) {
+            // What it hangs from turns about it, wherever it is.
+            out.pos = b.joint_base.inverse().point(frame.pos);
+        }
+        out
     }
 
     /// Moves a bone so its world frame becomes `frame`, then re-evaluates.

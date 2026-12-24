@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::math::Xf;
 use crate::modifiers::{self, ModifierKind, Setup};
 use crate::shake::{Clock, Turn};
-use crate::scene::{BoneId, RigId, Scene};
+use crate::scene::{BoneId, BoneKind, RigId, Scene};
 
 pub type FrameNumber = i32;
 
@@ -2240,12 +2240,14 @@ impl Animation {
     /// Bones this rig's animation doesn't key go back to where they sit with no pose, so
     /// one animation's pose doesn't show through in another. That takes in a bone keyed
     /// on only some channels, since the rest come from where it sits. A camera or a
-    /// spawned shape keeps its pose, since that's where it was put.
+    /// spawned shape keeps its pose, since that's where it was put, and so does a path's point.
+    /// An effect's numbers and a modifier's are settings until they're keyed.
     pub fn rest_unkeyed(&self, scene: &mut Scene, rig: RigId) {
         for bone in scene.rigs[rig].bones.clone() {
             let kind = scene.bones[bone].kind;
             let keyed = self.tracks.get(&bone).is_some_and(|t| t.keys.iter().fold(0, |set, k| set | k.channels) & ALL_CHANNELS == ALL_CHANNELS);
-            if (kind.is_joint() || kind.is_control()) && !keyed {
+            let settings = matches!(kind, BoneKind::Effect(_) | BoneKind::Dial | BoneKind::PathPoint);
+            if (kind.is_joint() || kind.is_control()) && !settings && !keyed {
                 scene.bones[bone].pose = Xf::IDENTITY;
                 scene.bones[bone].value = 1.0;
             }
@@ -2368,9 +2370,10 @@ impl Animation {
         self.pose(scene, frame, true);
     }
 
-    /// When each rig with a Shake starts and starts over.
+    /// When each rig with something that goes by the moment starts and starts over.
     fn clock_for(&self, scene: &Scene) -> Clock {
-        let mut rigs: Vec<RigId> = scene.modifiers.iter().filter(|m| matches!(m.kind, ModifierKind::Shake(_))).map(|m| scene.bones[m.bone].rig).collect();
+        let mut rigs: Vec<RigId> = scene.modifiers.iter().filter(|m| matches!(m.kind, ModifierKind::Shake(_) | ModifierKind::Mover(_))).map(|m| scene.bones[m.bone].rig).collect();
+        rigs.sort_unstable();
         rigs.dedup();
         let turn = |rig| {
             let (start, end) = self.range_of(rig);

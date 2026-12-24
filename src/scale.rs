@@ -158,6 +158,7 @@ pub fn scale_rig(scene: &mut Scene, animation: &mut Animation, rig: RigId, by: f
                 }
             }
             ModifierKind::Shake(shake) => shake.movement *= by,
+            ModifierKind::Mover(mover) => mover.scaled(by),
             ModifierKind::Ik(_) | ModifierKind::LookAt(_) | ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Ragdoll(_) | ModifierKind::Spring(_) => {}
         }
     };

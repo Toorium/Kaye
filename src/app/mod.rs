@@ -875,19 +875,25 @@ impl KayeApp {
     /// its target, so the whole leg shakes.
     pub fn shakes_on(&self) -> Option<BoneId> {
         let bone = self.selection_bone()?;
-        let is_shake = self.scene.bones[bone].kind == BoneKind::Shake;
-        Some(modifiers::control_of(&self.scene, if is_shake { modifiers::owner_of(&self.scene, bone) } else { bone }))
+        let is_hidden = self.scene.bones[bone].kind.is_hidden();
+        Some(modifiers::control_of(&self.scene, if is_hidden { modifiers::owner_of(&self.scene, bone) } else { bone }))
     }
 
     /// The bones whose curves the Graph tab shows, with the active one first.
     pub fn curve_bones(&self) -> Vec<BoneId> {
         let mut bones = Vec::new();
+        let mut numbers = Vec::new();
         for bone in self.selection_bone().into_iter().chain(self.extra_bones.iter().copied()) {
             let control = modifiers::control_of(&self.scene, bone);
             if !bones.contains(&control) {
                 bones.push(control);
+                // A camera's effects and what's on it have curves too, once they have keys.
+                let own = self.scene.rigs[self.scene.bones[control].rig].bones.iter().copied();
+                numbers.extend(own.filter(|b| self.scene.bones[*b].kind.is_hidden() && self.animation.tracks.contains_key(b) && !self.scene.bones[*b].removed && modifiers::owner_of(&self.scene, *b) == control));
             }
         }
+        numbers.retain(|b| !bones.contains(b));
+        bones.extend(numbers);
         bones
     }
 
@@ -1866,7 +1872,7 @@ impl KayeApp {
         if !bones.contains(&bone) {
             bones = vec![bone];
         }
-        bones.retain(|b| self.scene.bones[*b].kind != BoneKind::Shake && !self.has_modifier(*b, modifiers::SHAKE_KIND));
+        bones.retain(|b| !self.scene.bones[*b].kind.is_hidden() && !self.has_modifier(*b, modifiers::SHAKE_KIND));
         if !bones.is_empty() {
             self.edit_rig("Add Shake", |scene, _| {
                 for bone in bones {
@@ -1888,6 +1894,57 @@ impl KayeApp {
                 }
             }
         });
+    }
+
+    /// Adds one of the modifiers in `movers.rs` to a bone, a control, a camera or a shape, and to
+    /// everything else that's selected and can have one.
+    pub fn add_mover(&mut self, bone: BoneId, kind: u8) {
+        let mut bones = self.controlled_bones();
+        if !bones.contains(&bone) {
+            bones = vec![bone];
+        }
+        bones.retain(|b| crate::movers::fits(kind, self.scene.bones[*b].kind) && !self.has_modifier(*b, kind));
+        if !bones.is_empty() {
+            self.edit_rig(&format!("Add {}", crate::movers::label(kind)), |scene, _| {
+                for bone in bones {
+                    crate::movers::add(scene, bone, kind);
+                }
+            });
+        }
+        self.props_tab = PropsTab::Modifiers;
+    }
+
+    /// Changes one of those as it's dragged, along with the same kind on everything else that's
+    /// selected.
+    pub fn touch_movers(&mut self, bone: BoneId, kind: u8, change: impl Fn(&mut crate::movers::Does)) {
+        let picked = self.controlled_bones();
+        self.touch_rig(&format!("Change {}", crate::movers::label(kind)), |scene| {
+            for modifier in scene.modifiers.iter_mut().filter(|m| m.kind.index() == kind && (m.bone == bone || picked.contains(&m.bone))) {
+                if let ModifierKind::Mover(mover) = &mut modifier.kind {
+                    change(&mut mover.does);
+                }
+            }
+        });
+    }
+
+    pub fn add_camera_effect(&mut self, camera: BoneId, effect: crate::camera_effects::CameraEffect) {
+        self.edit_rig(&format!("Add {}", effect.label()), |scene, _| {
+            crate::camera_effects::add(scene, camera, effect);
+        });
+    }
+
+    pub fn remove_camera_effect(&mut self, control: BoneId) {
+        self.edit_rig("Remove effect", |scene, animation| {
+            for gone in crate::camera_effects::remove(scene, control) {
+                animation.forget_gone(scene, gone);
+            }
+        });
+    }
+
+    /// What the camera being looked through does to the picture.
+    pub fn camera_look(&self) -> crate::camera_effects::Look {
+        let through = self.active_camera().filter(|_| self.camera.through.is_some());
+        through.map_or_else(Default::default, |camera| crate::camera_effects::look(&self.scene, camera))
     }
 
     /// Shows a motion path for every selected bone.
@@ -2375,7 +2432,7 @@ impl KayeApp {
             // A tall viewport shows the frame shorter than itself, so the view has to
             // open up for the frame to keep the camera's true field of view.
             let frame_height = (rect.width() / self.camera_view.shape.ratio()).min(rect.height()).max(1.0);
-            let tan = (bone.value.clamp(1.0, 120.0).to_radians() * 0.5).tan() * rect.height() / frame_height;
+            let tan = (crate::movers::fov(&self.scene, camera).to_radians() * 0.5).tan() * rect.height() / frame_height;
             ThroughView { frame: bone.frame, fov: tan.atan() * 2.0 }
         });
     }
@@ -3838,7 +3895,7 @@ impl KayeApp {
         }
         if let Some(rig) = self.movable_rig() {
             self.start_rig_session(rig, op, None, true, mouse);
-        } else if let Some(bone) = self.selected_bone().filter(|b| !modifiers::locked_by_ik(&self.scene, *b) && self.scene.bones[*b].kind != BoneKind::Shake) {
+        } else if let Some(bone) = self.selected_bone().filter(|b| !modifiers::locked_by_ik(&self.scene, *b) && !self.scene.bones[*b].kind.is_hidden()) {
             self.start_session(bone, op, None, true, mouse);
         }
     }

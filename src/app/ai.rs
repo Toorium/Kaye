@@ -15,7 +15,6 @@ use crate::camera::{OrbitCamera, ThroughView};
 use crate::export::Pack;
 use crate::mcp::listener::{Call, Listener, Reply};
 use crate::mcp::tools::{self, Framing, Kind, Outcome, Pick, Picture, View, ViewChange, Window};
-use crate::scene::MAX_FOV;
 use crate::settings::Shading;
 use crate::posing;
 use crate::project;
@@ -429,7 +428,7 @@ fn picture_camera(app: &KayeApp, picture: &Picture) -> OrbitCamera {
         View::Current => return camera,
         View::Camera(lens) => {
             let bone = &app.scene.bones[lens];
-            camera.through = Some(ThroughView { frame: bone.frame, fov: bone.value.clamp(1.0, MAX_FOV).to_radians() });
+            camera.through = Some(ThroughView { frame: bone.frame, fov: crate::movers::fov(&app.scene, lens).to_radians() });
             return camera;
         }
         View::Preset(preset) => preset.angles(),
@@ -466,7 +465,8 @@ fn take_picture(app: &mut KayeApp, render_state: Option<&egui_wgpu::RenderState>
         std::mem::swap(&mut app.scene, scene);
     }
     let camera = picture_camera(app, picture);
-    let input = viewport::picture_frame(app, &camera, picture_size(app, picture));
+    let look = if let View::Camera(lens) = picture.view { crate::camera_effects::look(&app.scene, lens) } else { app.camera_look() };
+    let input = viewport::picture_frame(app, &camera, look, picture_size(app, picture));
     if let Some(scene) = &mut posed {
         std::mem::swap(&mut app.scene, scene);
     }

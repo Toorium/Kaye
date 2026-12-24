@@ -298,7 +298,7 @@ fn a_shake_goes_on_a_limb_a_target_or_a_camera() {
     said(&mut ws, "add_object", json!({ "kind": "camera", "name": "Shot" }));
     let text = said(&mut ws, "add_modifier", json!({ "rig": "Shot", "kind": "shake", "roughness": 0.9 }));
     assert_eq!(text, "Added Shake to Shot, roughness 0.9.");
-    assert!(refused(&mut ws, "add_modifier", json!({ "rig": "Shot", "kind": "spring" })).contains("modifiers go on joints"));
+    assert!(refused(&mut ws, "add_modifier", json!({ "rig": "Shot", "kind": "spring" })).contains("modifiers like that go on joints"));
     assert!(refused(&mut ws, "set_modifier", json!({ "rig": "Shot", "kind": "shake", "speed": 90 })).contains("speed"));
     let text = said(&mut ws, "bake_modifiers", json!({ "rig": "Shot" }));
     assert!(text.starts_with("Baked 1 modifier on Shot"), "{text}");
