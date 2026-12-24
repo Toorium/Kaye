@@ -236,6 +236,7 @@ fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Fr
         app.camera.zoom(1.0 / pinch);
     }
 
+    fly(app, &ctx, &response, delta, dt);
     app.sync_camera_view(rect);
     camera_input(app, &response, delta, modifiers, scroll, hovered, rect, mouse);
     if app.camera.tick(dt) {
@@ -304,6 +305,46 @@ fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Fr
         import_button(app, ui, rect);
     }
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0, theme::active_panel()), egui::StrokeKind::Inside);
+}
+
+/// Flies the view while the right mouse button is held, as Roblox Studio's camera does.
+fn fly(app: &mut KayeApp, ctx: &egui::Context, response: &egui::Response, delta: egui::Vec2, dt: f32) {
+    let (pressed, held, slow) = ctx.input(|i| (i.pointer.secondary_pressed(), i.pointer.secondary_down(), i.modifiers.shift));
+    if !held {
+        app.flying = None;
+        return;
+    }
+    // A right click during a drag cancels it, so it isn't for flying.
+    let busy = app.session.is_some() || app.breakdown.is_some() || app.view.placing_point.is_some() || app.holds_path() || app.box_select.is_some();
+    if pressed && response.hovered() && app.settings.navigation.fly && !busy {
+        app.flying = Some(0.0);
+        // W A S D would go into a field that still had the keyboard.
+        ctx.memory_mut(|m| {
+            if let Some(field) = m.focused() {
+                m.surrender_focus(field);
+            }
+        });
+    }
+    let Some(looked) = app.flying else {
+        return;
+    };
+    let keys = &app.settings.keys;
+    let way = |action: Action| if ctx.input(|i| i.key_down(keys.get(action).key)) { 1.0 } else { 0.0 };
+    let way = Vec3::new(way(Action::FlyRight) - way(Action::FlyLeft), way(Action::FlyUp) - way(Action::FlyDown), way(Action::FlyBack) - way(Action::FlyForward));
+    let speed = app.settings.navigation.fly_speed * if slow { 0.25 } else { 1.0 };
+    let travel = way.normalize_or_zero() * speed * dt.min(0.1);
+    let look = delta * app.settings.navigation.orbit_speed;
+    let looked = looked + delta.length();
+    app.flying = Some(looked);
+    // Until it's more than a click, the view keeps still, so the menu opens on what's there.
+    if way == Vec3::ZERO && looked < 6.0 {
+        return;
+    }
+    app.suppress_menu = true;
+    app.camera_view.through = false;
+    app.camera.through = None;
+    app.camera.fly(look, travel);
+    ctx.request_repaint();
 }
 
 #[allow(clippy::too_many_arguments)]

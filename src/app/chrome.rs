@@ -486,9 +486,20 @@ fn edit_menu(app: &mut KayeApp, ui: &mut Ui) {
         if item(ui, "Paste Pose", &app.key_text(Action::PastePose), !app.pose_clipboard.is_empty()) {
             app.paste_pose();
         }
-        let can_paste = if app.pasting_keys { !app.key_clipboard.is_empty() } else { !app.pose_clipboard.is_empty() };
+        let can_paste = if app.copied == super::Copied::Keys { !app.key_clipboard.is_empty() } else { !app.pose_clipboard.is_empty() };
         if item(ui, "Paste Mirrored", &app.key_text(Action::PasteMirrored), can_paste) {
             app.paste_mirrored();
+        }
+        ui.separator();
+        let rigs = app.picked_rigs();
+        if item(ui, "Copy Rig", "", !rigs.is_empty()) {
+            app.copy_rigs(ui.ctx(), &rigs);
+        }
+        if item(ui, "Paste Rig", "", app.can_paste_rigs()) {
+            app.paste_rigs(app.selected_folder());
+        }
+        if item(ui, "Duplicate Rig", "", !rigs.is_empty()) {
+            app.duplicate_rigs(&rigs);
         }
         ui.separator();
         if item(ui, "Delete", &app.key_text(Action::Delete), app.selection != Selection::None) {
@@ -597,7 +608,11 @@ pub fn view_menu(app: &mut KayeApp, ui: &mut Ui) {
             }
         }
         ui.separator();
-        switch(ui, true, &mut app.camera.ortho, "Orthographic");
+        let mut ortho = app.camera.ortho;
+        switch(ui, true, &mut ortho, "Orthographic");
+        if ortho != app.camera.ortho {
+            app.camera.set_ortho(ortho);
+        }
         let has_camera = app.active_camera().is_some();
         if item(ui, "Camera View", &app.key_text(Action::CameraView), has_camera) {
             app.toggle_camera_view();

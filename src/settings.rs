@@ -301,6 +301,12 @@ pub struct NavigationSettings {
     pub smooth_views: bool,
     pub view_speed: f32,
     pub alt_left_orbit: bool,
+    /// The six side views are Orthographic while they last.
+    pub auto_ortho: bool,
+    /// Holding the right mouse button flies the view with W A S D, as in Roblox Studio.
+    pub fly: bool,
+    /// Studs a second.
+    pub fly_speed: f32,
 }
 
 impl Default for NavigationSettings {
@@ -316,6 +322,9 @@ impl Default for NavigationSettings {
             smooth_views: true,
             view_speed: 1.0,
             alt_left_orbit: true,
+            auto_ortho: true,
+            fly: false,
+            fly_speed: 20.0,
         }
     }
 }
@@ -740,6 +749,12 @@ actions! {
     Fullscreen: "View", "Fullscreen", "F11", false;
     ToggleSnap: "View", "Snapping", "Shift+Tab", false;
     Graph3d: "View", "3D Graph", "Shift+G", false;
+    FlyForward: "WASD Camera", "Forward", "W", false;
+    FlyBack: "WASD Camera", "Back", "S", false;
+    FlyLeft: "WASD Camera", "Left", "A", false;
+    FlyRight: "WASD Camera", "Right", "D", false;
+    FlyUp: "WASD Camera", "Up", "E", false;
+    FlyDown: "WASD Camera", "Down", "Q", false;
     JoinParts: "Rigging", "Join Parts", "Enter", false;
     AddAttachment: "Rigging", "Add Attachment", "Shift+T", false;
 }
@@ -775,14 +790,16 @@ impl KeyMap {
     /// Whether another action in a group active at the same time uses this combo.
     /// Posing keys only run during a drag, and everything else only outside one,
     /// so `X` can mean both Lock X and Delete Keys without clashing. In the same way
-    /// `R` is Key Type over the timeline and Rotate over the 3D view.
+    /// `R` is Key Type over the timeline and Rotate over the 3D view, and flying only listens
+    /// while the right mouse button is held, when nothing else does.
     pub fn conflicts(&self, action: Action) -> bool {
         let combo = self.get(action);
         let modal = |a: Action| matches!(a, Action::AxisX | Action::AxisY | Action::AxisZ | Action::Confirm);
         let apart = |a: Action, b: Action| a == Action::KeyType && matches!(b, Action::Grab | Action::Rotate);
+        let flying = |a: Action| a.section() == Action::FlyForward.section();
         Action::ALL
             .iter()
-            .any(|other| *other != action && self.get(*other) == combo && modal(*other) == modal(action) && !apart(action, *other) && !apart(*other, action))
+            .any(|other| *other != action && flying(*other) == flying(action) && self.get(*other) == combo && modal(*other) == modal(action) && !apart(action, *other) && !apart(*other, action))
     }
 }
 
@@ -814,6 +831,16 @@ mod tests {
         for action in Action::ALL {
             assert!(!keys.conflicts(*action), "{action:?} conflicts");
         }
+    }
+
+    #[test]
+    fn flying_shares_its_keys_only_with_what_waits_for_it() {
+        let mut keys = KeyMap::default();
+        keys.set(Action::FlyUp, KeyCombo::parse("W").unwrap());
+        assert!(keys.conflicts(Action::FlyUp) && keys.conflicts(Action::FlyForward));
+        assert!(!keys.conflicts(Action::ToolMove));
+        let nav = Settings::default().navigation;
+        assert!(nav.auto_ortho && !nav.fly, "Auto Orthographic starts on, and flying off");
     }
 
     #[test]

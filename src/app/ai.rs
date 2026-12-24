@@ -238,7 +238,7 @@ fn view(app: &mut KayeApp, change: &ViewChange) -> String {
         said.push(format!("turned to the {} view", preset.label().to_lowercase()));
     }
     if let Some(ortho) = change.orthographic {
-        app.camera.ortho = ortho;
+        app.camera.set_ortho(ortho);
         said.push(if ortho { "orthographic" } else { "in perspective" }.to_string());
     }
     if let Some(shaded) = change.shaded {

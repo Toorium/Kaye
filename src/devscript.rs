@@ -5,6 +5,7 @@
 //! Set `KAYE_DEV_SCRIPT` to a file of commands, one per line:
 //!   wait <frames>        move <x> <y>       click <x> <y>
 //!   down <l|m|r>         up <l|m|r>         key <Name> [ctrl] [shift] [alt]
+//!   press <Name>         release <Name>     holds a key down in between
 //!   hold <shift|alt|ctrl|none>              scroll <dy>
 //!   drop <file>          shot <file.png>
 //!   copy                 paste              what real Ctrl+C and Ctrl+V arrive as
@@ -167,6 +168,10 @@ impl DevScript {
                 }
                 raw.events.push(Event::ModifiersChanged(self.mods));
                 self.wait = 2;
+            }
+            "press" | "release" => {
+                let key = Key::from_name(parts[1]).expect("unknown key name");
+                raw.events.push(Event::Key { key, physical_key: Some(key), pressed: parts[0] == "press", repeat: false, modifiers: self.mods });
             }
             "type" => raw.events.push(Event::Text(line["type".len()..].trim_start().to_string())),
             "copy" => raw.events.push(Event::Copy),

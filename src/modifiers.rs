@@ -1028,6 +1028,25 @@ fn let_go_of(modifier: &mut Modifier, kept: impl Fn(BoneId) -> bool) {
     }
 }
 
+/// The same modifier on other bones, for a copy of its rig. `bone` and `rig` say where each
+/// one it points at went, and a modifier that can't work without one that went nowhere is
+/// `None`.
+pub(crate) fn moved(modifier: &Modifier, bone: impl Fn(BoneId) -> Option<BoneId>, rig: impl Fn(RigId) -> Option<RigId>) -> Option<Modifier> {
+    let kind = match modifier.kind {
+        ModifierKind::Ik(ik) => ModifierKind::Ik(Ik { target: bone(ik.target)?, pole: ik.pole.and_then(&bone), top: ik.top.and_then(&bone), ..ik }),
+        ModifierKind::LookAt(look) => ModifierKind::LookAt(LookAt { target: bone(look.target)?, ..look }),
+        ModifierKind::Shake(shake) => ModifierKind::Shake(Shake { control: bone(shake.control)?, ..shake }),
+        ModifierKind::Unparent(unparent) => ModifierKind::Unparent(Unparent { anchor: unparent.anchor.and_then(&bone), ..unparent }),
+        ModifierKind::Copy(copy) => ModifierKind::Copy(CopyBone { source: copy.source.and_then(&bone), ..copy }),
+        ModifierKind::Ragdoll(ragdoll) => {
+            let landing: Vec<RigId> = ragdoll.objects.iter().flatten().filter_map(|r| rig(*r)).collect();
+            ModifierKind::Ragdoll(Ragdoll { objects: std::array::from_fn(|i| landing.get(i).copied()), ..ragdoll })
+        }
+        kind @ (ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Spring(_)) => kind,
+    };
+    Some(Modifier { bone: bone(modifier.bone)?, kind, ..*modifier })
+}
+
 /// The modifiers on this rig's bones right now, and the targets and poles they use.
 pub fn setup_of(scene: &Scene, rig: RigId) -> Setup {
     let modifiers = scene.modifiers.iter().filter(|m| scene.bones[m.bone].rig == rig).copied().collect();

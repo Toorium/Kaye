@@ -596,6 +596,7 @@ fn row_menu(app: &mut KayeApp, ui: &mut Ui, kind: &RowKind) {
         RowKind::Folder(f) => {
             new_items(app, ui, Some(*f));
             ui.separator();
+            paste_item(app, ui, Some(*f), String::new());
             if ui.button("Rename").clicked() {
                 app.start_rename(Named::Folder(*f));
                 ui.close();
@@ -611,11 +612,15 @@ fn row_menu(app: &mut KayeApp, ui: &mut Ui, kind: &RowKind) {
             if app.scene.rigs[rig].kind.is_single() {
                 new_items(app, ui, app.scene.rig_folder(rig));
                 ui.separator();
+                copy_items(app, ui, rig);
+                ui.separator();
             }
             super::viewport::bone_menu(app, ui);
         }
         RowKind::Rig(r) => {
             new_items(app, ui, app.scene.rig_folder(*r));
+            ui.separator();
+            copy_items(app, ui, *r);
             ui.separator();
             if ui.button("Insert Keyframes").clicked() {
                 app.insert_key();
@@ -749,6 +754,33 @@ fn new_items(app: &mut KayeApp, ui: &mut Ui, folder: Option<FolderId>) {
             ui.close();
         }
     });
+}
+
+/// Copy, Paste and Duplicate for a whole rig, camera or shape. On one of several that are
+/// picked, they're for all of those.
+fn copy_items(app: &mut KayeApp, ui: &mut Ui, rig: RigId) {
+    let picked = app.picked_rigs();
+    let rigs = if picked.contains(&rig) { picked } else { vec![rig] };
+    let single = app.scene.rigs[rig].kind.is_single();
+    // Ctrl+C on a camera or shape copies its pose, as on any bone.
+    let keys = |action| if single { String::new() } else { app.key_text(action) };
+    let (copy_key, paste_key) = (keys(Action::CopyPose), keys(Action::PastePose));
+    if ui.add(egui::Button::new("Copy").shortcut_text(copy_key)).clicked() {
+        app.copy_rigs(ui.ctx(), &rigs);
+        ui.close();
+    }
+    paste_item(app, ui, app.scene.rig_folder(rig), paste_key);
+    if ui.button("Duplicate").clicked() {
+        app.duplicate_rigs(&rigs);
+        ui.close();
+    }
+}
+
+fn paste_item(app: &mut KayeApp, ui: &mut Ui, folder: Option<FolderId>, shortcut: String) {
+    if ui.add_enabled(app.can_paste_rigs(), egui::Button::new("Paste").shortcut_text(shortcut)).clicked() {
+        app.paste_rigs(folder);
+        ui.close();
+    }
 }
 
 fn delete_row(app: &mut KayeApp, ui: &mut Ui) {

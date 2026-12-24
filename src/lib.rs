@@ -10,6 +10,7 @@ pub mod camera;
 pub mod clothing;
 pub mod curve_animations;
 pub mod dragdrop;
+pub mod duplicate;
 pub mod dynamics;
 #[cfg(feature = "devtools")]
 pub mod devscript;

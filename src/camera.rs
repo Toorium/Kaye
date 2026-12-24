@@ -67,6 +67,10 @@ pub struct OrbitCamera {
     pub roll: f32,
     pub dist: f32,
     pub ortho: bool,
+    /// Front, Back, Left, Right, Top and Bottom turn Orthographic on by themselves.
+    pub auto_ortho: bool,
+    /// One of those did, so orbiting away goes back to perspective.
+    borrowed_ortho: bool,
     /// Orbiting rolls the view over the top with no stop, in place of keeping it upright.
     pub trackball: bool,
     anim: Option<(f32, f32)>,
@@ -88,6 +92,8 @@ impl Default for OrbitCamera {
             roll: 0.0,
             dist: 14.0,
             ortho: false,
+            auto_ortho: true,
+            borrowed_ortho: false,
             trackball: false,
             anim: None,
             preset: None,
@@ -233,9 +239,31 @@ impl OrbitCamera {
         }
     }
 
-    pub fn orbit(&mut self, dx: f32, dy: f32) {
+    /// Turns Orthographic on or off because someone asked, so it stays that way.
+    pub fn set_ortho(&mut self, on: bool) {
+        self.ortho = on;
+        self.borrowed_ortho = false;
+    }
+
+    /// Whether the view is Orthographic for as long as it stays put, and in perspective after.
+    pub fn ortho_is_borrowed(&self) -> bool {
+        self.borrowed_ortho
+    }
+
+    fn leave_preset(&mut self) {
         self.anim = None;
         self.preset = None;
+        if std::mem::take(&mut self.borrowed_ortho) {
+            self.ortho = false;
+        }
+    }
+
+    pub fn orbit(&mut self, dx: f32, dy: f32) {
+        // Pressing the button without moving isn't leaving the view.
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        self.leave_preset();
         let (dx, dy) = (dx * 0.008, dy * 0.008);
         if self.trackball {
             // About the screen's own axes, whichever way up the view is.
@@ -245,6 +273,23 @@ impl OrbitCamera {
         self.roll = 0.0;
         self.yaw -= dx;
         self.pitch = (self.pitch - dy).clamp(-FRAC_PI_2, FRAC_PI_2);
+    }
+
+    /// Flies the view, as Roblox Studio's camera does: `look` is how far the mouse moved, and
+    /// `travel` how far to go right, up and back, in studs along the view's own sides.
+    pub fn fly(&mut self, look: egui::Vec2, travel: Vec3) {
+        if look == egui::Vec2::ZERO && travel == Vec3::ZERO {
+            return;
+        }
+        self.leave_preset();
+        // An orthographic view has nowhere to stand, so there'd be no flying forward in it.
+        self.ortho = false;
+        let eye = self.free_frame().pos;
+        self.roll = 0.0;
+        self.yaw -= look.x * 0.005;
+        self.pitch = (self.pitch - look.y * 0.005).clamp(-FRAC_PI_2, FRAC_PI_2);
+        let rotation = self.free_rotation();
+        self.target = eye + rotation * (travel - Vec3::Z * self.dist);
     }
 
     /// Orbits while keeping `pivot` fixed on screen, rather than the view's center.
@@ -288,6 +333,9 @@ impl OrbitCamera {
         let delta = (yaw - self.yaw).rem_euclid(TAU);
         let yaw = if delta > PI { self.yaw + delta - TAU } else { self.yaw + delta };
         self.preset = Some(preset);
+        if self.auto_ortho && !self.ortho {
+            (self.ortho, self.borrowed_ortho) = (true, true);
+        }
         if self.smooth_views {
             self.anim = Some((yaw, pitch));
         } else {
@@ -355,6 +403,51 @@ mod tests {
         assert!(camera.right().y.abs() < 1e-5);
         camera.orbit(0.0, 10_000.0);
         assert_eq!(camera.pitch, -FRAC_PI_2);
+    }
+
+    #[test]
+    fn a_side_view_is_orthographic_until_orbiting_away() {
+        let mut camera = OrbitCamera::default();
+        camera.set_preset(ViewPreset::Front);
+        assert!(camera.ortho && camera.ortho_is_borrowed());
+        camera.set_preset(ViewPreset::Top);
+        // Pressing the middle button without moving isn't leaving.
+        camera.orbit(0.0, 0.0);
+        assert!(camera.ortho && camera.preset == Some(ViewPreset::Top));
+        camera.orbit(5.0, 0.0);
+        assert!(!camera.ortho && camera.preset.is_none());
+        // Orthographic turned on by hand stays on.
+        camera.set_ortho(true);
+        camera.set_preset(ViewPreset::Left);
+        camera.orbit(5.0, 0.0);
+        assert!(camera.ortho);
+        // Turned on by hand while looking from the side counts as well.
+        camera.set_ortho(false);
+        camera.set_preset(ViewPreset::Left);
+        camera.set_ortho(true);
+        camera.orbit(5.0, 0.0);
+        assert!(camera.ortho);
+        // And with the setting off, a side view leaves it alone.
+        let mut camera = OrbitCamera { auto_ortho: false, ..Default::default() };
+        camera.set_preset(ViewPreset::Front);
+        assert!(!camera.ortho);
+    }
+
+    #[test]
+    fn flying_looks_around_from_one_spot_and_goes_where_it_looks() {
+        let mut camera = OrbitCamera { smooth_views: false, ..Default::default() };
+        let eye = camera.eye();
+        camera.fly(egui::vec2(200.0, -80.0), Vec3::ZERO);
+        assert!(camera.eye().distance(eye) < 1e-3, "looking around doesn't move");
+        let ahead = -camera.to_camera();
+        camera.fly(egui::Vec2::ZERO, Vec3::NEG_Z * 10.0);
+        assert!(camera.eye().distance(eye + ahead * 10.0) < 1e-3);
+        camera.set_preset(ViewPreset::Front);
+        camera.fly(egui::Vec2::ZERO, Vec3::X);
+        assert!(!camera.ortho, "flying leaves an orthographic view");
+        camera.set_ortho(true);
+        camera.fly(egui::Vec2::ZERO, Vec3::X);
+        assert!(!camera.ortho);
     }
 
     #[test]

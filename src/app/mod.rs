@@ -332,6 +332,14 @@ impl Drop for LoadGuard {
     }
 }
 
+/// What Ctrl+C took last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Copied {
+    Pose,
+    Keys,
+    Rigs,
+}
+
 pub struct KayeApp {
     pub scene: Scene,
     pub selection: Selection,
@@ -447,8 +455,14 @@ pub struct KayeApp {
     pub pose_clipboard: PoseCopy,
     /// The last keys copied, with Ctrl+C or from a menu.
     pub key_clipboard: KeyCopy,
-    /// Keys were copied after the last pose, so they're what Ctrl+V pastes.
-    pasting_keys: bool,
+    /// The last rigs copied, and which project they came from by `project_number`.
+    rig_clipboard: Option<(crate::duplicate::RigCopy, u64)>,
+    /// Goes up with every project opened or started.
+    project_number: u64,
+    /// What was copied last, which is what Ctrl+V pastes.
+    pub(crate) copied: Copied,
+    /// The right mouse button is held to fly the view, and how far the mouse has gone since.
+    pub(crate) flying: Option<f32>,
     /// The timeline's selection last frame, for telling when it changes.
     keys_seen: HashSet<(BoneId, i32)>,
     /// The timeline's selection as this frame began, which is what an edit made this
@@ -618,7 +632,10 @@ impl KayeApp {
             panel_edit: None,
             pose_clipboard: PoseCopy::new(),
             key_clipboard: KeyCopy::new(),
-            pasting_keys: false,
+            rig_clipboard: None,
+            project_number: 0,
+            copied: Copied::Pose,
+            flying: None,
             keys_seen: HashSet::new(),
             keys_at_frame_start: HashSet::new(),
             keys_picked_last: false,
@@ -1359,10 +1376,77 @@ impl KayeApp {
         let bones = self.key_targets();
         if !bones.is_empty() {
             self.pose_clipboard = posing::copy_pose(&self.scene, &bones);
-            self.pasting_keys = false;
+            self.copied = Copied::Pose;
             // egui only reports Ctrl+V while there's text to paste, so this has to leave some.
             ctx.copy_text(format!("Kaye pose: {} bones", bones.len()));
         }
+    }
+
+    /// The rigs, cameras and shapes picked whole.
+    pub fn picked_rigs(&self) -> Vec<RigId> {
+        let main = if let Selection::Rig(rig) = self.selection { Some(rig) } else { None };
+        main.into_iter().chain(self.extra_rigs.iter().copied().filter(|r| Some(*r) != main)).collect()
+    }
+
+    pub fn copy_rigs(&mut self, ctx: &egui::Context, rigs: &[RigId]) {
+        let copy = crate::duplicate::copy(&self.scene, &self.animation, rigs);
+        // egui only reports Ctrl+V while there's text to paste, so this has to leave some.
+        ctx.copy_text(format!("Kaye rigs: {}", copy.len()));
+        self.rig_clipboard = Some((copy, self.project_number));
+        self.copied = Copied::Rigs;
+    }
+
+    pub fn can_paste_rigs(&self) -> bool {
+        self.rig_clipboard.as_ref().is_some_and(|(copy, _)| !copy.is_empty())
+    }
+
+    /// Pastes the copied rigs beside what's there, with their animations and modifiers.
+    pub fn paste_rigs(&mut self, folder: Option<FolderId>) {
+        if let Some((copy, project)) = self.rig_clipboard.take() {
+            self.add_copies(if copy.len() > 1 { "Paste rigs" } else { "Paste rig" }, &copy, project == self.project_number, folder);
+            self.rig_clipboard = Some((copy, project));
+        }
+    }
+
+    pub fn duplicate_rigs(&mut self, rigs: &[RigId]) {
+        let copy = crate::duplicate::copy(&self.scene, &self.animation, rigs);
+        self.add_copies(if copy.len() > 1 { "Duplicate rigs" } else { "Duplicate rig" }, &copy, true, None);
+    }
+
+    fn add_copies(&mut self, label: &str, copy: &crate::duplicate::RigCopy, same_project: bool, folder: Option<FolderId>) {
+        if copy.is_empty() {
+            return;
+        }
+        self.pause();
+        // Beside everything else, at the height it was, so it can be seen as a copy. Into an
+        // empty scene it goes where it stood.
+        let shift = match copy.bounds().filter(|_| self.scene.bounds(None).is_some()) {
+            Some((min, max)) => (self.spawn_spot(max - min).pos - (min + max) * 0.5) * glam::Vec3::new(1.0, 0.0, 1.0),
+            None => glam::Vec3::ZERO,
+        };
+        let mut added = Vec::new();
+        self.edit_rig(label, |scene, animation| {
+            added = copy.paste(scene, animation, shift, same_project);
+            if folder.is_some() {
+                for rig in &added {
+                    scene.rigs[*rig].folder = folder;
+                }
+            }
+        });
+        if let Some(folder) = folder {
+            self.collapsed.remove(&RowKey::Folder(folder));
+        }
+        let selection = |rig: RigId| {
+            let details = &self.scene.rigs[rig];
+            let object = details.bones.iter().copied().find(|b| !self.scene.bones[*b].kind.is_control());
+            object.filter(|_| details.kind.is_single()).map_or(Selection::Rig(rig), Selection::Bone)
+        };
+        let selections: Vec<Selection> = added.iter().map(|r| selection(*r)).collect();
+        self.select(selections[0]);
+        for selection in &selections[1..] {
+            self.toggle(*selection);
+        }
+        self.scroll_to_selection = true;
     }
 
     pub fn paste_pose(&mut self) {
@@ -1382,7 +1466,7 @@ impl KayeApp {
     pub fn copy_keys(&mut self, ctx: &egui::Context) {
         let keys: Vec<KeyId> = self.timeline.selected.iter().copied().collect();
         self.key_clipboard = posing::copy_keys(&self.scene, &self.animation, &keys);
-        self.pasting_keys = true;
+        self.copied = Copied::Keys;
         // egui only reports Ctrl+V while there's text to paste, so this has to leave some.
         ctx.copy_text(format!("Kaye keys: {}", keys.len()));
     }
@@ -1399,7 +1483,7 @@ impl KayeApp {
 
     /// Pastes what was copied last, pose or keys, mirrored onto the other side of the rig.
     pub fn paste_mirrored(&mut self) {
-        if self.pasting_keys {
+        if self.copied == Copied::Keys {
             self.paste_keys_mirrored();
         } else {
             self.paste_pose_mirrored();
@@ -1986,7 +2070,7 @@ impl KayeApp {
 
     /// The folder something new goes in: the one selected, as Roblox Studio inserts into
     /// what's selected.
-    fn selected_folder(&self) -> Option<FolderId> {
+    pub(crate) fn selected_folder(&self) -> Option<FolderId> {
         match self.selection {
             Selection::Folder(f) => Some(f),
             _ => None,
@@ -2777,7 +2861,8 @@ impl KayeApp {
             pitch: self.camera.pitch,
             roll: self.camera.roll,
             dist: self.camera.dist,
-            ortho: self.camera.ortho,
+            // One a side view turned on goes with that view, which isn't saved.
+            ortho: self.camera.ortho && !self.camera.ortho_is_borrowed(),
             floor_y: self.view.show_grid_floor_y,
             camera: self.camera_view.camera,
             preview: self.camera_view.preview,
@@ -2844,7 +2929,8 @@ impl KayeApp {
         self.camera.pitch = view.pitch;
         self.camera.roll = view.roll;
         self.camera.dist = view.dist;
-        self.camera.ortho = view.ortho;
+        self.camera.preset = None;
+        self.camera.set_ortho(view.ortho);
         self.view.show_grid_floor_y = view.floor_y;
         self.camera_view.camera = view.camera;
         self.camera_view.preview = view.preview;
@@ -2868,6 +2954,7 @@ impl KayeApp {
     }
 
     pub fn new_scene(&mut self) {
+        self.project_number += 1;
         self.counts.set(None);
         self.renaming = None;
         self.asset_parts = None;
@@ -3604,6 +3691,7 @@ impl KayeApp {
         self.camera.fov = s.viewport.field_of_view.to_radians();
         self.camera.trackball = s.navigation.orbit == Orbit::Trackball;
         self.camera.smooth_views = s.navigation.smooth_views;
+        self.camera.auto_ortho = s.navigation.auto_ortho;
         self.camera.view_speed = s.navigation.view_speed;
         self.history.limit = s.system.undo_steps;
         self.animation.smoothing = s.animation.smoothing;
@@ -3678,6 +3766,10 @@ impl KayeApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // W A S D are for flying as long as the right mouse button is held.
+        if self.flying.is_some() {
+            return;
+        }
         if self.escape_field(ctx) {
             return;
         }
@@ -3725,10 +3817,13 @@ impl KayeApp {
         if self.pressed(ctx, Action::AddCamera) {
             self.add_camera();
         }
-        if animating && self.clipboard_shortcut(ctx, Action::CopyPose) {
-            if self.keys_in_focus() {
+        if self.clipboard_shortcut(ctx, Action::CopyPose) {
+            let rigs = self.picked_rigs();
+            if animating && self.keys_in_focus() {
                 self.copy_keys(ctx);
-            } else {
+            } else if !rigs.is_empty() {
+                self.copy_rigs(ctx, &rigs);
+            } else if animating {
                 self.copy_pose(ctx);
             }
         }
@@ -3736,14 +3831,14 @@ impl KayeApp {
         let shift = ctx.input(|i| i.modifiers.shift);
         let mirrored_is_default = self.settings.keys.get(Action::PasteMirrored) == Action::PasteMirrored.default_combo();
         let paste_mirrored = animating && self.pressed(ctx, Action::PasteMirrored);
-        let paste = animating && self.clipboard_shortcut(ctx, Action::PastePose);
+        let paste = (animating || self.copied == Copied::Rigs) && self.clipboard_shortcut(ctx, Action::PastePose);
         if paste_mirrored || (paste && shift && mirrored_is_default) {
             self.paste_mirrored();
         } else if paste {
-            if self.pasting_keys {
-                self.paste_keys();
-            } else {
-                self.paste_pose();
+            match self.copied {
+                Copied::Keys => self.paste_keys(),
+                Copied::Pose => self.paste_pose(),
+                Copied::Rigs => self.paste_rigs(self.selected_folder()),
             }
         }
         if animating && self.pressed(ctx, Action::MirrorPose) {
@@ -3929,7 +4024,7 @@ impl KayeApp {
             }
         }
         if self.pressed(ctx, Action::ToggleOrtho) {
-            self.camera.ortho = !self.camera.ortho;
+            self.camera.set_ortho(!self.camera.ortho);
         }
         if self.pressed(ctx, Action::ToggleShading) {
             self.toggle_shading();

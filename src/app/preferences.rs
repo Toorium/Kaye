@@ -463,8 +463,12 @@ fn navigation(app: &mut KayeApp, ui: &mut Ui) {
     toggle(ui, "Invert Zoom", &mut s.invert_zoom);
     toggle(ui, "Zoom to Mouse Position", &mut s.zoom_to_mouse);
     heading(ui, "View Changes");
+    toggle(ui, "Auto Orthographic", &mut s.auto_ortho);
     toggle(ui, "Smooth View", &mut s.smooth_views);
     slider(ui, "Speed", &mut s.view_speed, 0.25..=3.0, "");
+    heading(ui, "WASD Camera");
+    toggle(ui, "Hold Right Mouse to Fly", &mut s.fly);
+    slider(ui, "Fly Speed", &mut s.fly_speed, 1.0..=200.0, " studs/s");
     if reset(ui) {
         *s = NavigationSettings::default();
     }
