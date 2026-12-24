@@ -1189,7 +1189,7 @@ fn shape_section(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
         for (i, axis) in ["Size X", "Size Y", "Size Z"].into_iter().enumerate() {
             let field = channel_field(&mut size[i], 0.05).range(0.05..=2048.0);
             if channel_row(ui, axis, field, None).0.changed() {
-                app.touch_rig("Change shape", |scene| scene.parts[part].size = Vec3::from_array(size));
+                app.touch_rig("Change shape", |scene| crate::scale::set_part_size(scene, part, Vec3::from_array(size)));
             }
         }
         channel_gap(ui);
@@ -1253,9 +1253,17 @@ fn asset_label(asset: Option<&str>) -> &str {
 fn part_properties(app: &mut KayeApp, ui: &mut Ui, id: PartId) {
     let part = &app.scene.parts[id];
     title_row(ui, &part.name, &part.class, |_| {});
-    let s = part.size;
+    let mut size = part.size.to_array();
+    section(ui, "Size", |ui| {
+        for (i, axis) in ["Size X", "Size Y", "Size Z"].into_iter().enumerate() {
+            let field = channel_field(&mut size[i], 0.05).range(crate::scale::SIZES);
+            if channel_row(ui, axis, field, None).0.changed() {
+                app.touch_rig("Scale part", |scene| crate::scale::set_part_size(scene, id, Vec3::from_array(size)));
+            }
+        }
+    });
+    let part = &app.scene.parts[id];
     section(ui, "Part", |ui| {
-        info(ui, "Size", &format!("{:.2}, {:.2}, {:.2}", s.x, s.y, s.z));
         info(ui, "Material", part.material.label());
         if !part.decals.is_empty() {
             info(ui, "Decals", &part.decals.len().to_string());
@@ -1324,6 +1332,14 @@ fn rig_properties(app: &mut KayeApp, ui: &mut Ui, id: RigId) {
         app.apply_poses("Clear rig pose", poses);
     }
     placement_section(app, ui, id);
+    section(ui, "Scale", |ui| {
+        let was = app.scene.rigs[id].scale;
+        let mut scale = was;
+        let field = channel_field(&mut scale, 0.01).range(crate::scale::LEAST..=crate::scale::MOST);
+        if channel_row(ui, "Scale", field, None).0.changed() {
+            app.touch_scale(id, scale);
+        }
+    });
 }
 
 /// Where the whole rig stands. It's an undo step, and it stays out of the animation.

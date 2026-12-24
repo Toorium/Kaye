@@ -31,6 +31,7 @@ icons! {
     Select => "cursor",
     Move => "arrows-out-cardinal",
     Rotate => "arrow-clockwise",
+    Scale => "scale",
     Bone => "bone",
     Rig => "person-arms-spread",
     Part => "cube",

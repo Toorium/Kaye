@@ -420,7 +420,7 @@ fn on_step(value: f32, step: f32) -> bool {
 
 #[test]
 fn snapping_moves_in_whole_steps() {
-    let snap = Snap { step_move: Some(0.5), step_rotate: None };
+    let snap = Snap { step_move: Some(0.5), step_rotate: None, ..Snap::default() };
     for lock in [None, Some(AxisLock { axis: 0, space: Space::Global })] {
         let (before, after) = snapped_drag(snap, OpKind::Move, lock);
         let moved = after.pos - before.pos;
@@ -431,7 +431,7 @@ fn snapping_moves_in_whole_steps() {
 
 #[test]
 fn snapping_turns_in_whole_steps() {
-    let snap = Snap { step_move: None, step_rotate: Some(15f32.to_radians()) };
+    let snap = Snap { step_move: None, step_rotate: Some(15f32.to_radians()), ..Snap::default() };
     let (before, after) = snapped_drag(snap, OpKind::Rotate, None);
     let degrees = turn(before, after).to_degrees();
     assert!(degrees > 10.0, "the drag turned the bone {degrees}");

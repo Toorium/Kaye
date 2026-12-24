@@ -240,6 +240,8 @@ pub struct AnimationSettings {
     pub tick_spacing: f32,
     pub key_size: f32,
     pub allow_negative_frames: bool,
+    /// The animation ends on its last key, and the end follows as keys come and go.
+    pub smart_timeline: bool,
     pub default_fps: f32,
     pub default_end: i32,
     pub looping: bool,
@@ -273,6 +275,7 @@ impl Default for AnimationSettings {
             tick_spacing: 80.0,
             key_size: 6.0,
             allow_negative_frames: false,
+            smart_timeline: false,
             default_fps: 30.0,
             default_end: 120,
             looping: true,
@@ -703,8 +706,10 @@ actions! {
     ToolSelect: "Tools", "Select Tool", "Q", false;
     ToolMove: "Tools", "Move Tool", "W", false;
     ToolRotate: "Tools", "Rotate Tool", "E", false;
+    ToolScale: "Tools", "Scale Tool", "T", false;
     Grab: "Posing", "Grab", "G", false;
     Rotate: "Posing", "Rotate, Free Rotate", "R", false;
+    Scale: "Posing", "Scale", "S", false;
     AxisX: "Posing", "Lock X", "X", false;
     AxisY: "Posing", "Lock Y", "Y", false;
     AxisZ: "Posing", "Lock Z", "Z", false;
@@ -790,12 +795,15 @@ impl KeyMap {
     /// Whether another action in a group active at the same time uses this combo.
     /// Posing keys only run during a drag, and everything else only outside one,
     /// so `X` can mean both Lock X and Delete Keys without clashing. In the same way
-    /// `R` is Key Type over the timeline and Rotate over the 3D view, and flying only listens
+    /// `R` is Key Type over the timeline and Rotate over the 3D view, `S` scales keys or
+    /// what's in the 3D view, whichever was picked last, and flying only listens
     /// while the right mouse button is held, when nothing else does.
     pub fn conflicts(&self, action: Action) -> bool {
         let combo = self.get(action);
         let modal = |a: Action| matches!(a, Action::AxisX | Action::AxisY | Action::AxisZ | Action::Confirm);
-        let apart = |a: Action, b: Action| a == Action::KeyType && matches!(b, Action::Grab | Action::Rotate);
+        let apart = |a: Action, b: Action| {
+            (a == Action::KeyType && matches!(b, Action::Grab | Action::Rotate | Action::Scale)) || (a == Action::ScaleKeys && b == Action::Scale)
+        };
         let flying = |a: Action| a.section() == Action::FlyForward.section();
         Action::ALL
             .iter()

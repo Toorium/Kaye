@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::animation::{Animation, KeyId};
+use crate::animation::{Animation, FrameNumber, KeyId};
 use crate::math::Xf;
 use crate::scene::{BoneId, RigState, Scene};
 use crate::strip::Clips;
@@ -113,6 +113,18 @@ impl History {
         if let Some(pair) = &mut step.keys {
             pair.1 = keys.clone();
         }
+    }
+
+    /// Has the newest step leave the animation ending here too, so undoing it puts back the end
+    /// along with the keys that moved it.
+    pub fn end_newest_on(&mut self, end: FrameNumber) {
+        if let Some(pair) = self.undo.last_mut().and_then(|s| s.animation.as_mut()) {
+            pair.1.end = end;
+        }
+    }
+
+    pub fn newest_changed_keys(&self) -> bool {
+        self.undo.last().is_some_and(|s| s.animation.is_some())
     }
 
     /// Undoes the newest step for good, as if it had never been made.

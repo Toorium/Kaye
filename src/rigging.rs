@@ -18,7 +18,7 @@ use rbx_dom_weak::WeakDom;
 use rbx_dom_weak::types::Ref;
 
 use crate::math::Xf;
-use crate::scene::{Attachment, Bone, BoneId, BoneKind, BoneLink, Drive, PartId, RigId, RigKind, Scene};
+use crate::scene::{Attachment, Bone, BoneId, BoneKind, BoneLink, Drive, MeshFit, PartId, RigId, RigKind, Scene};
 
 /// The part that holds this one, through a joint or a weld.
 pub fn holder(scene: &Scene, part: PartId) -> Option<PartId> {
@@ -404,7 +404,7 @@ fn move_constraint_end(dom: &mut WeakDom, constraint: Ref, slot: &str, old: Ref,
 /// as a weld replaced by a new Motor6D, goes too, so the two don't fight.
 pub fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId) -> Result<(), String> {
     use rbx_dom_weak::InstanceBuilder;
-    use rbx_dom_weak::types::Variant;
+    use rbx_dom_weak::types::{Variant, Vector3};
     use ustr::ustr;
 
     use crate::export::cframe;
@@ -419,6 +419,14 @@ pub fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId) -> Result<(), St
     let rest = scene.rest_pose();
     let mut doomed: Vec<Ref> = Vec::new();
 
+    let by = scene.rigs[rig].scale;
+    if by != 1.0 {
+        let root = ours.iter().position(|p| scene.parts[*p].drive == Drive::Root).unwrap_or(0);
+        let was = parts.get(root).and_then(|r| crate::import::cframe_prop(dom.get_by_ref(*r)?, "CFrame"));
+        let moved = was.map_or(glam::Vec3::ZERO, |was| (scene.rigs[rig].placement.inverse() * rest.parts[ours[root]]).pos - was.pos * by);
+        crate::scale::scale_model(dom, by, moved);
+    }
+
     for (index, &part) in ours.iter().enumerate() {
         // Gone with what held it counts too, as Kaye hides those, so nothing is left
         // welded to a part that isn't there.
@@ -426,6 +434,17 @@ pub fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId) -> Result<(), St
             doomed.push(parts[index]);
         } else if let Some(inst) = dom.get_by_ref_mut(parts[index]) {
             inst.properties.insert(ustr("CFrame"), Variant::CFrame(cframe(rest.parts[part])));
+            let vector = |v: glam::Vec3| Variant::Vector3(Vector3::new(v.x, v.y, v.z));
+            inst.properties.insert(ustr("Size"), vector(scene.parts[part].size));
+            let meshes: Vec<Ref> = inst.children().to_vec();
+            // A mesh with a file goes by its own scale, so scaling its part changed that.
+            if let MeshFit::Scaled { scale, offset } = scene.parts[part].mesh_fit {
+                let mesh = meshes.into_iter().find(|m| dom.get_by_ref(*m).is_some_and(|m| matches!(m.class.as_str(), "SpecialMesh" | "FileMesh")));
+                if let Some(mesh) = mesh.and_then(|m| dom.get_by_ref_mut(m)) {
+                    mesh.properties.insert(ustr("Scale"), vector(scale));
+                    mesh.properties.insert(ustr("Offset"), vector(offset));
+                }
+            }
         }
     }
 

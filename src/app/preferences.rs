@@ -432,6 +432,7 @@ fn animation(app: &mut KayeApp, ui: &mut Ui) {
     slider(ui, "Minimum Grid Spacing", &mut s.tick_spacing, 24.0..=120.0, "");
     slider(ui, "Keyframe Size", &mut s.key_size, 3.0..=9.0, "");
     toggle(ui, "Allow Negative Frames", &mut s.allow_negative_frames);
+    toggle(ui, "Smart Timeline", &mut s.smart_timeline);
     heading(ui, "Playback");
     slider(ui, "Speed", &mut s.playback_speed, 0.1..=2.0, "x");
     toggle(ui, "Play Every Frame", &mut s.play_every_frame);

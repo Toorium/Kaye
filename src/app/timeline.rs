@@ -450,7 +450,8 @@ fn range_fields(app: &mut KayeApp, ui: &mut Ui) {
         app.touch_range("Frame rate", |a| a.fps = fps.clamp(1, 240) as f32);
     }
     let mut end = app.animation.end;
-    if field(ui, "End", &mut end, 62.0) {
+    let smart = app.settings.animation.smart_timeline;
+    if ui.add_enabled_ui(!smart, |ui| field(ui, "End", &mut end, 62.0)).inner {
         app.touch_range("Set end", |a| a.end = end.min(LAST_FRAME).max(a.start + 1));
     }
     let mut start = app.animation.start;
@@ -1561,7 +1562,7 @@ fn ruler_menu(app: &mut KayeApp, ui: &mut Ui, frame: FrameNumber) {
         app.edit_animation("Set start", |a| a.start = frame);
         ui.close();
     }
-    if ui.add_enabled(frame > app.animation.start, Button::new("Set End Here")).clicked() {
+    if ui.add_enabled(frame > app.animation.start && !app.settings.animation.smart_timeline, Button::new("Set End Here")).clicked() {
         app.edit_animation("Set end", |a| a.end = frame);
         ui.close();
     }

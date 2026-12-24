@@ -254,7 +254,7 @@ const CHARACTER_MESH_PARTS: [&str; 6] = ["Head", "Torso", "Left Arm", "Right Arm
 
 /// The shape a SpecialMesh asks for, if it isn't a file. Ramps and prisms have no
 /// shape of their own here, so they stay blocks.
-fn built_shape(mesh: &Instance) -> Option<BuiltShape> {
+pub(crate) fn built_shape(mesh: &Instance) -> Option<BuiltShape> {
     if mesh.class != "SpecialMesh" {
         return None;
     }
@@ -500,6 +500,7 @@ fn build_rig(dom: &WeakDom, group: &Group, file_name: &str) -> (Scene, Vec<Strin
         prepared: false,
         rigged: false,
         sharp: false,
+        scale: 1.0,
     });
     crate::rigging::prepare(&mut scene, 0);
     (scene, warnings)

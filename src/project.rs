@@ -19,8 +19,9 @@ use crate::modifiers::{Modifier, ModifierKind};
 use crate::scene::{BoneId, BoneKind, BoneLink, BuiltShape, Drive, MeshFit, Scene};
 
 pub const EXTENSION: &str = "kaye";
-/// 2 added a list of animations for each rig, and dropped layers.
-const VERSION: u32 = 3;
+/// 2 added a list of animations for each rig, and dropped layers. 3 added Shake and the top
+/// of a limb under IK. 4 added scaling.
+const VERSION: u32 = 4;
 
 /// Where the view was left, which isn't part of the work itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -104,7 +105,14 @@ fn version_of(scene: &Scene, animation: &Animation) -> u32 {
     let modifiers = scene.modifiers.iter().chain(animation.clips.iter().filter_map(|c| c.setup.as_ref()).flat_map(|s| &s.modifiers));
     // A control that's been deleted is still in the file.
     let controls = scene.bones.iter().any(|b| matches!(b.kind, BoneKind::IkTop | BoneKind::Shake));
-    if controls || modifiers.into_iter().any(newer) { VERSION } else { VERSION - 1 }
+    // An older Kaye would open a scaled rig, and then export it with only some of it scaled.
+    if scene.rigs.iter().any(|r| r.scale != 1.0) {
+        VERSION
+    } else if controls || modifiers.into_iter().any(newer) {
+        3
+    } else {
+        2
+    }
 }
 
 /// Writes a project. The old file is only replaced once the new one is known to open,
@@ -366,6 +374,9 @@ fn check(project: &Project) -> Result<(), String> {
         r.parts.iter().try_for_each(|p| part(*p))?;
         r.bones.iter().chain(r.sets.iter().flat_map(|s| &s.bones)).try_for_each(|b| bone(*b))?;
         r.folder.map_or(Ok(()), folder)?;
+        if !(r.scale > 0.0 && r.scale.is_finite()) {
+            return Err(format!("{}'s scale isn't a usable number", r.name));
+        }
     }
     for (id, f) in scene.folders.iter().enumerate() {
         f.parent.map_or(Ok(()), folder)?;

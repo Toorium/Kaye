@@ -221,7 +221,7 @@ pub fn authored_hip_height(scene: &Scene, rig: RigId) -> f32 {
         .find(|i| i.class == "Humanoid")
         .and_then(|h| crate::import::float_prop(h, "HipHeight"))
         .filter(|h| h.is_finite() && *h > 0.0)
-        .unwrap_or(DEFAULT_HIP_HEIGHT)
+        .map_or(DEFAULT_HIP_HEIGHT, |h| h * scene.rigs[rig].scale)
 }
 
 /// Moves the rig's parts to where it was placed in Kaye. Everything else in a model is

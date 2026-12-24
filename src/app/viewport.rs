@@ -11,7 +11,7 @@ use super::icons::{self, Icon};
 use super::rig_mode::Mode;
 use super::{FrameShape, KayeApp, Selection, ToastKind, breakdown, paths, theme, walking};
 use crate::camera::{ThroughView, ViewPreset};
-use crate::gizmo::{self, GizmoView, Handle, Pivot, Space, axis_colors};
+use crate::gizmo::{self, GizmoView, Handle, OpKind, Pivot, Space, axis_colors};
 use crate::assets::TextureData;
 use crate::clothing::BodyAtlas;
 use crate::math::{Xf, ray_box};
@@ -393,6 +393,11 @@ fn gizmo_view(app: &KayeApp, rect: Rect) -> Option<GizmoView<'_>> {
     let op = app.tool.op()?;
     // The handles sit where a drag turns things around.
     let around = |frame: Xf, places: Vec<Vec3>| Xf::new(frame.rot, app.turns_about(places).unwrap_or(frame.pos));
+    if op == OpKind::Scale {
+        let (moving, _) = app.scalable()?;
+        let frame = moving.frame(&app.scene);
+        return Some(GizmoView { camera: &app.camera, rect, frame, space: Space::Local, op, size: app.settings.viewport.gizmo_size });
+    }
     if app.mode == Mode::Rigging {
         if let Some((moving, others)) = app.rig_moving() {
             return Some(GizmoView {
@@ -468,6 +473,10 @@ fn pose_input(
         app.hover = Selection::None;
         session.snap = snap;
         session.update(&mut app.scene, &app.camera, rect, mouse);
+        app.follow_scale();
+        let Some(session) = &app.session else {
+            return;
+        };
         let modal = session.modal;
         app.move_held_key();
         ctx.request_repaint();
@@ -597,6 +606,9 @@ fn pose_input(
 /// to drag.
 fn start_handle_drag(app: &mut KayeApp, handle: Handle, mouse: Pos2) -> bool {
     let (op, lock) = handle.session_args(app.view.space);
+    if op == OpKind::Scale {
+        return app.start_scale(lock, false, mouse);
+    }
     if app.mode == Mode::Rigging && app.rig_moving().is_some() {
         app.start_rig_item_session(op, lock, false, mouse);
     } else if let Some(rig) = app.movable_rig() {

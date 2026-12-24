@@ -1979,6 +1979,23 @@ impl Animation {
         }
     }
 
+    /// Smart Timeline: ends the animation showing on its last key. One without two keys apart
+    /// has no length to go by, so its end stays. Returns whether the end moved.
+    pub fn end_on_last_key(&mut self, scene: &Scene) -> bool {
+        let Some(rig) = self.shown.and_then(|i| self.clips.get(i)).map(|c| c.rig) else {
+            return false;
+        };
+        let tracks = self.tracks.iter().filter(|(bone, _)| scene.bones.get(**bone).is_some_and(|b| b.rig == rig));
+        let last = tracks.flat_map(|(_, track)| track.keys.iter().map(|k| k.frame)).max();
+        match last.filter(|last| *last > self.start && *last != self.end) {
+            Some(last) => {
+                self.end = last;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The preview range of the animation showing.
     pub fn preview(&self) -> Option<(FrameNumber, FrameNumber)> {
         self.shown.and_then(|i| self.clips.get(i)).and_then(|c| c.preview)

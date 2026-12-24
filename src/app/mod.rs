@@ -17,6 +17,7 @@ pub mod preferences;
 mod publish_popup;
 mod references;
 mod rig_mode;
+mod scaling;
 mod side;
 mod sounds;
 pub mod theme;
@@ -88,6 +89,7 @@ pub enum Tool {
     Select,
     Move,
     Rotate,
+    Scale,
 }
 
 impl Tool {
@@ -96,6 +98,7 @@ impl Tool {
             Tool::Select => None,
             Tool::Move => Some(OpKind::Move),
             Tool::Rotate => Some(OpKind::Rotate),
+            Tool::Scale => Some(OpKind::Scale),
         }
     }
 }
@@ -208,6 +211,8 @@ struct LiveEdit {
     points: (HashSet<graph::Point>, Option<graph::Point>),
     /// The bone whose extra number is changing, which Auto Key may need to key.
     keyed_value: Option<BoneId>,
+    /// Every pose as it was, for an edit that changes poses too.
+    poses: Option<Vec<Xf>>,
 }
 
 /// The field with the keyboard, and what Esc puts back that isn't part of undo.
@@ -463,6 +468,10 @@ pub struct KayeApp {
     pub(crate) copied: Copied,
     /// The right mouse button is held to fly the view, and how far the mouse has gone since.
     pub(crate) flying: Option<f32>,
+    /// What a scale going on started from, so each step is worked out from there.
+    scaling: Option<Box<scaling::Scaling>>,
+    /// The project and how far its history was when Smart Timeline last looked at the end.
+    ended_at: (u64, u64),
     /// The timeline's selection last frame, for telling when it changes.
     keys_seen: HashSet<(BoneId, i32)>,
     /// The timeline's selection as this frame began, which is what an edit made this
@@ -636,6 +645,8 @@ impl KayeApp {
             project_number: 0,
             copied: Copied::Pose,
             flying: None,
+            scaling: None,
+            ended_at: (0, 0),
             keys_seen: HashSet::new(),
             keys_at_frame_start: HashSet::new(),
             keys_picked_last: false,
@@ -1139,6 +1150,7 @@ impl KayeApp {
         crate::gizmo::Snap {
             step_move: v.snap_move.then_some(v.move_step),
             step_rotate: v.snap_rotate.then_some(v.rotate_step.to_radians()),
+            step_scale: Some(0.1),
         }
     }
 
@@ -1568,6 +1580,7 @@ impl KayeApp {
                 keys: self.timeline.selected.clone(),
                 points: (self.timeline.graph.selected.clone(), self.timeline.graph.active),
                 keyed_value: None,
+                poses: None,
             });
         }
     }
@@ -1620,6 +1633,9 @@ impl KayeApp {
             self.put_back(before);
         }
         if let Some(edit) = self.live_edit.take() {
+            for (bone, pose) in self.scene.bones.iter_mut().zip(edit.poses.unwrap_or_default()) {
+                bone.pose = pose;
+            }
             self.put_back(edit.before);
             self.scene.set_clips(edit.clips);
             self.timeline.selected = edit.keys;
@@ -1686,7 +1702,8 @@ impl KayeApp {
         }
         let after = (self.scene.rig_state(), self.animation.clone());
         if after != edit.before {
-            self.history.push_rig(edit.label, edit.before, after);
+            let changes = edit.poses.map_or_else(Vec::new, |poses| self.poses_since(poses, &edit.before.1));
+            self.history.push_all(edit.label, changes, edit.before, after);
             self.history.tag_keys(&edit.keys, &self.timeline.selected);
         }
     }
@@ -2964,6 +2981,7 @@ impl KayeApp {
         self.backed_up = 0;
         self.thumbnail_due = None;
         self.session = None;
+        self.scaling = None;
         self.held_key = None;
         self.hovered_spot = None;
         self.breakdown = None;
@@ -3048,6 +3066,9 @@ impl KayeApp {
         if self.let_go_of_key(true) {
             return;
         }
+        if self.end_scale(true) {
+            return;
+        }
         if let Some(session) = self.session.take() {
             let bone = match session.moving {
                 Moving::Bone(bone) => bone,
@@ -3073,6 +3094,7 @@ impl KayeApp {
                 let label = match session.op {
                     OpKind::Move => "Move bone",
                     OpKind::Rotate => "Rotate bone",
+                    OpKind::Scale => "Scale",
                 };
                 let mut changes = vec![PoseChange {
                     bone,
@@ -3091,6 +3113,9 @@ impl KayeApp {
 
     pub fn cancel_session(&mut self) {
         if self.let_go_of_key(false) {
+            return;
+        }
+        if self.end_scale(false) {
             return;
         }
         if let Some(session) = self.session.take() {
@@ -3176,6 +3201,8 @@ impl KayeApp {
     fn after_history(&mut self) {
         // Undo can turn Individual Animation Properties back on or off.
         self.settings.animation.individual_properties = self.animation.separate;
+        // What's undone had its own end, which is part of putting it back.
+        self.ended_at = (self.project_number, self.history.revision());
         // Undo can bring back a rig that was replaced, whose bones rest elsewhere.
         self.rest_pose.take();
         self.show_frame();
@@ -3258,6 +3285,31 @@ impl KayeApp {
             self.history.push_edit(label, changes, before, self.animation.clone());
         }
         self.prune_selected_keys();
+    }
+
+    /// Smart Timeline: moves the end to the last key after each edit, as part of that edit's
+    /// undo step. Opening a project leaves its end alone, so just looking changes nothing.
+    fn follow_last_key(&mut self) {
+        // A drag holds on to how things were, and makes its step when it's let go.
+        if self.live_edit.is_some() || self.session.is_some() {
+            return;
+        }
+        let now = (self.project_number, self.history.revision());
+        let then = std::mem::replace(&mut self.ended_at, now);
+        let edited = then.0 == now.0 && then != now && self.history.newest_changed_keys();
+        if edited && self.settings.animation.smart_timeline && self.animation.end_on_last_key(&self.scene) {
+            self.history.end_newest_on(self.animation.end);
+            if !self.playing {
+                self.show_frame();
+            }
+        }
+    }
+
+    /// Smart Timeline was just switched on, so the animation showing takes on its end at once.
+    fn start_smart_timeline(&mut self) {
+        let mut ended = self.animation.clone();
+        ended.end_on_last_key(&self.scene);
+        self.edit_animation("Smart Timeline", |a| a.end = ended.end);
     }
 
     pub fn whole_frame(&self) -> i32 {
@@ -3719,6 +3771,9 @@ impl KayeApp {
         if separate != self.animation.separate {
             self.set_separate_animations(separate);
         }
+        if self.settings.animation.smart_timeline && !self.applied.animation.smart_timeline {
+            self.start_smart_timeline();
+        }
         self.sync_settings();
         if smoothing_changed {
             self.show_frame();
@@ -3957,7 +4012,7 @@ impl KayeApp {
             self.mark_preview();
         }
         // Last, since from here on the keyboard is for the amount.
-        if animating && self.pressed(ctx, Action::ScaleKeys) && self.keys_in_focus() {
+        if animating && self.keys_in_focus() && self.pressed(ctx, Action::ScaleKeys) {
             self.scale_selected_keys();
         }
         if animating && self.pressed(ctx, Action::Breakdown) {
@@ -4003,6 +4058,12 @@ impl KayeApp {
         }
         if self.pressed(ctx, Action::Rotate) {
             self.begin_modal(ctx, OpKind::Rotate);
+        }
+        if self.pressed(ctx, Action::Scale) {
+            self.begin_scale(ctx);
+        }
+        if self.pressed(ctx, Action::ToolScale) {
+            self.tool = Tool::Scale;
         }
         if self.pressed(ctx, Action::ToolSelect) {
             self.tool = Tool::Select;
@@ -4246,6 +4307,7 @@ impl eframe::App for KayeApp {
         self.take_thumbnail(&ctx);
         self.apply_settings_changes(&ctx);
         self.settle_live_edit(&ctx);
+        self.follow_last_key();
         self.note_typing(&ctx);
         self.drop_unfocused_keys();
         self.tag_new_steps();

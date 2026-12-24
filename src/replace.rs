@@ -176,7 +176,7 @@ pub fn replace(scene: &mut Scene, animation: &mut Animation, rig: RigId, mut fil
     old.name = name;
     old.parts = new.parts.iter().map(|p| part_of(*p)).collect();
     old.bones = bones;
-    (old.kind, old.prepared, old.rigged) = (new.kind, new.prepared, new.rigged);
+    (old.kind, old.prepared, old.rigged, old.scale) = (new.kind, new.prepared, new.rigged, new.scale);
     old.source_file = std::mem::take(&mut new.source_file);
     (old.shirt, old.pants, old.model) = (new.shirt.take(), new.pants.take(), new.model.take());
 

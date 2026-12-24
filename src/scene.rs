@@ -479,6 +479,18 @@ pub struct Rig {
     /// looks in Kaye, so it's never exported.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sharp: bool,
+    /// How many times as big it's been made since it came in, see `scale.rs`. Everything in it
+    /// has its real size already, so this only says what an export has to scale besides.
+    #[serde(default = "same_size", skip_serializing_if = "is_same_size")]
+    pub scale: f32,
+}
+
+fn same_size() -> f32 {
+    1.0
+}
+
+fn is_same_size(scale: &f32) -> bool {
+    *scale == 1.0
 }
 
 impl Rig {
@@ -553,6 +565,9 @@ pub struct RigState {
     rig_folders: Vec<Option<FolderId>>,
     onions: Vec<Option<OnionSkin>>,
     sharp: Vec<bool>,
+    scales: Vec<f32>,
+    /// What scaling changes about a part: its size, its mesh and its pictures.
+    builds: Vec<(Vec3, MeshFit, Vec<Decal>)>,
     sets: Vec<Vec<SelectionSet>>,
     /// What rigging changes: what holds each part and where it sits in the file,
     drives: Vec<(Drive, Xf, Option<PartId>)>,
@@ -869,6 +884,7 @@ impl Scene {
             prepared: false,
             rigged: false,
             sharp: false,
+            scale: 1.0,
         });
         let id = self.add_control(name, BoneKind::Camera, rig, Xf::IDENTITY, fov);
         self.bones[id].pose = at;
@@ -902,6 +918,7 @@ impl Scene {
             prepared: false,
             rigged: false,
             sharp: false,
+            scale: 1.0,
         });
         let id = self.add_control(name.clone(), BoneKind::Shape, rig, Xf::IDENTITY, 1.0);
         self.bones[id].pose = at;
@@ -1046,6 +1063,8 @@ impl Scene {
             rig_folders: self.rigs.iter().map(|r| r.folder).collect(),
             onions: self.rigs.iter().map(|r| r.onion).collect(),
             sharp: self.rigs.iter().map(|r| r.sharp).collect(),
+            scales: self.rigs.iter().map(|r| r.scale).collect(),
+            builds: self.parts.iter().map(|p| (p.size, p.mesh_fit, p.decals.clone())).collect(),
             sets: self.rigs.iter().map(|r| r.sets.clone()).collect(),
             drives: self.parts.iter().map(|p| (p.drive, p.file_cframe, p.file_parent)).collect(),
             bone_tree: self.bones.iter().map(|b| (b.parent, b.children.clone(), b.name.clone(), b.tail_local, b.link_to_parent_tail)).collect(),
@@ -1094,7 +1113,12 @@ impl Scene {
             rig.folder = state.rig_folders.get(id).copied().flatten();
             rig.onion = state.onions.get(id).copied().flatten();
             rig.sharp = state.sharp.get(id).copied().unwrap_or_default();
+            rig.scale = state.scales.get(id).copied().unwrap_or(1.0);
             rig.sets = state.sets.get(id).cloned().unwrap_or_default();
+        }
+        for (part, (size, fit, decals)) in self.parts.iter_mut().zip(&state.builds) {
+            (part.size, part.mesh_fit) = (*size, *fit);
+            part.decals.clone_from(decals);
         }
         for (part, (drive, file_cframe, file_parent)) in self.parts.iter_mut().zip(&state.drives) {
             (part.drive, part.file_cframe, part.file_parent) = (*drive, *file_cframe, *file_parent);

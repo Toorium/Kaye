@@ -745,7 +745,7 @@ fn tool_at(ui: &mut Ui, rect: Rect, icon: Icon, enabled: bool, tint: Option<Colo
 }
 
 fn drag_tools(app: &KayeApp) -> Vec<ToolButton> {
-    let tools = [(Tool::Select, Icon::Select, Action::ToolSelect), (Tool::Move, Icon::Move, Action::ToolMove), (Tool::Rotate, Icon::Rotate, Action::ToolRotate)];
+    let tools = [(Tool::Select, Icon::Select, Action::ToolSelect), (Tool::Move, Icon::Move, Action::ToolMove), (Tool::Rotate, Icon::Rotate, Action::ToolRotate), (Tool::Scale, Icon::Scale, Action::ToolScale)];
     let button = |(tool, icon, action)| {
         // The current tool is the one button on screen with a full accent fill.
         let highlight = (app.tool == tool).then(|| (theme::accent(), theme::on_accent()));

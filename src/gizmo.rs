@@ -102,6 +102,8 @@ pub struct Snap {
     pub step_move: Option<f32>,
     /// Radians.
     pub step_rotate: Option<f32>,
+    /// A share of the size it was, so 0.1 goes by tenths.
+    pub step_scale: Option<f32>,
 }
 
 fn snap_to(value: f32, step: Option<f32>) -> f32 {
@@ -120,6 +122,9 @@ fn follow(weight: f32) -> f32 {
 pub enum OpKind {
     Move,
     Rotate,
+    /// Works out how much bigger, in `Session::factor`, and leaves the rest to whoever
+    /// started it, since a rig's keys go along.
+    Scale,
 }
 
 /// An axis constraint, kept as an index so it can be shown and toggled.
@@ -220,6 +225,10 @@ pub struct Session {
     pub rig_extras: Vec<(Moving, Xf)>,
     /// The one point everything turns around, or `None` for each thing around itself.
     about: Option<Vec3>,
+    /// How many times as big a scale has made it, along its own sides.
+    pub factor: Vec3,
+    /// Every side scales alike, as a rig's do.
+    uniform: bool,
 }
 
 /// The other selected bones that move along with a dragged one. A bone whose parent is also
@@ -265,6 +274,39 @@ impl Session {
             turned: 0.0,
             rig_extras: Vec::new(),
             about: None,
+            factor: Vec3::ONE,
+            uniform: false,
+        }
+    }
+
+    /// A drag that only works out how much bigger something gets. `uniform` keeps every side
+    /// alike.
+    pub fn for_scale(moving: Moving, frame: Xf, uniform: bool, lock: Option<AxisLock>, modal: bool, mouse: Pos2) -> Self {
+        let mut session = Self::starting(moving, frame, frame, OpKind::Scale, lock, modal, mouse);
+        session.uniform = uniform;
+        session
+    }
+
+    /// As in Blender, how far the mouse is from the middle over how far it was. A handle goes
+    /// by how far along its own line that is.
+    fn scale_by(&self, camera: &OrbitCamera, rect: Rect, mouse: Pos2) -> Vec3 {
+        let center = camera.world_to_screen(self.start_frame.pos, rect).unwrap_or(rect.center());
+        let (start, now) = (self.start_mouse - center, mouse - center);
+        let along = self.lock.filter(|_| !self.modal).and_then(|lock| {
+            let tip = self.start_frame.pos + self.axis_dir(lock) * camera.world_per_point(self.start_frame.pos, rect) * MOVE_LENGTH;
+            let dir = (camera.world_to_screen(tip, rect)? - center).normalized();
+            (start.dot(dir) > 1.0).then(|| now.dot(dir) / start.dot(dir))
+        });
+        // Beginning right on the middle would have the smallest move make it enormous.
+        let ratio = along.unwrap_or_else(|| now.length() / start.length().max(12.0));
+        let ratio = snap_to(ratio, self.snap.step_scale).clamp(crate::scale::LEAST, crate::scale::MOST);
+        match self.lock.filter(|_| !self.uniform) {
+            Some(lock) => {
+                let mut by = Vec3::ONE;
+                by[lock.axis] = ratio;
+                by
+            }
+            None => Vec3::splat(ratio),
         }
     }
 
@@ -305,6 +347,11 @@ impl Session {
 
     /// Applies the current mouse position to the bone.
     pub fn update(&mut self, scene: &mut Scene, camera: &OrbitCamera, rect: Rect, mouse: Pos2) {
+        if self.op == OpKind::Scale {
+            self.last_mouse = mouse;
+            self.factor = self.scale_by(camera, rect, mouse);
+            return;
+        }
         let pivot = self.pivot();
         let turned = |turn: Quat| Xf::new((turn * self.start_frame.rot).normalize(), pivot + turn * (self.start_frame.pos - pivot));
         let frame = match self.op {
@@ -375,6 +422,7 @@ impl Session {
                 };
                 turned(Quat::from_axis_angle(axis, self.turned * sign))
             }
+            OpKind::Scale => return,
         };
         self.last_mouse = mouse;
         self.current = frame;
@@ -427,6 +475,13 @@ impl Session {
 
     /// Blender's X, X, X cycle: global axis, then local axis, then free.
     pub fn press_axis(&mut self, axis: usize) {
+        if self.op == OpKind::Scale {
+            // Sides only grow along themselves, so there's one way to lock each, and a rig
+            // has none.
+            let lock = AxisLock { axis, space: Space::Local };
+            self.lock = if self.uniform || self.lock == Some(lock) { None } else { Some(lock) };
+            return;
+        }
         if self.trackball {
             self.rebase();
             self.trackball = false;
@@ -482,6 +537,11 @@ impl Session {
             OpKind::Move => format!("Move {:.3} studs{axis}", self.offset.length()),
             OpKind::Rotate if self.trackball => "Free Rotate".to_string(),
             OpKind::Rotate => format!("Rotate {:.1}\u{b0}{axis}", self.turned.to_degrees()),
+            OpKind::Scale => {
+                let by = self.lock.map_or(self.factor.x, |l| self.factor[l.axis]);
+                let axis = self.lock.map_or(String::new(), |l| format!(" along {}", AXIS_NAMES[l.axis]));
+                format!("Scale {by:.3}{axis}")
+            }
         }
     }
 }
@@ -511,6 +571,8 @@ pub enum Handle {
     RotateView,
     /// Anywhere inside the rings. A drag rolls freely, and a click goes to what's behind.
     RotateFree,
+    ScaleAxis(usize),
+    ScaleAll,
 }
 
 impl Handle {
@@ -520,6 +582,8 @@ impl Handle {
             Handle::MoveFree => (OpKind::Move, None),
             Handle::RotateAxis(axis) => (OpKind::Rotate, Some(AxisLock { axis, space })),
             Handle::RotateView | Handle::RotateFree => (OpKind::Rotate, None),
+            Handle::ScaleAxis(axis) => (OpKind::Scale, Some(AxisLock { axis, space: Space::Local })),
+            Handle::ScaleAll => (OpKind::Scale, None),
         }
     }
 }
@@ -565,7 +629,17 @@ pub struct GizmoView<'a> {
 
 impl GizmoView<'_> {
     fn axis(&self, i: usize) -> Vec3 {
-        axis_vector(i, self.space, self.frame)
+        // Something scales along its own sides, whichever way the other handles go.
+        let space = if self.op == OpKind::Scale { Space::Local } else { self.space };
+        axis_vector(i, space, self.frame)
+    }
+
+    fn middle(&self) -> Handle {
+        if self.op == OpKind::Scale { Handle::ScaleAll } else { Handle::MoveFree }
+    }
+
+    fn arm(&self, i: usize) -> Handle {
+        if self.op == OpKind::Scale { Handle::ScaleAxis(i) } else { Handle::MoveAxis(i) }
     }
 
     fn world_scale(&self) -> f32 {
@@ -576,9 +650,9 @@ impl GizmoView<'_> {
         let center = self.camera.world_to_screen(self.frame.pos, self.rect)?;
         let scale = self.world_scale();
         match self.op {
-            OpKind::Move => {
+            OpKind::Move | OpKind::Scale => {
                 if (mouse - center).length() < 11.0 {
-                    return Some(Handle::MoveFree);
+                    return Some(self.middle());
                 }
                 let mut best = None;
                 let mut best_dist = PICK_DISTANCE;
@@ -588,7 +662,7 @@ impl GizmoView<'_> {
                         let d = segment_distance(mouse, center, end);
                         if d < best_dist {
                             best_dist = d;
-                            best = Some(Handle::MoveAxis(i));
+                            best = Some(self.arm(i));
                         }
                     }
                 }
@@ -628,7 +702,7 @@ impl GizmoView<'_> {
             return;
         };
         match self.op {
-            OpKind::Move => self.paint_move(painter, center, hot),
+            OpKind::Move | OpKind::Scale => self.paint_move(painter, center, hot),
             OpKind::Rotate => self.paint_rotate(painter, center, hot),
         }
     }
@@ -642,14 +716,16 @@ impl GizmoView<'_> {
             a.total_cmp(&b)
         });
         for i in order {
-            let color = if hot == Some(Handle::MoveAxis(i)) { hot_color() } else { axis_colors()[i] };
+            let color = if hot == Some(self.arm(i)) { hot_color() } else { axis_colors()[i] };
             let end = self.frame.pos + self.axis(i) * MOVE_LENGTH * scale;
             let Some(end) = self.camera.world_to_screen(end, self.rect) else {
                 continue;
             };
             painter.line_segment([center, end], Stroke::new(1.8, color));
             let dir = (end - center).normalized();
-            if dir.length() > 0.5 {
+            if self.op == OpKind::Scale {
+                painter.rect_filled(Rect::from_center_size(end, egui::vec2(9.0, 9.0)), 1.0, color);
+            } else if dir.length() > 0.5 {
                 let side = dir.rot90() * 4.5;
                 let tip = end + dir * 12.0;
                 painter.add(egui::Shape::convex_polygon(
@@ -659,8 +735,12 @@ impl GizmoView<'_> {
                 ));
             }
         }
-        let color = if hot == Some(Handle::MoveFree) { hot_color() } else { free_color() };
-        painter.circle_stroke(center, 5.0, Stroke::new(1.5, color));
+        let color = if hot == Some(self.middle()) { hot_color() } else { free_color() };
+        if self.op == OpKind::Scale {
+            painter.rect_filled(Rect::from_center_size(center, egui::vec2(10.0, 10.0)), 1.0, color);
+        } else {
+            painter.circle_stroke(center, 5.0, Stroke::new(1.5, color));
+        }
     }
 
     fn paint_rotate(&self, painter: &Painter, center: Pos2, hot: Option<Handle>) {
@@ -696,7 +776,7 @@ pub fn paint_session_guides(painter: &Painter, session: &Session, camera: &Orbit
     if let Some(lock) = session.lock {
         let dir = session.axis_dir(lock);
         let reach = camera.world_per_point(pivot, rect) * 4000.0;
-        if session.op == OpKind::Move {
+        if session.op != OpKind::Rotate {
             if let (Some(a), Some(b)) = (
                 camera.world_to_screen(pivot - dir * reach, rect),
                 camera.world_to_screen(pivot + dir * reach, rect),
@@ -713,7 +793,7 @@ pub fn paint_session_guides(painter: &Painter, session: &Session, camera: &Orbit
     }
     if session.trackball {
         painter.circle_stroke(center, VIEW_RING_RADIUS, Stroke::new(1.2, Color32::from_white_alpha(120)));
-    } else if session.op == OpKind::Rotate {
+    } else if session.op != OpKind::Move {
         painter.line_segment([center, mouse], Stroke::new(1.0, Color32::from_white_alpha(90)));
     }
 }

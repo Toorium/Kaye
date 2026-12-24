@@ -39,6 +39,7 @@ pub mod render;
 pub mod replace;
 pub mod retarget;
 pub mod retime;
+pub mod scale;
 pub mod scene;
 pub mod secrets;
 pub mod sequences;
