@@ -12,7 +12,9 @@ use wgpu::util::DeviceExt;
 
 use meshes::{MeshData, MeshKind, MeshRange, Vertex};
 
+use crate::accustomed::Placed;
 use crate::assets::TextureData;
+use crate::materials::MapKind;
 use crate::rbxmesh::RobloxMesh;
 
 const COLOR_STORAGE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -21,6 +23,8 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const PART_TEXTURE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Normal maps hold directions, not colors, so they're read as they are.
 const NORMAL_MAPS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Roughness and metalness pictures hold one amount.
+const AMOUNT_MAPS: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -38,6 +42,14 @@ struct Globals {
     background_bottom: [f32; 4],
     grid_color: [f32; 4],
     floor: [f32; 4],
+    acc: [f32; 4],
+    acc_ambient: [f32; 4],
+    acc_away: [f32; 4],
+    acc_air: [f32; 4],
+    acc_more: [f32; 4],
+    acc_around: [[f32; 4]; 3],
+    acc_sky: [[f32; 4]; crate::accustomed::SKY_COLORS],
+    lights: [[[f32; 4]; 3]; crate::accustomed::MOST_LIGHTS],
 }
 
 #[repr(C)]
@@ -47,7 +59,8 @@ struct Instance {
     color: [f32; 4],
     edge: [f32; 4],
     /// x: material picture, or -1 for none. y: one over the studs a picture covers.
-    /// z: the `Finish`, as a number.
+    /// z: the `Finish`, as a number, plus how rough it is times 0.4.
+    /// w: which of the normal, roughness and metalness pictures have arrived, as bits.
     surface: [f32; 4],
     /// Scale, then offset, for the texture's coordinates.
     uv: [f32; 4],
@@ -84,6 +97,11 @@ pub struct Surface {
     pub material: Option<u32>,
     /// Whether its normal map has arrived too.
     pub bumps: bool,
+    /// And its roughness and metalness pictures, which only Accustomed uses.
+    pub rough_map: bool,
+    pub metal_map: bool,
+    /// Goes for the whole surface without the picture, from 0 for a mirror to 1.
+    pub roughness: f32,
     pub tile_studs: f32,
     pub finish: Finish,
     pub uv_scale: [f32; 2],
@@ -91,18 +109,21 @@ pub struct Surface {
 }
 
 impl Surface {
-    pub const PLAIN: Surface = Surface { material: None, bumps: false, tile_studs: 1.0, finish: Finish::Matte, uv_scale: [1.0, 1.0], uv_offset: [0.0, 0.0] };
+    pub const PLAIN: Surface = Surface { material: None, bumps: false, rough_map: false, metal_map: false, roughness: 0.6, tile_studs: 1.0, finish: Finish::Matte, uv_scale: [1.0, 1.0], uv_offset: [0.0, 0.0] };
 
     /// A Roblox material's look, using whichever of its pictures are ready.
-    pub fn of(material: crate::materials::Material, color_ready: bool, normal_ready: bool) -> Surface {
+    /// `ready` goes by `MapKind`.
+    pub fn of(material: crate::materials::Material, ready: [bool; 4]) -> Surface {
         use crate::materials::Look;
         let finish = match material.look() {
             Look::Matte => Finish::Matte,
             Look::Glow => Finish::Glow,
             Look::Shiny => Finish::Shiny,
         };
-        let material = material.layer().filter(|_| color_ready);
-        Surface { material, bumps: material.is_some() && normal_ready, tile_studs: crate::materials::TILE_STUDS, finish, ..Surface::PLAIN }
+        let roughness = material.roughness();
+        let [color, bumps, rough_map, metal_map] = ready.map(|map| map && ready[0]);
+        let material = material.layer().filter(|_| color);
+        Surface { material, bumps, rough_map, metal_map, roughness, tile_studs: crate::materials::TILE_STUDS, finish, ..Surface::PLAIN }
     }
 }
 
@@ -110,7 +131,7 @@ impl Surface {
 #[derive(Clone)]
 pub struct MaterialMap {
     pub layer: u32,
-    pub normal: bool,
+    pub kind: MapKind,
     pub data: Arc<TextureData>,
 }
 
@@ -133,6 +154,21 @@ pub struct SceneStyle {
     pub background_alpha: f32,
     pub grid_color: Vec3,
     pub grid_opacity: f32,
+    pub accustomed: Option<Accustomed>,
+}
+
+/// What Accustomed needs besides the sun and shadows it shares with Shaded.
+#[derive(Clone, Copy, Debug)]
+pub struct Accustomed {
+    pub exposure: f32,
+    pub environment_diffuse: f32,
+    pub environment_specular: f32,
+    pub ambient: Vec3,
+    pub away: Vec3,
+    pub daylight: crate::accustomed::Daylight,
+    pub air: Vec4,
+    pub sky: bool,
+    pub glow: bool,
 }
 
 /// A mesh bent to this frame's pose. Its vertices are already in the world.
@@ -159,6 +195,8 @@ pub struct FrameInput {
     /// Every material picture that has arrived. Only ones not sent before are uploaded.
     pub material_maps: Vec<MaterialMap>,
     pub skinned: Vec<SkinnedMesh>,
+    /// The lights in parts, for Accustomed.
+    pub lights: Vec<Placed>,
     /// Draw bones over the parts instead of letting parts hide them.
     pub bones_on_top: bool,
     pub style: SceneStyle,
@@ -172,8 +210,40 @@ struct Target {
     depth_view: wgpu::TextureView,
     /// The last step on OpenGL, which can't see one texture as both formats.
     encode: Option<EncodeStep>,
+    /// Made the first time something in it glows.
+    glow: Option<GlowTarget>,
     /// The finished picture egui shows, which `read_pixels` copies out.
     shown: wgpu::Texture,
+}
+
+/// Small pictures that Neon's glow is drawn in and blurred back and forth between.
+struct GlowTarget {
+    views: [wgpu::TextureView; 2],
+    groups: [wgpu::BindGroup; 2],
+    depth: wgpu::TextureView,
+}
+
+impl GlowTarget {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, size: [u32; 2]) -> Self {
+        let make = |label: &str, format: wgpu::TextureFormat| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: (size[0] / 4).max(1), height: (size[1] / 4).max(1), depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let textures = [make("kaye glow", COLOR_TARGET), make("kaye glow blurred", COLOR_TARGET)];
+        Self {
+            views: textures.each_ref().map(|t| t.create_view(&Default::default())),
+            groups: textures.each_ref().map(|t| create_texture_group(device, layout, sampler, t)),
+            depth: make("kaye glow depth", DEPTH).create_view(&Default::default()),
+        }
+    }
 }
 
 /// Draws the finished picture into the texture egui shows, encoding it on the way.
@@ -244,6 +314,10 @@ struct Pipelines {
     transparent: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
     decal: wgpu::RenderPipeline,
+    glow: wgpu::RenderPipeline,
+    blur_across: wgpu::RenderPipeline,
+    blur_down: wgpu::RenderPipeline,
+    add_glow: wgpu::RenderPipeline,
 }
 
 pub struct ViewportRenderer {
@@ -309,13 +383,12 @@ fn create_shadow_map(device: &wgpu::Device, size: u32) -> wgpu::TextureView {
 /// binds them once. Slots fill in as Roblox's pictures arrive. Until then a part shows its
 /// plain color, since the shader is told which slots are ready.
 struct MaterialMaps {
-    colors: wgpu::Texture,
-    normals: wgpu::Texture,
-    color_view: wgpu::TextureView,
-    normal_view: wgpu::TextureView,
+    /// By `MapKind`.
+    stacks: [wgpu::Texture; 4],
+    views: [wgpu::TextureView; 4],
     sampler: wgpu::Sampler,
-    /// Slots already filled, with whether it was the normal map.
-    filled: std::collections::HashSet<(u32, bool)>,
+    /// Slots already filled.
+    filled: std::collections::HashSet<(u32, MapKind)>,
 }
 
 fn create_stack(device: &wgpu::Device, label: &str, size: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
@@ -334,9 +407,14 @@ fn create_stack(device: &wgpu::Device, label: &str, size: u32, format: wgpu::Tex
 
 impl MaterialMaps {
     fn new(device: &wgpu::Device) -> Self {
-        use crate::materials::{COLOR_SIZE, NORMAL_SIZE};
-        let colors = create_stack(device, "kaye material colors", COLOR_SIZE, PART_TEXTURE);
-        let normals = create_stack(device, "kaye material normals", NORMAL_SIZE, NORMAL_MAPS);
+        let stacks = MapKind::ALL.map(|kind| {
+            let format = match kind {
+                MapKind::Color => PART_TEXTURE,
+                MapKind::Normal => NORMAL_MAPS,
+                MapKind::Roughness | MapKind::Metalness => AMOUNT_MAPS,
+            };
+            create_stack(device, "kaye material pictures", kind.size(), format)
+        });
         let array = wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("kaye material sampler"),
@@ -348,14 +426,14 @@ impl MaterialMaps {
             anisotropy_clamp: 4,
             ..Default::default()
         });
-        Self { color_view: colors.create_view(&array), normal_view: normals.create_view(&array), colors, normals, sampler, filled: Default::default() }
+        Self { views: stacks.each_ref().map(|s| s.create_view(&array)), stacks, sampler, filled: Default::default() }
     }
 
     /// Fills any slot whose picture has just arrived.
     fn fill(&mut self, queue: &wgpu::Queue, maps: &[MaterialMap]) {
         for map in maps {
-            let slot = (map.layer, map.normal);
-            let texture = if map.normal { &self.normals } else { &self.colors };
+            let slot = (map.layer, map.kind);
+            let texture = &self.stacks[map.kind as usize];
             let size = texture.width();
             // Every slot is the same size, so a picture that isn't can't go in.
             if self.filled.contains(&slot) || map.data.width != size || map.data.height != size || map.layer >= texture.depth_or_array_layers() {
@@ -363,10 +441,18 @@ impl MaterialMaps {
             }
             let mut side = size;
             for (level, pixels) in map.data.levels.iter().enumerate().take(texture.mip_level_count() as usize) {
+                // The pictures of one amount are grey, so one of their channels says it all.
+                let grey: Vec<u8>;
+                let (pixels, each) = if texture.format() == AMOUNT_MAPS {
+                    grey = pixels.iter().step_by(4).copied().collect();
+                    (&grey, 1)
+                } else {
+                    (pixels, 4)
+                };
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo { texture, mip_level: level as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: map.layer }, aspect: wgpu::TextureAspect::All },
                     pixels,
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) },
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * each), rows_per_image: Some(side) },
                     wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
                 );
                 side = (side / 2).max(1);
@@ -402,15 +488,23 @@ fn create_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::TextureView(&materials.color_view),
+                resource: wgpu::BindingResource::TextureView(&materials.views[0]),
             },
             wgpu::BindGroupEntry {
                 binding: 5,
-                resource: wgpu::BindingResource::TextureView(&materials.normal_view),
+                resource: wgpu::BindingResource::TextureView(&materials.views[1]),
             },
             wgpu::BindGroupEntry {
                 binding: 6,
                 resource: wgpu::BindingResource::Sampler(&materials.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(&materials.views[2]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(&materials.views[3]),
             },
         ],
     })
@@ -457,7 +551,8 @@ fn create_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: 
             write_mask: wgpu::ColorWrites::ALL,
         })]
     };
-    let fullscreen = |label: &str, fragment: &str, depth_state: wgpu::DepthStencilState, blend: Option<wgpu::BlendState>| {
+    let single = wgpu::MultisampleState::default();
+    let fullscreen = |label: &str, fragment: &str, depth_state: Option<wgpu::DepthStencilState>, multisample: wgpu::MultisampleState, blend: Option<wgpu::BlendState>| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -468,7 +563,7 @@ fn create_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: 
                 buffers: &[],
             },
             primitive: Default::default(),
-            depth_stencil: Some(depth_state),
+            depth_stencil: depth_state,
             multisample,
             fragment: Some(wgpu::FragmentState {
                 module: shader,
@@ -481,7 +576,7 @@ fn create_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: 
         })
     };
     let buffers = vertex_layouts();
-    let mesh = |label: &str, fragment: &str, depth_state: wgpu::DepthStencilState, blend: Option<wgpu::BlendState>| {
+    let mesh = |label: &str, fragment: &str, depth_state: wgpu::DepthStencilState, multisample: wgpu::MultisampleState, blend: Option<wgpu::BlendState>| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -508,21 +603,23 @@ fn create_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: 
         })
     };
     Pipelines {
-        background: fullscreen("kaye background", "fs_background", depth(false, wgpu::CompareFunction::Always), None),
+        background: fullscreen("kaye background", "fs_background", Some(depth(false, wgpu::CompareFunction::Always)), multisample, None),
         grid: fullscreen(
             "kaye grid",
             "fs_grid",
-            depth(false, wgpu::CompareFunction::LessEqual),
+            Some(depth(false, wgpu::CompareFunction::LessEqual)),
+            multisample,
             Some(wgpu::BlendState::ALPHA_BLENDING),
         ),
-        opaque: mesh("kaye opaque", "fs_mesh", depth(true, wgpu::CompareFunction::Less), None),
+        opaque: mesh("kaye opaque", "fs_mesh", depth(true, wgpu::CompareFunction::Less), multisample, None),
         transparent: mesh(
             "kaye transparent",
             "fs_mesh",
             depth(false, wgpu::CompareFunction::Less),
+            multisample,
             Some(wgpu::BlendState::ALPHA_BLENDING),
         ),
-        overlay: mesh("kaye overlay", "fs_overlay", depth(true, wgpu::CompareFunction::LessEqual), None),
+        overlay: mesh("kaye overlay", "fs_overlay", depth(true, wgpu::CompareFunction::LessEqual), multisample, None),
         // Pulled toward the camera, so a decal never flickers through the face it's on,
         // even a baseplate's face running a thousand studs away.
         decal: mesh(
@@ -532,7 +629,21 @@ fn create_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: 
                 bias: wgpu::DepthBiasState { constant: -64, slope_scale: -2.0, clamp: 0.0 },
                 ..depth(false, wgpu::CompareFunction::LessEqual)
             },
+            multisample,
             Some(wgpu::BlendState::ALPHA_BLENDING),
+        ),
+        glow: mesh("kaye glow", "fs_glow", depth(true, wgpu::CompareFunction::Less), single, None),
+        blur_across: fullscreen("kaye blur across", "fs_blur_across", None, single, None),
+        blur_down: fullscreen("kaye blur down", "fs_blur_down", None, single, None),
+        add_glow: fullscreen(
+            "kaye add glow",
+            "fs_add_glow",
+            Some(depth(false, wgpu::CompareFunction::Always)),
+            multisample,
+            Some(wgpu::BlendState {
+                color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+                alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+            }),
         ),
     }
 }
@@ -591,6 +702,26 @@ impl ViewportRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -856,6 +987,7 @@ impl ViewportRenderer {
             msaa_view,
             depth_view,
             encode,
+            glow: None,
             shown: shown_texture,
         });
     }
@@ -1003,6 +1135,14 @@ impl ViewportRenderer {
                 background_bottom: style.background_bottom.extend(style.grid_opacity).into(),
                 grid_color: style.grid_color.extend(1.0 / self.shadow_size as f32).into(),
                 floor: input.floor_gone.map_or([0.0; 4], |gone| [gone.x, gone.y, 1.0, 0.0]),
+                acc: style.accustomed.map_or([0.0; 4], |a| [1.0, a.exposure, a.environment_diffuse, a.environment_specular]),
+                acc_ambient: style.accustomed.map_or([0.0; 4], |a| a.ambient.extend(0.0).into()),
+                acc_away: style.accustomed.map_or([0.0; 4], |a| a.away.extend(0.0).into()),
+                acc_air: style.accustomed.map_or([0.0; 4], |a| a.air.into()),
+                acc_more: style.accustomed.map_or([0.0; 4], |a| [input.lights.len().min(crate::accustomed::MOST_LIGHTS) as f32, if a.sky { 1.0 } else { 0.0 }, 0.0, 0.0]),
+                acc_around: style.accustomed.map_or([[0.0; 4]; 3], |a| a.daylight.around.map(|c| c.extend(0.0).into())),
+                acc_sky: style.accustomed.map_or([[0.0; 4]; crate::accustomed::SKY_COLORS], |a| a.daylight.sky.map(|c| c.extend(0.0).into())),
+                lights: std::array::from_fn(|i| input.lights.get(i).map_or([[0.0; 4]; 3], |l| [l.pos.extend(l.range).into(), l.color.extend(l.spread).into(), l.dir.extend(l.cone).into()])),
             }),
         );
 
@@ -1027,11 +1167,12 @@ impl ViewportRenderer {
                 Finish::Shiny => 2.0,
                 Finish::Decal => 3.0,
             };
+            let maps = u8::from(s.bumps) | u8::from(s.rough_map) << 1 | u8::from(s.metal_map) << 2;
             data.push(Instance {
                 model: p.model.to_cols_array_2d(),
                 color: p.color.into(),
                 edge: p.edge.into(),
-                surface: [s.material.map_or(-1.0, |m| m as f32), 1.0 / s.tile_studs.max(0.01), finish, if s.bumps { 1.0 } else { 0.0 }],
+                surface: [s.material.map_or(-1.0, |m| m as f32), 1.0 / s.tile_studs.max(0.01), finish + s.roughness.clamp(0.0, 1.0) * 0.4, maps as f32],
                 uv: [s.uv_scale[0], s.uv_scale[1], s.uv_offset[0], s.uv_offset[1]],
             });
         };
@@ -1118,7 +1259,29 @@ impl ViewportRenderer {
             draw_runs(&mut pass, &opaque, 0, false);
         }
 
-        let target = self.target.as_ref().unwrap();
+        let glows = style.accustomed.is_some_and(|a| a.glow) && input.parts.iter().any(|p| p.surface.finish == Finish::Glow);
+        let target = self.target.as_mut().unwrap();
+        if glows {
+            let glow = target.glow.get_or_insert_with(|| GlowTarget::new(device, &self.texture_layout, &self.texture_sampler, size));
+            {
+                let mut pass = begin_small_pass(&mut encoder, &glow.views[0], Some(&glow.depth));
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(1, &self.no_texture, &[]);
+                pass.set_vertex_buffer(0, self.vertices.slice(..));
+                pass.set_vertex_buffer(1, self.instances.slice(..));
+                pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_pipeline(&self.pipelines.glow);
+                draw_runs(&mut pass, &opaque, 0, false);
+            }
+            for (pipeline, from, to) in [(&self.pipelines.blur_across, 0, 1), (&self.pipelines.blur_down, 1, 0)] {
+                let mut pass = begin_small_pass(&mut encoder, &glow.views[to], None);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(1, &glow.groups[from], &[]);
+                pass.set_pipeline(pipeline);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        let target = &*target;
         {
             let mut pass = begin_pass(&mut encoder, target, true, wgpu::LoadOp::Clear(1.0), false);
             pass.set_bind_group(0, &self.bind_group, &[]);
@@ -1158,6 +1321,11 @@ impl ViewportRenderer {
             };
             let mut pass = begin_pass(&mut encoder, target, false, depth_load, true);
             pass.set_bind_group(0, &self.bind_group, &[]);
+            if let Some(glow) = target.glow.as_ref().filter(|_| glows) {
+                pass.set_bind_group(1, &glow.groups[0], &[]);
+                pass.set_pipeline(&self.pipelines.add_glow);
+                pass.draw(0..3, 0..1);
+            }
             pass.set_bind_group(1, &self.no_texture, &[]);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.set_vertex_buffer(1, self.instances.slice(..));
@@ -1224,6 +1392,27 @@ fn begin_pass<'a>(
                 load: depth_load,
                 store: wgpu::StoreOp::Store,
             }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// One of the steps of the glow, over all of a small picture.
+fn begin_small_pass<'a>(encoder: &'a mut wgpu::CommandEncoder, view: &'a wgpu::TextureView, depth: Option<&'a wgpu::TextureView>) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("kaye glow"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: depth.map(|view| wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
             stencil_ops: None,
         }),
         timestamp_writes: None,

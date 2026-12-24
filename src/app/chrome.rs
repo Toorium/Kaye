@@ -638,7 +638,7 @@ pub fn view_menu(app: &mut KayeApp, ui: &mut Ui) {
 pub fn shading_menu(app: &mut KayeApp, ui: &mut Ui) {
     menu(ui, "Shading", |ui| {
         let current = app.settings.viewport.shading;
-        for (shading, label) in [(Shading::Studio, "Studio"), (Shading::Shaded, "Shaded")] {
+        for (shading, label) in Shading::ALL {
             let shortcut = app.key_text(Action::ToggleShading);
             let button = Button::new(label).selected(current == shading).shortcut_text(RichText::new(shortcut).color(theme::text_faint()));
             if ui.add(button).clicked() {
@@ -648,7 +648,9 @@ pub fn shading_menu(app: &mut KayeApp, ui: &mut Ui) {
         }
         ui.separator();
         switch(ui, true, &mut app.settings.viewport.part_colors, "Part Colors");
-        switch(ui, true, &mut app.settings.lighting.shadows, "Shadows");
+        let settings = &mut app.settings;
+        let shadows = if settings.viewport.shading == Shading::Accustomed { &mut settings.accustomed.global_shadows } else { &mut settings.lighting.shadows };
+        switch(ui, true, shadows, "Shadows");
     });
 }
 

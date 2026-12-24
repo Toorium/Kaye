@@ -20,6 +20,24 @@ pub const NORMAL_SIZE: u32 = 256;
 /// Every 2022 material repeats every 8 studs, measured in Studio against its picture.
 pub const TILE_STUDS: f32 = 8.0;
 
+/// One of the pictures a material is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MapKind {
+    Color,
+    Normal,
+    /// These two only matter to Accustomed.
+    Roughness,
+    Metalness,
+}
+
+impl MapKind {
+    pub const ALL: [MapKind; 4] = [MapKind::Color, MapKind::Normal, MapKind::Roughness, MapKind::Metalness];
+
+    pub fn size(self) -> u32 {
+        if self == MapKind::Color { COLOR_SIZE } else { NORMAL_SIZE }
+    }
+}
+
 macro_rules! materials {
     ($($name:ident = $value:literal, $label:literal, $maps:expr;)*) => {
         /// A Roblox `Enum.Material`, kept by name in projects.
@@ -47,8 +65,9 @@ macro_rules! materials {
                 }
             }
 
-            /// The asset ids of its color map and normal map, from Roblox's materials page.
-            pub fn maps(self) -> Option<(u64, u64)> {
+            /// The asset ids of its pictures in `MapKind` order, from Roblox's materials page.
+            /// Only metals have a metalness picture, so for the rest that one is 0.
+            pub fn maps(self) -> Option<[u64; 4]> {
                 match self {
                     $(Material::$name => $maps,)*
                 }
@@ -66,51 +85,51 @@ macro_rules! materials {
     };
 }
 
-// https://create.roblox.com/docs/parts/materials, "Current Base": ColorMap, then Normal.
+// https://create.roblox.com/docs/parts/materials, "Current Base": ColorMap, Normal, Roughness, then Metalness.
 materials! {
     Plastic = 256, "Plastic", None;
     SmoothPlastic = 272, "Smooth Plastic", None;
     Neon = 288, "Neon", None;
-    Wood = 512, "Wood", Some((9920625290, 9439641376));
-    WoodPlanks = 528, "Wood Planks", Some((9920626778, 9439650689));
-    Marble = 784, "Marble", Some((9439430596, 9439431240));
-    Basalt = 788, "Basalt", Some((9920482056, 9438412214));
-    Slate = 800, "Slate", Some((9920599782, 9439612514));
-    CrackedLava = 804, "Cracked Lava", Some((9920484943, 9438508790));
-    Concrete = 816, "Concrete", Some((9920484153, 9466554006));
-    Limestone = 820, "Limestone", Some((9920561437, 9439415191));
-    Granite = 832, "Granite", Some((9920550238, 9438882935));
-    Pavement = 836, "Pavement", Some((9920579943, 9439519281));
-    Brick = 848, "Brick", Some((9920482813, 9438453152));
-    Pebble = 864, "Pebble", Some((9920581082, 9439528644));
-    Cobblestone = 880, "Cobblestone", Some((9919718991, 9438457162));
-    Rock = 896, "Rock", Some((9920587470, 9439538417));
-    Sandstone = 912, "Sandstone", Some((9920596120, 9439596530));
-    CorrodedMetal = 1040, "Corroded Metal", Some((9920589327, 9439548484));
-    DiamondPlate = 1056, "Diamond Plate", Some((10237720195, 9438583222));
-    Foil = 1072, "Foil", Some((9466552117, 9424786192));
-    Metal = 1088, "Metal", Some((9920574687, 9873295432));
-    Grass = 1280, "Grass", Some((9920551868, 9438955773));
-    LeafyGrass = 1284, "Leafy Grass", Some((9920557906, 9439080781));
-    Sand = 1296, "Sand", Some((9920591683, 9439577084));
-    Fabric = 1312, "Fabric", Some((9920517696, 9873280412));
-    Snow = 1328, "Snow", Some((9920620284, 9439632006));
-    Mud = 1344, "Mud", Some((9920578473, 9439509827));
-    Ground = 1360, "Ground", Some((9920554482, 9439043558));
-    Asphalt = 1376, "Asphalt", Some((9930003046, 9429449876));
-    Salt = 1392, "Salt", Some((9920590225, 9439565809));
-    Ice = 1536, "Ice", Some((9920555943, 9467301039));
-    Glacier = 1552, "Glacier", Some((9920518732, 9438812958));
-    Glass = 1568, "Glass", Some((9438868521, 7547304785));
+    Wood = 512, "Wood", Some([9920625290, 9439641376, 9439648605, 0]);
+    WoodPlanks = 528, "Wood Planks", Some([9920626778, 9439650689, 9439658127, 0]);
+    Marble = 784, "Marble", Some([9439430596, 9439431240, 9439431383, 0]);
+    Basalt = 788, "Basalt", Some([9920482056, 9438412214, 9438412457, 0]);
+    Slate = 800, "Slate", Some([9920599782, 9439612514, 9439612733, 0]);
+    CrackedLava = 804, "Cracked Lava", Some([9920484943, 9438508790, 9438509046, 0]);
+    Concrete = 816, "Concrete", Some([9920484153, 9466554006, 9466554186, 0]);
+    Limestone = 820, "Limestone", Some([9920561437, 9439415191, 9439415495, 0]);
+    Granite = 832, "Granite", Some([9920550238, 9438882935, 9438883109, 0]);
+    Pavement = 836, "Pavement", Some([9920579943, 9439519281, 9439519532, 0]);
+    Brick = 848, "Brick", Some([9920482813, 9438453152, 9438453413, 0]);
+    Pebble = 864, "Pebble", Some([9920581082, 9439528644, 9439537267, 0]);
+    Cobblestone = 880, "Cobblestone", Some([9919718991, 9438457162, 9438457470, 0]);
+    Rock = 896, "Rock", Some([9920587470, 9439538417, 9439545859, 0]);
+    Sandstone = 912, "Sandstone", Some([9920596120, 9439596530, 9439596711, 0]);
+    CorrodedMetal = 1040, "Corroded Metal", Some([9920589327, 9439548484, 9439556441, 9439548749]);
+    DiamondPlate = 1056, "Diamond Plate", Some([10237720195, 9438583222, 9438583558, 9438583347]);
+    Foil = 1072, "Foil", Some([9466552117, 9424786192, 9424786620, 9424786272]);
+    Metal = 1088, "Metal", Some([9920574687, 9873295432, 9873318890, 9873318201]);
+    Grass = 1280, "Grass", Some([9920551868, 9438955773, 9438955997, 0]);
+    LeafyGrass = 1284, "Leafy Grass", Some([9920557906, 9439080781, 9439080950, 0]);
+    Sand = 1296, "Sand", Some([9920591683, 9439577084, 9439577327, 0]);
+    Fabric = 1312, "Fabric", Some([9920517696, 9873280412, 9873282563, 0]);
+    Snow = 1328, "Snow", Some([9920620284, 9439632006, 9439632145, 0]);
+    Mud = 1344, "Mud", Some([9920578473, 9439509827, 9439510012, 0]);
+    Ground = 1360, "Ground", Some([9920554482, 9439043558, 9439043765, 0]);
+    Asphalt = 1376, "Asphalt", Some([9930003046, 9429449876, 9429450346, 0]);
+    Salt = 1392, "Salt", Some([9920590225, 9439565809, 9439566688, 0]);
+    Ice = 1536, "Ice", Some([9920555943, 9467301039, 9467301203, 0]);
+    Glacier = 1552, "Glacier", Some([9920518732, 9438812958, 9438851286, 0]);
+    Glass = 1568, "Glass", Some([9438868521, 7547304785, 7547304892, 0]);
     ForceField = 1584, "Force Field", None;
-    Cardboard = 2304, "Cardboard", Some((14108651729, 14108654002));
-    Carpet = 2305, "Carpet", Some((14108662587, 14108663154));
-    CeramicTiles = 2306, "Ceramic Tiles", Some((17429425079, 17429425915));
-    ClayRoofTiles = 2307, "Clay Roof Tiles", Some((18147681935, 18147683410));
-    RoofShingles = 2308, "Roof Shingles", Some((119722544879522, 77534750680073));
-    Leather = 2309, "Leather", Some((14108670073, 14108670486));
-    Plaster = 2310, "Plaster", Some((14108671255, 14108671870));
-    Rubber = 2311, "Rubber", Some((14108673018, 14108674698));
+    Cardboard = 2304, "Cardboard", Some([14108651729, 14108654002, 14108654299, 0]);
+    Carpet = 2305, "Carpet", Some([14108662587, 14108663154, 14108663726, 0]);
+    CeramicTiles = 2306, "Ceramic Tiles", Some([17429425079, 17429425915, 17429426861, 17429426100]);
+    ClayRoofTiles = 2307, "Clay Roof Tiles", Some([18147681935, 18147683410, 18147684855, 0]);
+    RoofShingles = 2308, "Roof Shingles", Some([119722544879522, 77534750680073, 129397260312247, 0]);
+    Leather = 2309, "Leather", Some([14108670073, 14108670486, 14108670748, 0]);
+    Plaster = 2310, "Plaster", Some([14108671255, 14108671870, 14108672378, 0]);
+    Rubber = 2311, "Rubber", Some([14108673018, 14108674698, 14108675142, 14108674894]);
 }
 
 /// How a material changes lighting, besides its pictures.
@@ -138,6 +157,20 @@ impl Material {
         }
     }
 
+    /// How rough it is in Accustomed, from 0 for a mirror to 1 for chalk, until its own picture
+    /// arrives or when it has none.
+    pub fn roughness(self) -> f32 {
+        use Material::*;
+        match self {
+            SmoothPlastic => 0.45,
+            Plastic => 0.6,
+            Glass | Ice => 0.1,
+            Foil | Metal | DiamondPlate | CeramicTiles | Glacier => 0.35,
+            Neon => 1.0,
+            _ => 0.8,
+        }
+    }
+
     /// Force Field is drawn see-through in Roblox, whatever the part's Transparency says.
     pub fn least_transparency(self) -> f32 {
         if self == Material::ForceField { 0.55 } else { 0.0 }
@@ -153,7 +186,7 @@ pub fn textured() -> &'static [Material] {
 /// Whether an asset is one Roblox hands to anyone, so it can be fetched with no API key:
 /// the material pictures and the Baseplate's grid.
 pub fn is_public(id: u64) -> bool {
-    id == BASEPLATE_ASSET || Material::ALL.iter().any(|m| m.maps().is_some_and(|(color, normal)| id == color || id == normal))
+    id == BASEPLATE_ASSET || id != 0 && Material::ALL.iter().any(|m| m.maps().is_some_and(|maps| maps.contains(&id)))
 }
 
 // ---- The Baseplate's grid ---------------------------------------------------------------

@@ -173,6 +173,7 @@ pub fn scale_rig(scene: &mut Scene, animation: &mut Animation, rig: RigId, by: f
         bone.link = grown_link(bone.link);
         grow(&mut bone.pose, by);
         bone.tail_local *= by;
+        bone.pivot = bone.pivot.map(|at| at * by);
     }
     for attachment in &mut scene.attachments {
         if scene.parts[attachment.part].rig == rig {

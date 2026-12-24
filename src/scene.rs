@@ -96,6 +96,9 @@ pub struct Part {
     /// Decals and Textures stuck on its faces.
     #[serde(default)]
     pub decals: Vec<Decal>,
+    /// Lights inside it, which only Accustomed shows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<crate::accustomed::Light>,
     /// Its texture is a SurfaceAppearance's, which Roblox shows instead of any shirt or pants.
     /// A plain texture on a body part has the clothes drawn over it.
     #[serde(default)]
@@ -337,6 +340,10 @@ pub struct Bone {
     /// order. None for a joint made in Kaye. See `rigging.rs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<usize>,
+    /// Where it was given to turn around instead of its joint, in `frame` space so it goes
+    /// along with the limb. Only drags use it, so it changes no key or export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<Vec3>,
 }
 
 impl Bone {
@@ -362,6 +369,7 @@ impl Bone {
             rebased: false,
             part: None,
             source: None,
+            pivot: None,
         }
     }
 
@@ -579,6 +587,7 @@ pub struct RigState {
     /// And what replacing a rig with another changes besides: which kind of joint each bone
     /// is and where it is in the model,
     bone_kinds: Vec<(BoneKind, Option<usize>)>,
+    bone_pivots: Vec<Option<Vec3>>,
     skinned_order: Vec<BoneId>,
     /// each rig's file, its model and its clothes,
     rig_files: Vec<(String, Option<Arc<Vec<u8>>>, Option<String>, Option<String>)>,
@@ -942,6 +951,7 @@ impl Scene {
             material: Material::Plastic,
             locked: false,
             decals: Vec::new(),
+            lights: Vec::new(),
             surface_appearance: false,
             file_parent: None,
         });
@@ -1071,6 +1081,7 @@ impl Scene {
             part_order: self.part_order.clone(),
             rig_lists: self.rigs.iter().map(|r| (r.parts.clone(), r.bones.clone(), r.kind, r.prepared, r.rigged)).collect(),
             bone_kinds: self.bones.iter().map(|b| (b.kind, b.source)).collect(),
+            bone_pivots: self.bones.iter().map(|b| b.pivot).collect(),
             skinned_order: self.skinned_order.clone(),
             rig_files: self.rigs.iter().map(|r| (r.source_file.clone(), r.model.clone(), r.shirt.clone(), r.pants.clone())).collect(),
             attachments: self.attachments.clone(),
@@ -1134,6 +1145,9 @@ impl Scene {
         }
         for (rig, (parts, bones, kind, prepared, rigged)) in self.rigs.iter_mut().zip(&state.rig_lists) {
             (rig.parts, rig.bones, rig.kind, rig.prepared, rig.rigged) = (parts.clone(), bones.clone(), *kind, *prepared, *rigged);
+        }
+        for (id, bone) in self.bones.iter_mut().enumerate() {
+            bone.pivot = state.bone_pivots.get(id).copied().flatten();
         }
         for (bone, (kind, source)) in self.bones.iter_mut().zip(&state.bone_kinds) {
             (bone.kind, bone.source) = (*kind, *source);

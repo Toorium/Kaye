@@ -15,6 +15,12 @@ pub type Rgb = [u8; 3];
 pub enum Shading {
     Studio,
     Shaded,
+    /// As it looks in Roblox, see `accustomed.rs`.
+    Accustomed,
+}
+
+impl Shading {
+    pub const ALL: [(Shading, &'static str); 3] = [(Shading::Studio, "Studio"), (Shading::Shaded, "Shaded"), (Shading::Accustomed, "Accustomed")];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,6 +411,7 @@ pub struct Settings {
     pub theme: ThemeSettings,
     pub viewport: ViewportSettings,
     pub lighting: LightingSettings,
+    pub accustomed: crate::accustomed::Lighting,
     pub animation: AnimationSettings,
     pub navigation: NavigationSettings,
     pub system: SystemSettings,

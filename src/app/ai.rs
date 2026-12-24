@@ -241,9 +241,13 @@ fn view(app: &mut KayeApp, change: &ViewChange) -> String {
         app.camera.set_ortho(ortho);
         said.push(if ortho { "orthographic" } else { "in perspective" }.to_string());
     }
-    if let Some(shaded) = change.shaded {
-        app.settings.viewport.shading = if shaded { Shading::Shaded } else { Shading::Studio };
-        said.push(if shaded { "shaded" } else { "in the Studio look" }.to_string());
+    if let Some(shading) = change.shading {
+        app.settings.viewport.shading = shading;
+        said.push(match shading {
+            Shading::Studio => "in the Studio look".to_string(),
+            Shading::Shaded => "shaded".to_string(),
+            Shading::Accustomed => "lit as Roblox does".to_string(),
+        });
     }
     for (on, flag, what) in [(change.show_parts, &mut app.view.show_parts, "parts"), (change.show_bones, &mut app.view.show_bones, "bones")] {
         if let Some(on) = on {

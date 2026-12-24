@@ -23,6 +23,31 @@ struct Globals {
     grid_color: vec4<f32>,
     // xy: how far the grid has moved along x and z, z: 1 while it does
     floor: vec4<f32>,
+    // Accustomed only. x: 1 while it's on, y: exposure, z and w: how much the sky lights
+    // things and shows in them
+    acc: vec4<f32>,
+    // rgb: light from all around
+    acc_ambient: vec4<f32>,
+    // rgb: light on what faces away from the sun
+    acc_away: vec4<f32>,
+    // rgb: the air's color, w: how thick it is
+    acc_air: vec4<f32>,
+    // x: how many lights, y: 1 to show the sky
+    acc_more: vec4<f32>,
+    // rgb: the sky's light on what faces down, sideways and up
+    acc_around: array<vec4<f32>, 3>,
+    // rgb: the sky's colors at `SKY_HEIGHTS`
+    acc_sky: array<vec4<f32>, 9>,
+    lights: array<Light, 16>,
+};
+
+struct Light {
+    // xyz: where it is, w: how far it reaches
+    pos: vec4<f32>,
+    // rgb: its light, w: how far the face it shines from goes
+    color: vec4<f32>,
+    // xyz: which way it shines, w: the cosine of half its angle, or -1 for every way
+    dir: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -39,6 +64,8 @@ struct Globals {
 @group(0) @binding(4) var material_colors: texture_2d_array<f32>;
 @group(0) @binding(5) var material_normals: texture_2d_array<f32>;
 @group(0) @binding(6) var material_sampler: sampler;
+@group(0) @binding(7) var material_rough: texture_2d_array<f32>;
+@group(0) @binding(8) var material_metal: texture_2d_array<f32>;
 
 // ---- Shadows ---------------------------------------------------------------
 
@@ -48,7 +75,13 @@ fn sunlight(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     if (g.params.w < 0.5) {
         return 1.0;
     }
-    let lifted = world + normal * g.ground.w;
+    var lift = g.ground.w;
+    if (g.acc.x > 0.5) {
+        // A wide edge would reach a slanted surface's own nearer side, so it's lifted by as much.
+        let facing = dot(normal, g.sun_dir.xyz);
+        lift *= 1.0 + g.sun_dir.w * sqrt(max(1.0 - facing * facing, 0.0)) / 1.5;
+    }
+    let lifted = world + normal * lift;
     let clip = g.shadow_matrix * vec4<f32>(lifted, 1.0);
     let uv = clip.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || clip.z > 1.0) {
@@ -62,6 +95,17 @@ fn sunlight(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     );
     let radius = g.sun_dir.w * g.grid_color.w;
     var total = 0.0;
+    if (g.acc.x > 0.5) {
+        // Roblox's shadows fade over a set distance, which can be many texels, so this takes more
+        // samples in a spiral, turned differently at every point so no rings show.
+        let turn = fract(sin(dot(floor(world * 97.0), vec3<f32>(12.9898, 78.233, 37.719))) * 43758.547) * 6.2831853;
+        for (var i = 0; i < 32; i++) {
+            let angle = turn + f32(i) * 2.3999632;
+            let spread = sqrt((f32(i) + 0.5) / 32.0) * radius;
+            total += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(cos(angle), sin(angle)) * spread, clip.z);
+        }
+        return total / 32.0;
+    }
     for (var i = 0; i < 13; i++) {
         total += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + OFFSETS[i] * radius, clip.z);
     }
@@ -72,6 +116,143 @@ fn sunlight(world: vec3<f32>, normal: vec3<f32>) -> f32 {
 fn vs_shadow(v: VertexIn) -> @builtin(position) vec4<f32> {
     let world = v.m0 * v.pos.x + v.m1 * v.pos.y + v.m2 * v.pos.z + v.m3;
     return g.shadow_matrix * world;
+}
+
+// ---- Accustomed ------------------------------------------------------------
+
+const SKY_HEIGHTS = array<f32, 9>(-0.342, -0.174, -0.052, 0.0, 0.052, 0.174, 0.342, 0.574, 0.819);
+
+// The sky's light from one way, before exposure.
+fn sky(dir: vec3<f32>) -> vec3<f32> {
+    var color = g.acc_sky[0].rgb;
+    for (var i = 1; i < 9; i++) {
+        let low = SKY_HEIGHTS[i - 1];
+        color = mix(color, g.acc_sky[i].rgb, clamp((dir.y - low) / (SKY_HEIGHTS[i] - low), 0.0, 1.0));
+    }
+    return color;
+}
+
+// What the sky puts on something white that faces this way.
+fn sky_around(up: f32) -> vec3<f32> {
+    let t = min(abs(up) * 1.25, 1.0);
+    return mix(g.acc_around[1].rgb, select(g.acc_around[0].rgb, g.acc_around[2].rgb, up > 0.0), t);
+}
+
+fn sun_disc(dir: vec3<f32>) -> vec3<f32> {
+    let near = dot(dir, g.sun_dir.xyz);
+    return g.sun_color.rgb * (smoothstep(0.99955, 0.9997, near) * 4.0 + pow(max(near, 0.0), 900.0) * 0.6) * smoothstep(-0.02, 0.02, dir.y);
+}
+
+// The same sky, blurred as a rough surface would show it.
+fn sky_rough(dir: vec3<f32>, rough: f32) -> vec3<f32> {
+    let average = sky_around(dir.y);
+    // Below, there's ground to show, which is darker than the haze over it.
+    return mix(sky(dir), average, smoothstep(0.0, 0.7, rough)) * mix(1.0, 0.4, smoothstep(0.0, 0.3, -dir.y));
+}
+
+// Brings light of any strength down to what a screen can show, bright parts gently.
+fn tone(light: vec3<f32>) -> vec3<f32> {
+    var x = max(light * g.acc.y, vec3<f32>(0.0));
+    x *= 1.0 + 0.47 * max(x - 0.3, vec3<f32>(0.0));
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// How much of one light a surface sends to the eye: its own color spread every way, and a
+// shine that's tight on smooth things and wide on rough ones.
+fn reflect_light(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, albedo: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
+    let nl = max(dot(n, l), 0.0);
+    let nv = max(dot(n, v), 1e-3);
+    let h = normalize(v + l);
+    let nh = max(dot(n, h), 0.0);
+    let a = max(rough * rough, 0.02);
+    let a2 = a * a;
+    let d = nh * nh * (a2 - 1.0) + 1.0;
+    let k = a * 0.5;
+    let visible = 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+    let fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
+    return (albedo + fresnel * min(a2 / (d * d) * visible, 40.0)) * nl;
+}
+
+fn accustomed_light(n: vec3<f32>, v: vec3<f32>, world: vec3<f32>, color: vec3<f32>, rough_in: f32, metal: f32) -> vec3<f32> {
+    let rough = clamp(rough_in, 0.05, 1.0);
+    let albedo = color * (1.0 - metal);
+    let f0 = mix(vec3<f32>(0.04), color, metal);
+
+    let facing = dot(n, g.sun_dir.xyz);
+    var lit = 0.0;
+    if (facing > 0.0) {
+        lit = sunlight(world, n);
+    }
+    var light = reflect_light(n, v, g.sun_dir.xyz, albedo, f0, rough) * g.sun_color.rgb * lit;
+
+    let ambient = g.acc_ambient.rgb + sky_around(n.y) * g.acc.z + g.acc_away.rgb * max(-facing, 0.0);
+    // Without the sky's own light metal would be black, so it keeps some of its color.
+    light += ambient * (albedo + color * metal * (1.0 - g.acc.w) * 0.6);
+
+    // The sky showing in it, by a fit of how much a surface this rough sends back (Karis).
+    let nv = max(dot(n, v), 0.0);
+    let r = rough * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    let fit = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    light += sky_rough(reflect(-v, n), rough) * (f0 * fit.x + fit.y) * mix(0.6, 1.0, metal) * g.acc.w;
+
+    for (var i = 0; i < i32(g.acc_more.x); i++) {
+        let lamp = g.lights[i];
+        let away = lamp.pos.xyz - world;
+        // From all over a face, light comes from its nearest part.
+        let dist = max(length(away) - lamp.color.w, 0.0);
+        if (dist >= lamp.pos.w) {
+            continue;
+        }
+        let l = normalize(away + vec3<f32>(0.0, 1e-5, 0.0));
+        // It's even up close and fades in a straight line, and reaches a little round corners.
+        var strength = min(0.65, 0.88 * (1.15 - dist / lamp.pos.w)) * smoothstep(1.0, 0.93, dist / lamp.pos.w);
+        if (lamp.dir.w > -0.5) {
+            strength *= smoothstep(lamp.dir.w - 0.05, min(lamp.dir.w + 0.12, 1.0), dot(-l, lamp.dir.xyz));
+        }
+        light += reflect_light(n, v, l, albedo, f0, rough) / max(dot(n, l), 0.25) * lamp.color.rgb * strength;
+    }
+
+    // The air between, which hardly shows at the size of a rig.
+    let thick = 1.0 - exp(-distance(world, g.eye.xyz) * g.acc_air.w * g.acc_air.w * 0.0044);
+    return mix(light, sky(normalize(world - g.eye.xyz) * vec3<f32>(1.0, 0.0, 1.0)), thick);
+}
+
+// Neon by itself on black, for `fs_blur` to spread into a glow.
+@fragment
+fn fs_glow(in: VertexOut) -> @location(0) vec4<f32> {
+    let glows = in.surface.z > 0.5 && in.surface.z < 1.5;
+    return vec4<f32>(select(vec3<f32>(0.0), in.color.rgb * in.color.a, glows), 1.0);
+}
+
+fn blur(at: vec2<f32>, step: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(part_texture));
+    var total = vec4<f32>(0.0);
+    var weight = 0.0;
+    for (var i = -8; i <= 8; i++) {
+        let w = exp(-f32(i * i) / 26.0);
+        let uv = clamp((at + step * f32(i)) / size, vec2<f32>(0.0), vec2<f32>(1.0));
+        total += textureSampleLevel(part_texture, part_sampler, uv, 0.0) * w;
+        weight += w;
+    }
+    return total / weight;
+}
+
+@fragment
+fn fs_blur_across(in: FullscreenOut) -> @location(0) vec4<f32> {
+    return blur(in.pos.xy, vec2<f32>(1.0, 0.0));
+}
+
+@fragment
+fn fs_blur_down(in: FullscreenOut) -> @location(0) vec4<f32> {
+    return blur(in.pos.xy, vec2<f32>(0.0, 1.0));
+}
+
+// Lays the glow over the picture.
+@fragment
+fn fs_add_glow(in: FullscreenOut) -> @location(0) vec4<f32> {
+    let uv = in.ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    return vec4<f32>(textureSampleLevel(part_texture, part_sampler, uv, 0.0).rgb * 0.55, 0.0);
 }
 
 // ---- Background ------------------------------------------------------------
@@ -93,6 +274,12 @@ fn vs_fullscreen(@builtin(vertex_index) i: u32) -> FullscreenOut {
 @fragment
 fn fs_background(in: FullscreenOut) -> @location(0) vec4<f32> {
     let alpha = g.background_top.w;
+    if (g.acc.x > 0.5 && g.acc_more.y > 0.5 && alpha > 0.5) {
+        let near = g.inv_view_proj * vec4<f32>(in.ndc, 0.0, 1.0);
+        let far = g.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
+        let dir = normalize(far.xyz / far.w - near.xyz / near.w);
+        return vec4<f32>(tone(sky(dir) + sun_disc(dir)), 1.0);
+    }
     let color = mix(g.background_bottom.rgb, g.background_top.rgb, in.ndc.y * 0.5 + 0.5);
     return vec4<f32>(color * alpha, alpha);
 }
@@ -300,8 +487,11 @@ fn fs_mesh(in: VertexOut) -> @location(0) vec4<f32> {
     // Sampled every time, since a texture lookup has to happen in step across neighbors.
     let mcolor = textureSample(material_colors, material_sampler, muv, layer);
     let bump = textureSample(material_normals, material_sampler, muv, layer).xyz * 2.0 - 1.0;
+    let rough_map = textureSample(material_rough, material_sampler, muv, layer).r;
+    let metal_map = textureSample(material_metal, material_sampler, muv, layer).r;
     var n = normalize(in.normal);
-    if (in.surface.w > 0.5) {
+    let maps = u32(in.surface.w + 0.5);
+    if ((maps & 1u) != 0u) {
         n = normalize(normalize(in.tangent) * bump.x + normalize(in.bitangent) * bump.y + n * bump.z);
     }
     let view = normalize(g.eye.xyz - in.world);
@@ -318,12 +508,21 @@ fn fs_mesh(in: VertexOut) -> @location(0) vec4<f32> {
         alpha = texel.a * in.color.a;
     }
     var color: vec3<f32>;
-    if (g.params.z > 0.5) {
+    if (g.acc.x > 0.5) {
+        let rough = select(fract(in.surface.z) / 0.4, rough_map, (maps & 2u) != 0u);
+        let metal = select(0.0, metal_map, (maps & 4u) != 0u);
+        color = tone(accustomed_light(n, view, in.world, albedo, rough, metal));
+    } else if (g.params.z > 0.5) {
         color = roblox_light(n, in.world, albedo);
     } else {
         color = studio_light(n, view, albedo);
     }
-    if (finish > 0.5 && finish < 1.5) {
+    if (g.acc.x > 0.5) {
+        // Its shine is in its light already. Neon goes by its own color alone.
+        if (finish > 0.5 && finish < 1.5) {
+            color = tone(pow(albedo, vec3<f32>(1.44)) * 7.0 + vec3<f32>(0.01));
+        }
+    } else if (finish > 0.5 && finish < 1.5) {
         // Neon is lit from within, so light and shadow barely touch it.
         color = mix(albedo * 1.45, color, 0.12);
     } else if (finish > 1.5 && finish < 2.5) {

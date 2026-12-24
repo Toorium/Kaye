@@ -1,5 +1,6 @@
 //! Kaye: a Blender-style animation tool built only for Roblox rigs.
 
+pub mod accustomed;
 pub mod animation;
 pub mod app;
 pub mod assets;

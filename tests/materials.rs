@@ -87,14 +87,16 @@ fn every_material_roblox_publishes_has_its_pictures_and_a_slot() {
         let maps = material.maps();
         assert_eq!(maps.is_none(), drawn_by_roblox.contains(material), "{}", material.label());
         assert_eq!(material.layer().is_some(), maps.is_some());
-        if let Some((color, normal)) = maps {
-            assert!(materials::is_public(color) && materials::is_public(normal));
-            assert_ne!(color, normal);
+        if let Some(maps) = maps {
+            // Only metals have the last one, their metalness.
+            let there: Vec<u64> = maps.into_iter().filter(|id| *id != 0).collect();
+            assert!(there.len() >= 3 && there.iter().all(|id| materials::is_public(*id)), "{}", material.label());
+            assert_eq!(there.iter().collect::<std::collections::HashSet<_>>().len(), there.len());
         }
     }
     let slots: Vec<u32> = materials::textured().iter().map(|m| m.layer().unwrap()).collect();
     assert_eq!(slots, (0..slots.len() as u32).collect::<Vec<_>>(), "slots are packed in order");
-    assert!(!materials::is_public(123), "only Roblox's own published pictures skip the key");
+    assert!(!materials::is_public(0) && !materials::is_public(123), "only Roblox's own published pictures skip the key");
 }
 
 #[test]

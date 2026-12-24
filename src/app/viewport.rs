@@ -19,6 +19,7 @@ use crate::modifiers::{self, IkEnd, ModifierKind};
 use crate::onion::{Ghost, Side};
 use crate::rbxmesh::{self, RobloxMesh};
 use crate::render::meshes::MeshKind;
+use crate::materials::MapKind;
 use crate::render::{DrawItem, Finish, FrameInput, MaterialMap, SceneStyle, SkinnedMesh, Surface, ViewportRenderer, linear_color, linear_rgb};
 use crate::settings::{Action, Shading, ViewportBackground};
 use crate::scene::{BoneId, BoneKind, BuiltShape, MeshFit, Part, PartId, PartShape, RigId, RigKind};
@@ -105,7 +106,7 @@ fn pivot_picker(app: &mut KayeApp, ui: &mut Ui) {
                 if ui.selectable_label(app.view.pivot == option, option.label()).clicked() {
                     app.view.placing_point = None;
                     // With no point yet, picking it goes straight to placing one.
-                    if option == Pivot::Point && app.view.point.is_none() {
+                    if option == Pivot::Point && !app.has_point() {
                         app.place_point();
                     } else {
                         app.view.pivot = option;
@@ -115,6 +116,10 @@ fn pivot_picker(app: &mut KayeApp, ui: &mut Ui) {
             ui.separator();
             if ui.selectable_label(false, "Place Point").clicked() {
                 app.place_point();
+            }
+            if ui.add_enabled(app.has_point(), egui::Button::selectable(false, "Reset Point")).clicked() {
+                app.stop_placing_point();
+                app.set_point(None);
             }
         });
         chrome::tooltip(shown.response, "Pivot");
@@ -155,8 +160,9 @@ fn placing_point(app: &mut KayeApp, ctx: &egui::Context, inside: bool, rect: Rec
     app.hover = Selection::None;
     let (pressed, secondary) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.secondary_pressed()));
     if inside && pressed {
-        app.view.point = Some(point_under(app, rect, mouse));
         app.view.placing_point = None;
+        let at = point_under(app, rect, mouse);
+        app.set_point(Some(at));
         // The click did what it was for, so it doesn't pick anything as well.
         app.swallow_click = true;
     } else if inside && secondary {
@@ -169,10 +175,21 @@ fn placing_point(app: &mut KayeApp, ctx: &egui::Context, inside: bool, rect: Rec
 /// The point things turn around, or where a click would put it.
 fn paint_point(app: &KayeApp, painter: &egui::Painter, rect: Rect, mouse: Option<Pos2>) {
     let placing = mouse.filter(|m| app.view.placing_point.is_some() && rect.contains(*m));
-    let placed = app.view.point.filter(|_| app.view.pivot == Pivot::Point && app.view.placing_point.is_none());
-    let Some(at) = placing.map(|m| point_under(app, rect, m)).or(placed).and_then(|p| app.camera.world_to_screen(p, rect)) else {
-        return;
-    };
+    let mut points: Vec<Vec3> = placing.map(|m| point_under(app, rect, m)).into_iter().collect();
+    if app.view.pivot == Pivot::Point && app.view.placing_point.is_none() {
+        let limbs = app.limbs_with_points();
+        if limbs.is_empty() {
+            points.extend(app.view.point);
+        } else {
+            points.extend(limbs.into_iter().filter(|b| app.scene.bones[*b].pivot.is_some()).map(|b| gizmo::own_pivot(&app.scene, b)));
+        }
+    }
+    for at in points.into_iter().filter_map(|p| app.camera.world_to_screen(p, rect)) {
+        paint_cross(painter, at);
+    }
+}
+
+fn paint_cross(painter: &egui::Painter, at: Pos2) {
     for (width, color) in [(3.5, Color32::from_black_alpha(130)), (1.5, theme::overlay())] {
         let stroke = Stroke::new(width, color);
         painter.circle_stroke(at, 6.0, stroke);
@@ -434,7 +451,7 @@ fn gizmo_view(app: &KayeApp, rect: Rect) -> Option<GizmoView<'_>> {
     Some(GizmoView {
         camera: &app.camera,
         rect,
-        frame: around(app.scene.bones[bone].frame, app.dragged_with(bone)),
+        frame: Xf::new(app.scene.bones[bone].frame.rot, app.bone_turns_about(bone)),
         space: app.view.space,
         op,
         size: app.settings.viewport.gizmo_size,
@@ -844,6 +861,7 @@ fn want_assets(app: &mut KayeApp) {
         let list = (0..count).filter(|p| wants(&parts[*p])).collect();
         app.asset_parts = Some((count, list));
     }
+    let accustomed = app.settings.viewport.shading == Shading::Accustomed;
     let Some((_, with_assets)) = &app.asset_parts else {
         return;
     };
@@ -856,9 +874,13 @@ fn want_assets(app: &mut KayeApp) {
             app.assets.mesh(mesh);
         }
         let shows = colors || app.scene.rigs[part.rig].kind == RigKind::Shape;
-        if let Some((color, normal)) = part.material.maps().filter(|_| shows) {
-            app.assets.material_map(color, crate::materials::COLOR_SIZE);
-            app.assets.material_map(normal, crate::materials::NORMAL_SIZE);
+        if let Some(maps) = part.material.maps().filter(|_| shows) {
+            for (kind, id) in MapKind::ALL.into_iter().zip(maps) {
+                let used = matches!(kind, MapKind::Color | MapKind::Normal) || accustomed;
+                if used && id != 0 {
+                    app.assets.material_map(id, kind.size());
+                }
+            }
         }
         if shows {
             for decal in &part.decals {
@@ -1073,7 +1095,7 @@ fn part_items(app: &KayeApp, part_look: PartLook) -> PartDraws {
     let accent = linear(theme::accent());
     let accent_soft = linear(theme::accent_soft());
     let look = &app.settings.viewport;
-    let shaded = look.shading == Shading::Shaded;
+    let shaded = look.shading != Shading::Studio;
     // Roblox parts have no outlines, so the shaded mode leaves them off.
     let outlined = !shaded && part_look != PartLook::Camera;
     let plain_edge = Vec4::new(0.0, 0.0, 0.0, if outlined { look.part_edges } else { 0.0 });
@@ -1213,19 +1235,19 @@ fn part_items(app: &KayeApp, part_look: PartLook) -> PartDraws {
 /// A material's look with whichever of Roblox's pictures for it have arrived. Ones that
 /// have are handed to the renderer, which fills each slot once.
 fn material_surface(app: &KayeApp, material: crate::materials::Material, draws: &mut PartDraws) -> Surface {
-    let Some((layer, (color, normal))) = material.layer().zip(material.maps()) else {
-        return Surface::of(material, false, false);
+    let Some((layer, maps)) = material.layer().zip(material.maps()) else {
+        return Surface::of(material, [false; 4]);
     };
-    let mut ready = [false; 2];
-    for (i, (id, is_normal)) in [(color, false), (normal, true)].into_iter().enumerate() {
+    let mut ready = [false; 4];
+    for (i, (id, kind)) in maps.into_iter().zip(MapKind::ALL).enumerate() {
         if let Some(data) = app.assets.loaded_texture(id) {
             ready[i] = true;
-            if !draws.material_maps.iter().any(|m| m.layer == layer && m.normal == is_normal) {
-                draws.material_maps.push(MaterialMap { layer, normal: is_normal, data: data.clone() });
+            if !draws.material_maps.iter().any(|m| m.layer == layer && m.kind == kind) {
+                draws.material_maps.push(MaterialMap { layer, kind, data: data.clone() });
             }
         }
     }
-    Surface::of(material, ready[0], ready[1])
+    Surface::of(material, ready)
 }
 
 /// A flat picture on each face a Decal or Texture sits on. One that hasn't arrived shows
@@ -1494,6 +1516,7 @@ fn build_frame(app: &KayeApp, rect: Rect, ppp: f32) -> FrameInput {
         material_maps: parts.material_maps,
         skinned: parts.skinned,
         bones_on_top: app.view.bones_on_top,
+        lights: part_lights(app),
         style: scene_style(app),
     }
 }
@@ -1515,6 +1538,7 @@ fn camera_frame(app: &KayeApp, picture: Rect, ppp: f32, view: ThroughView) -> Fr
         material_maps: parts.material_maps,
         skinned: parts.skinned,
         bones_on_top: false,
+        lights: part_lights(app),
         style: scene_style(app),
     }
 }
@@ -1539,6 +1563,7 @@ pub(super) fn picture_frame(app: &KayeApp, camera: &crate::camera::OrbitCamera, 
         material_maps: parts.material_maps,
         skinned: parts.skinned,
         bones_on_top: false,
+        lights: part_lights(app),
         style,
     }
 }
@@ -1779,6 +1804,9 @@ fn paint_ik_controls(app: &KayeApp, painter: &egui::Painter, rect: Rect) {
 /// Everything about the scene's look, taken from Preferences and never the theme.
 fn scene_style(app: &KayeApp) -> SceneStyle {
     let look = &app.settings.viewport;
+    if look.shading == Shading::Accustomed {
+        return accustomed_style(app);
+    }
     let light = &app.settings.lighting;
     let shaded = look.shading == Shading::Shaded;
     let (azimuth, elevation) = (light.sun_azimuth.to_radians(), light.sun_elevation.to_radians());
@@ -1806,8 +1834,63 @@ fn scene_style(app: &KayeApp) -> SceneStyle {
         background_alpha: if look.background == ViewportBackground::UiImage && app.has_background() { 0.0 } else { 1.0 },
         grid_color: linear_rgb(look.grid_color),
         grid_opacity: if look.show_grid || walking::is_on(app) { look.grid_opacity } else { 0.0 },
+        accustomed: None,
     }
 }
+
+/// The same from Roblox's Lighting settings.
+fn accustomed_style(app: &KayeApp) -> SceneStyle {
+    let light = &app.settings.accustomed;
+    let look = &app.settings.viewport;
+    let (sun_dir, sun_color) = light.main_light();
+    let (shadow_matrix, shadow_lift) = if light.global_shadows { shadow_view(app, sun_dir) } else { (None, 0.0) };
+    let top = linear_rgb(look.background_top);
+    let bottom = if look.background == ViewportBackground::Solid { top } else { linear_rgb(look.background_bottom) };
+    // Outdoors, the brighter of the two in each color is the one that shows.
+    let ambient = linear_rgb(light.ambient).max(linear_rgb(light.outdoor_ambient));
+    SceneStyle {
+        shaded: true,
+        shadow_matrix,
+        sun_dir,
+        sun_color,
+        sky: Vec3::ZERO,
+        ground: Vec3::ZERO,
+        shadow_softness: light.shadow_edge() / (shadow_lift / LIFT).max(1e-4),
+        shadow_strength: 0.45,
+        floor_shadows: app.settings.lighting.floor_shadows,
+        shadow_lift,
+        background_top: top,
+        background_bottom: bottom,
+        background_alpha: if look.background == ViewportBackground::UiImage && app.has_background() { 0.0 } else { 1.0 },
+        grid_color: linear_rgb(look.grid_color),
+        grid_opacity: if look.show_grid || walking::is_on(app) { look.grid_opacity } else { 0.0 },
+        accustomed: Some(crate::render::Accustomed {
+            exposure: light.exposure.exp2(),
+            environment_diffuse: light.environment_diffuse,
+            environment_specular: light.environment_specular,
+            ambient: ambient * crate::accustomed::AMBIENT,
+            away: linear_rgb(light.color_shift_bottom) * light.brightness * crate::accustomed::SUNLIGHT,
+            daylight: light.daylight(),
+            air: linear_rgb(light.atmosphere_color).extend(light.atmosphere_density),
+            sky: light.sky,
+            glow: light.glow,
+        }),
+    }
+}
+
+/// Every light in a part that shows, for Accustomed.
+fn part_lights(app: &KayeApp) -> Vec<crate::accustomed::Placed> {
+    if app.settings.viewport.shading != Shading::Accustomed {
+        return Vec::new();
+    }
+    let scene = &app.scene;
+    let shown = scene.parts.iter().enumerate().filter(|(id, p)| !p.lights.is_empty() && scene.part_is_visible(*id));
+    let lights: Vec<_> = shown.flat_map(|(_, p)| p.lights.iter().map(|l| l.placed(p.world, p.size))).collect();
+    crate::accustomed::nearest(lights, app.camera.target)
+}
+
+/// How many shadow texels receivers are lifted off themselves.
+const LIFT: f32 = 1.5;
 
 /// The sun's view, fitted around the rig and where its shadow lands on the floor.
 /// Also returns how far to lift receivers off themselves to avoid shadow acne.
@@ -1837,7 +1920,7 @@ fn shadow_view(app: &KayeApp, sun_dir: Vec3) -> (Option<Mat4>, f32) {
     let view = Mat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), eye.extend(1.0)).inverse();
     let projection = glam::camera::rh::proj::directx::orthographic(-radius, radius, -radius, radius, 0.0, radius * 4.0);
     let texel = radius * 2.0 / app.settings.system.shadow_resolution.max(1) as f32;
-    (Some(projection * view), texel * 1.5)
+    (Some(projection * view), texel * LIFT)
 }
 
 fn paint_gizmo(app: &KayeApp, painter: &egui::Painter, rect: Rect, hot: Option<Handle>, mouse: Option<Pos2>) {

@@ -66,7 +66,8 @@ pub enum Pivot {
     Each,
     /// All of them around the middle of where they are.
     Middle,
-    /// All of them around a point put anywhere.
+    /// Each limb around the point put down for it, which goes along with it, or its joint if it
+    /// has none. Whole rigs, and things in the Rigging tab, share one point.
     Point,
 }
 
@@ -225,10 +226,18 @@ pub struct Session {
     pub rig_extras: Vec<(Moving, Xf)>,
     /// The one point everything turns around, or `None` for each thing around itself.
     about: Option<Vec3>,
+    /// Each limb's own point, for the bone dragged and then the extras, in place of `about`.
+    own: Option<(Vec3, Vec<Vec3>)>,
     /// How many times as big a scale has made it, along its own sides.
     pub factor: Vec3,
     /// Every side scales alike, as a rig's do.
     uniform: bool,
+}
+
+/// Where a bone was given to turn around, or its joint.
+pub fn own_pivot(scene: &Scene, bone: BoneId) -> Vec3 {
+    let bone = &scene.bones[bone];
+    bone.pivot.map_or(bone.frame.pos, |at| bone.frame.point(at))
 }
 
 /// The other selected bones that move along with a dragged one. A bone whose parent is also
@@ -274,6 +283,7 @@ impl Session {
             turned: 0.0,
             rig_extras: Vec::new(),
             about: None,
+            own: None,
             factor: Vec3::ONE,
             uniform: false,
         }
@@ -316,9 +326,15 @@ impl Session {
         self
     }
 
+    /// Turns each bone around the point put down for it. Goes after the extras are in.
+    pub fn turning_about_own(mut self, scene: &Scene, bone: BoneId) -> Self {
+        self.own = Some((own_pivot(scene, bone), self.extras.iter().map(|(b, _, _)| own_pivot(scene, *b)).collect()));
+        self
+    }
+
     /// The point the drag turns around.
     pub fn pivot(&self) -> Vec3 {
-        self.about.unwrap_or(self.start_frame.pos)
+        self.about.or(self.own.as_ref().map(|o| o.0)).unwrap_or(self.start_frame.pos)
     }
 
     pub fn with_weights(mut self, weights: Weights) -> Self {
@@ -448,8 +464,16 @@ impl Session {
                 return;
             }
         };
-        for (bone, _, start) in &self.extras {
-            scene.bones[*bone].pose = scene.pose_at(*bone, carried(start));
+        for (i, (bone, _, start)) in self.extras.iter().enumerate() {
+            let to = match &self.own {
+                // The same turn around its own point, and as far as the dragged one's went.
+                Some((main, others)) => {
+                    let moved = whole.point(*main) - *main;
+                    Xf::new((turn * start.rot).normalize(), others[i] + turn * (start.pos - others[i]) + moved)
+                }
+                None => carried(start),
+            };
+            scene.bones[*bone].pose = scene.pose_at(*bone, to);
         }
         scene.set_bone_frame(bone, frame);
     }

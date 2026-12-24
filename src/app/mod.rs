@@ -1095,8 +1095,11 @@ impl KayeApp {
         let bone = modifiers::control_of(&self.scene, bone);
         let selected = self.controlled_bones();
         let weights = self.drag_weights(modal);
-        let about = self.turns_about(self.dragged_with(bone));
-        self.session = Some(Session::new(&self.scene, bone, op, lock, modal, mouse).with_extras(&self.scene, &selected).with_weights(weights).turning_about(about));
+        let session = Session::new(&self.scene, bone, op, lock, modal, mouse).with_extras(&self.scene, &selected).with_weights(weights);
+        self.session = Some(match self.view.pivot {
+            Pivot::Point => session.turning_about_own(&self.scene, bone),
+            _ => session.turning_about(self.turns_about(self.dragged_with(bone))),
+        });
     }
 
     /// Starts a drag of a whole rig, which is left out of the animation.
@@ -1128,6 +1131,40 @@ impl KayeApp {
         std::iter::once(bone).chain(others).map(|b| self.scene.bones[b].frame.pos).collect()
     }
 
+    /// Where the handles go for a bone, which is what a drag of it turns around.
+    pub fn bone_turns_about(&self, bone: BoneId) -> Vec3 {
+        match self.view.pivot {
+            Pivot::Point => crate::gizmo::own_pivot(&self.scene, bone),
+            _ => self.turns_about(self.dragged_with(bone)).unwrap_or(self.scene.bones[bone].frame.pos),
+        }
+    }
+
+    /// The limbs whose own point is being talked about. With none, it's the one that whole
+    /// rigs and things in the Rigging tab share.
+    pub fn limbs_with_points(&self) -> Vec<BoneId> {
+        if self.mode == rig_mode::Mode::Rigging || self.movable_rig().is_some() { Vec::new() } else { self.controlled_bones() }
+    }
+
+    /// Whether what's selected has a point to turn around already.
+    pub fn has_point(&self) -> bool {
+        let limbs = self.limbs_with_points();
+        if limbs.is_empty() { self.view.point.is_some() } else { limbs.iter().any(|b| self.scene.bones[*b].pivot.is_some()) }
+    }
+
+    /// Puts down the point what's selected turns around, or with `None` takes it away.
+    pub fn set_point(&mut self, at: Option<Vec3>) {
+        let limbs = self.limbs_with_points();
+        if limbs.is_empty() {
+            self.view.point = at;
+            return;
+        }
+        self.edit_rig(if at.is_some() { "Place pivot" } else { "Reset pivot" }, |scene, _| {
+            for bone in limbs {
+                scene.bones[bone].pivot = at.map(|at| scene.bones[bone].frame.inverse().point(at));
+            }
+        });
+    }
+
     /// Has the next click in the 3D view place the point to turn things around.
     pub fn place_point(&mut self) {
         self.view.placing_point.get_or_insert(self.view.pivot);
@@ -1136,7 +1173,9 @@ impl KayeApp {
 
     /// Leaves the point where it was. Without one, turning goes back to how it was before.
     pub fn stop_placing_point(&mut self) {
-        if let Some(before) = self.view.placing_point.take().filter(|_| self.view.point.is_none()) {
+        if let Some(before) = self.view.placing_point.take()
+            && !self.has_point()
+        {
             self.view.pivot = before;
         }
     }
@@ -3634,7 +3673,8 @@ impl KayeApp {
         let shading = &mut self.settings.viewport.shading;
         *shading = match shading {
             Shading::Studio => Shading::Shaded,
-            Shading::Shaded => Shading::Studio,
+            Shading::Shaded => Shading::Accustomed,
+            Shading::Accustomed => Shading::Studio,
         };
     }
 
@@ -4161,6 +4201,22 @@ fn backup_interval() -> Duration {
         return Duration::from_secs(seconds);
     }
     BACKUP_EVERY
+}
+
+impl KayeApp {
+    /// Takes the Lighting settings out of a place, for Accustomed.
+    pub(crate) fn copy_lighting(&mut self) {
+        let picked = rfd::FileDialog::new().set_title("Copy a place's lighting").add_filter("Roblox place", &["rbxl", "rbxlx"]).add_filter("All files", &["*"]).pick_file();
+        let Some(path) = picked else {
+            return;
+        };
+        let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| crate::import::read_dom(&bytes));
+        match read.map(|dom| crate::accustomed::Lighting::from_place(&dom)) {
+            Ok(Some(lighting)) => self.settings.accustomed = lighting,
+            Ok(None) => self.toast(ToastKind::Warning, "That file has no Lighting in it. Pick a whole place saved from Studio.".to_string()),
+            Err(error) => self.toast(ToastKind::Error, format!("Couldn't read that place: {error}")),
+        }
+    }
 }
 
 fn pick_save_path(name: &str) -> Option<PathBuf> {

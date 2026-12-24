@@ -12,7 +12,7 @@ use super::{Args, BONES, Kind, Outcome, RIG, Spec, find_bones, find_rig, flag, l
 use crate::camera::ViewPreset;
 use crate::plugins::Workspace;
 use crate::scene::{BoneId, BoneKind, FolderId, RigId};
-use crate::settings::Settings;
+use crate::settings::{Settings, Shading};
 
 /// What only the window can do, already checked.
 #[derive(Debug)]
@@ -52,7 +52,7 @@ pub struct ViewChange {
     pub preset: Option<ViewPreset>,
     pub framing: Option<Framing>,
     pub orthographic: Option<bool>,
-    pub shaded: Option<bool>,
+    pub shading: Option<Shading>,
     pub show_parts: Option<bool>,
     pub show_bones: Option<bool>,
     pub show_grid: Option<bool>,
@@ -92,7 +92,7 @@ pub(super) fn specs() -> Vec<Spec> {
                     "view": { "type": "string", "enum": ["front", "back", "left", "right", "top", "bottom"] },
                     "frame": { "type": "string", "enum": ["all", "selection"], "description": "Fits everything, or what's selected, in the view." },
                     "orthographic": { "type": "boolean" },
-                    "shading": { "type": "string", "enum": ["studio", "shaded"], "description": "Studio is flat, as Roblox Studio looks, and Shaded has the sun and shadows." },
+                    "shading": { "type": "string", "enum": ["studio", "shaded", "accustomed"], "description": "Studio is flat, Shaded has the sun and shadows, and Accustomed is lit as Roblox lights a game." },
                     "show_parts": { "type": "boolean" },
                     "show_bones": { "type": "boolean" },
                     "show_grid": { "type": "boolean" },
@@ -237,18 +237,19 @@ fn set_view(ws: &Workspace, args: &Args) -> Result<ViewChange, String> {
         Some("selection" | "selected") => Some(Framing::Selection),
         Some(_) => return Err("frame is all or selection.".to_string()),
     };
-    let shaded = match text(args, "shading")?.map(|v| plain(&v)).as_deref() {
+    let shading = match text(args, "shading")?.map(|v| plain(&v)).as_deref() {
         None => None,
-        Some("studio") => Some(false),
-        Some("shaded") => Some(true),
-        Some(_) => return Err("shading is studio or shaded.".to_string()),
+        Some("studio") => Some(Shading::Studio),
+        Some("shaded") => Some(Shading::Shaded),
+        Some("accustomed") => Some(Shading::Accustomed),
+        Some(_) => return Err("shading is studio, shaded or accustomed.".to_string()),
     };
     let camera = text(args, "camera")?.map(|name| find_camera(ws, &name)).transpose()?;
     let change = ViewChange {
         preset,
         framing,
         orthographic: flag(args, "orthographic")?,
-        shaded,
+        shading,
         show_parts: flag(args, "show_parts")?,
         show_bones: flag(args, "show_bones")?,
         show_grid: flag(args, "show_grid")?,

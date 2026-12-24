@@ -40,7 +40,7 @@ pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Imported, String> {
     import_dom(&read_dom(bytes)?, file_name)
 }
 
-fn read_dom(bytes: &[u8]) -> Result<WeakDom, String> {
+pub(crate) fn read_dom(bytes: &[u8]) -> Result<WeakDom, String> {
     if bytes.starts_with(b"<roblox!") {
         rbx_binary::from_reader(bytes).map_err(|e| format!("Not a valid .rbxm file: {e}"))
     } else if bytes.starts_with(b"<roblox") {
@@ -403,6 +403,7 @@ fn build_rig(dom: &WeakDom, group: &Group, file_name: &str) -> (Scene, Vec<Strin
             // be impossible to click here.
             locked: false,
             decals,
+            lights: crate::accustomed::Light::of_part(dom, inst),
             surface_appearance,
             file_parent: None,
         });
