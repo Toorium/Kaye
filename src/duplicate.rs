@@ -26,7 +26,7 @@ pub fn copy(scene: &Scene, animation: &Animation, rigs: &[RigId]) -> RigCopy {
     let mut animation = animation.clone();
     // The showing animation's range is only on it once it's been put there.
     animation.store_range();
-    let rigs = rigs.iter().copied().filter(|r| scene.rigs.get(*r).is_some_and(|r| !r.removed)).collect();
+    let rigs = rigs.iter().copied().filter(|r| scene.rigs.get(*r).is_some_and(|r| !r.removed && r.kind != crate::scene::RigKind::Lighting)).collect();
     RigCopy { scene, animation, rigs }
 }
 

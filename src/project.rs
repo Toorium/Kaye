@@ -97,7 +97,7 @@ pub fn with_extension(path: PathBuf) -> PathBuf {
 /// The oldest Kaye that can open this, as the number a project carries. Older ones say it was
 /// saved by a newer version, rather than that it's damaged.
 fn version_of(scene: &Scene, animation: &Animation) -> u32 {
-    let newest = |b: BoneKind| matches!(b, BoneKind::Dial | BoneKind::PathPoint | BoneKind::Effect(_));
+    let newest = |b: BoneKind| matches!(b, BoneKind::Dial | BoneKind::PathPoint | BoneKind::Effect(_)) || b.is_lighting();
     let all = || scene.modifiers.iter().chain(animation.clips.iter().filter_map(|c| c.setup.as_ref()).flat_map(|s| &s.modifiers));
     let newer = |m: &Modifier| match m.kind {
         ModifierKind::Ik(ik) => ik.smooth || ik.planted || ik.top.is_some(),

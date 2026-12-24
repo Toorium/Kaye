@@ -525,7 +525,10 @@ fn track_rows(app: &KayeApp, bones: &[BoneId]) -> Vec<TrackRow> {
 
 /// The rig whose bones the panel lists.
 fn focused_bones(app: &KayeApp) -> Vec<BoneId> {
-    app.focused_rig().map_or_else(Vec::new, |r| app.scene.live_bones(r))
+    let mut bones = app.focused_rig().map_or_else(Vec::new, |r| app.scene.live_bones(r));
+    // Lighting's own holds nothing to key.
+    bones.retain(|b| app.scene.bones[*b].kind != crate::scene::BoneKind::Lighting);
+    bones
 }
 
 /// Brings the selected bone's track into view, once each time the selection changes.

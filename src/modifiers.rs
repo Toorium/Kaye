@@ -1143,7 +1143,8 @@ fn bones_below(scene: &Scene, bone: BoneId, into: &mut Vec<BoneId>) {
 pub fn delete_bones(scene: &mut Scene, bones: &[BoneId]) -> Vec<BoneId> {
     let mut gone = Vec::new();
     for &bone in bones {
-        if scene.bones[bone].removed {
+        // Lighting stays, as it does in Studio.
+        if scene.bones[bone].removed || scene.bones[bone].kind.is_lighting() {
             continue;
         }
         let owner = scene.modifiers.iter().position(|m| match m.kind {
@@ -1578,8 +1579,10 @@ pub fn control_of(scene: &Scene, bone: BoneId) -> BoneId {
 /// The bone whose modifiers apply to this selection. A control stands for its owner, and a
 /// Shake's control for that of what shakes, which can be a control too.
 pub fn owner_of(scene: &Scene, mut bone: BoneId) -> BoneId {
-    if let BoneKind::Effect(_) = scene.bones[bone].kind {
-        return crate::camera_effects::camera_of(scene, bone).unwrap_or(bone);
+    match scene.bones[bone].kind {
+        BoneKind::Effect(_) => return crate::camera_effects::camera_of(scene, bone).unwrap_or(bone),
+        BoneKind::LightSetting(_) => return crate::lighting::object(scene).unwrap_or(bone),
+        _ => {}
     }
     for _ in 0..3 {
         let Some(index) = owner_modifier(scene, bone) else {

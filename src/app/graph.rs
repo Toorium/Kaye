@@ -158,6 +158,9 @@ pub(super) fn channel_name(app: &KayeApp, bone: BoneId, channel: usize) -> &'sta
     if let BoneKind::Effect(effect) = app.scene.bones[bone].kind {
         return effect.settings().iter().find(|s| s.channel == channel).map_or("", |s| s.name);
     }
+    if let BoneKind::LightSetting(setting) = app.scene.bones[bone].kind {
+        return if setting.width() == 1 { setting.label() } else { ["Red", "Green", "Blue"].get(channel).copied().unwrap_or("") };
+    }
     if app.scene.bones[bone].kind == BoneKind::Dial && channel == 0 {
         return "Along Path";
     }
@@ -172,6 +175,8 @@ pub(super) fn channel_name(app: &KayeApp, bone: BoneId, channel: usize) -> &'sta
 pub(super) fn channels(app: &KayeApp, bone: BoneId) -> Vec<usize> {
     match app.scene.bones[bone].kind {
         BoneKind::Effect(effect) => effect.settings().iter().map(|s| s.channel).collect(),
+        BoneKind::LightSetting(setting) => (0..setting.width()).collect(),
+        BoneKind::Lighting => Vec::new(),
         BoneKind::Shake => vec![VALUE_CHANNEL],
         BoneKind::Dial => {
             let along = app.scene.modifiers.iter().any(|m| matches!(m.kind, ModifierKind::Mover(mover) if mover.control == bone && mover.does.index() == crate::movers::PATH));
@@ -687,9 +692,10 @@ fn paint_curve_names(app: &KayeApp, painter: &egui::Painter, layout: &Layout2, p
             labels.push(end.y);
             let name = match channel {
                 VALUE_CHANNEL => "V".to_string(),
+                c if app.scene.bones[bone].kind.is_hidden() => channel_name(app, bone, c).to_string(),
                 c => format!("{}{}", if c < 3 { "P" } else { "R" }, ["X", "Y", "Z"][c % 3]),
             };
-            let name = if several { format!("{} {name}", app.scene.bones[bone].name) } else { name };
+            let name = if several && name != app.scene.bones[bone].name { format!("{} {name}", app.scene.bones[bone].name) } else { name };
             painter.text(end + vec2(-3.0, -1.0), Align2::RIGHT_BOTTOM, name, FontId::proportional(10.0), channel_color(channel));
         }
     }

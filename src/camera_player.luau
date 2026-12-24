@@ -58,11 +58,16 @@ local function set(effects: { [string]: Instance }, camera: Camera, column: Colu
 		camera.FieldOfView = a
 		return
 	end
-	local effect = effects[column.Class] :: any
+	local effect = (if column.Class == "Lighting"
+		then Lighting
+		elseif column.Class == "Atmosphere" then Lighting:FindFirstChildOfClass("Atmosphere")
+		else effects[column.Class]) :: any
 	if not effect then
 		return
 	elseif column.Width == 3 then
 		effect[column.Property] = Color3.new(a, b, c)
+	elseif column.Property == "GlobalShadows" then
+		effect.GlobalShadows = a > 0.5
 	elseif column.Property == "TonemapperPreset" then
 		effect.TonemapperPreset = if a > 0.5 then Enum.TonemapperPreset.Retro else Enum.TonemapperPreset.Default
 	else
@@ -112,6 +117,21 @@ function CameraPlayer.Play(_self: any?, name: string?)
 			effects[effect.ClassName] = copy
 		end
 	end
+	-- The game's own light, which the animation can change but has to give back.
+	local air = Lighting:FindFirstChildOfClass("Atmosphere")
+	local lit: { { Of: any, Property: string, Was: any } } = {}
+	local function keep(column: Column)
+		local of: any = if column.Class == "Lighting" then Lighting elseif column.Class == "Atmosphere" then air else nil
+		if of then
+			table.insert(lit, { Of = of, Property = column.Property, Was = of[column.Property] })
+		end
+	end
+	for _, column in clip.Columns do
+		keep(column)
+	end
+	for _, fixed in clip.Fixed do
+		keep(fixed.Column)
+	end
 	for _, fixed in clip.Fixed do
 		set(effects, camera, fixed.Column, fixed.Values[1], fixed.Values[2], fixed.Values[3])
 	end
@@ -155,6 +175,9 @@ function CameraPlayer.Play(_self: any?, name: string?)
 		RunService:UnbindFromRenderStep(STEP)
 		for _, effect in effects do
 			effect:Destroy()
+		end
+		for _, one in lit do
+			one.Of[one.Property] = one.Was
 		end
 		camera.CameraType, camera.CameraSubject, camera.FieldOfView, camera.CFrame = kind, subject, view, spot
 	end

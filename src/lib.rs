@@ -21,6 +21,7 @@ pub mod gizmo;
 pub mod history;
 pub mod import;
 pub mod library;
+pub mod lighting;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod materials;

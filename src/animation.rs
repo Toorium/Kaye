@@ -2241,12 +2241,12 @@ impl Animation {
     /// one animation's pose doesn't show through in another. That takes in a bone keyed
     /// on only some channels, since the rest come from where it sits. A camera or a
     /// spawned shape keeps its pose, since that's where it was put, and so does a path's point.
-    /// An effect's numbers and a modifier's are settings until they're keyed.
+    /// An effect's numbers, a modifier's and Lighting's are settings until they're keyed.
     pub fn rest_unkeyed(&self, scene: &mut Scene, rig: RigId) {
         for bone in scene.rigs[rig].bones.clone() {
             let kind = scene.bones[bone].kind;
             let keyed = self.tracks.get(&bone).is_some_and(|t| t.keys.iter().fold(0, |set, k| set | k.channels) & ALL_CHANNELS == ALL_CHANNELS);
-            let settings = matches!(kind, BoneKind::Effect(_) | BoneKind::Dial | BoneKind::PathPoint);
+            let settings = matches!(kind, BoneKind::Effect(_) | BoneKind::Dial | BoneKind::PathPoint) || kind.is_lighting();
             if (kind.is_joint() || kind.is_control()) && !settings && !keyed {
                 scene.bones[bone].pose = Xf::IDENTITY;
                 scene.bones[bone].value = 1.0;

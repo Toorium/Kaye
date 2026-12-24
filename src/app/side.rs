@@ -9,13 +9,14 @@ use super::icons::{self, Icon};
 use super::{KayeApp, Named, PropsTab, RowKey, Selection, theme};
 use crate::animation::{CHANNEL_NAMES, VALUE_CHANNEL, angles_near};
 use crate::camera_effects::{self, CameraEffect};
+use crate::lighting::{self, Holds};
 use crate::export::Item;
 use crate::math::Xf;
 use crate::modifiers::{self, Collides, CopyBone, Ik, IkEnd, Limit, LookAt, Modifier, ModifierKind, Ragdoll, Shake, Spring, Unparent};
 use crate::movers::{self, Does, Mover};
 use crate::onion::{self, OnionMode};
 use crate::scene::{BoneId, BoneKind, BoneLink, Drive, FolderId, MAX_FOV, PartId, PartShape, RigId, RigKind};
-use crate::settings::Action;
+use crate::settings::{Action, Shading};
 use crate::templates::Template;
 
 pub(super) const ROW_HEIGHT: f32 = 21.0;
@@ -56,6 +57,8 @@ enum RowKind {
     Folder(FolderId),
     Rig(RigId),
     Bone(BoneId),
+    /// Lighting, which is always listed. It has a control once it's been opened.
+    Lighting(Option<BoneId>),
     PartsFolder,
     Part(PartId),
     /// A camera's root, which stands where it does in Roblox. It's the camera rig's
@@ -98,8 +101,11 @@ fn flatten(app: &KayeApp) -> Vec<Row> {
                 rows.push(Row { depth: 0, kind: RowKind::Folder(id), key: None, expandable: false, rig: None });
             }
         }
+        if "lighting".contains(&filter) || lighting::LightSetting::ALL.iter().any(|s| s.label().to_lowercase().contains(&filter)) {
+            rows.push(lighting_row(app));
+        }
         for (id, b) in scene.bones.iter().enumerate() {
-            if !b.removed && b.name.to_lowercase().contains(&filter) {
+            if !b.removed && !b.kind.is_lighting() && b.name.to_lowercase().contains(&filter) {
                 rows.push(Row { depth: 0, kind: RowKind::Bone(id), key: None, expandable: false, rig: Some(b.rig) });
             }
         }
@@ -126,8 +132,13 @@ fn flatten(app: &KayeApp) -> Vec<Row> {
             rigs[slot(scene.rig_folder(id))].push(id);
         }
     }
+    rows.push(lighting_row(app));
     push_contents(app, 0, 0, &folders, &rigs, &mut rows);
     rows
+}
+
+fn lighting_row(app: &KayeApp) -> Row {
+    Row { depth: 0, kind: RowKind::Lighting(lighting::object(&app.scene)), key: None, expandable: false, rig: None }
 }
 
 /// A folder's own folders first, then everything else in it, as Roblox Studio lists them.
@@ -147,6 +158,9 @@ fn push_contents(app: &KayeApp, slot: usize, depth: usize, folders: &[Vec<Folder
 
 fn push_rig(app: &KayeApp, rig_id: RigId, depth: usize, rows: &mut Vec<Row>) {
     let rig = &app.scene.rigs[rig_id];
+    if rig.kind == RigKind::Lighting {
+        return;
+    }
     let onion = rig.onion.is_some();
     // A camera or shape is one thing, not a rig with a bone in it.
     if rig.kind.is_single() {
@@ -281,6 +295,7 @@ fn row_selection(row: &Row) -> Selection {
         RowKind::Folder(f) => Selection::Folder(f),
         RowKind::Rig(r) | RowKind::Root(r) => Selection::Rig(r),
         RowKind::Bone(b) => Selection::Bone(b),
+        RowKind::Lighting(object) => object.map_or(Selection::None, Selection::Bone),
         RowKind::PartsFolder => Selection::None,
         RowKind::Part(p) => Selection::Part(p),
         RowKind::Onion(r) => Selection::Onion(r),
@@ -288,7 +303,11 @@ fn row_selection(row: &Row) -> Selection {
 }
 
 fn row_is_selected(app: &KayeApp, row: &Row) -> bool {
-    app.is_selected(row_selection(row))
+    match row.kind {
+        // Any of its settings picked in the timeline counts as well.
+        RowKind::Lighting(_) => app.selected_bone().is_some_and(|b| app.scene.bones[b].kind.is_lighting()),
+        _ => app.is_selected(row_selection(row)),
+    }
 }
 
 /// What this row stands for when it's dragged, if it can be moved at all. Bones and parts
@@ -430,7 +449,7 @@ fn toggle_visible(app: &mut KayeApp, row: &Row, visible: bool) {
                 }
             });
         }
-        RowKind::PartsFolder | RowKind::Root(_) => {}
+        RowKind::PartsFolder | RowKind::Root(_) | RowKind::Lighting(_) => {}
     }
 }
 
@@ -453,6 +472,7 @@ fn outliner_row(app: &mut KayeApp, ui: &mut Ui, rows: &[Row], index: usize) {
             let on_bone: Vec<&str> = app.scene.modifiers.iter().filter(|m| m.bone == b).map(Modifier::short_label).collect();
             (bone.name.clone(), (!on_bone.is_empty()).then(|| on_bone.join(", ")), icon, tint)
         }
+        RowKind::Lighting(_) => (lighting::NAME.to_string(), None, Icon::Sun, theme::camera_icon()),
         RowKind::PartsFolder => ("Parts".to_string(), None, Icon::Folder, theme::text_dim()),
         RowKind::Part(p) => (app.scene.parts[p].name.clone(), None, Icon::Part, theme::part_icon()),
         RowKind::Root(_) => ("Root".to_string(), None, Icon::Part, theme::part_icon()),
@@ -554,6 +574,8 @@ fn outliner_row(app: &mut KayeApp, ui: &mut Ui, rows: &[Row], index: usize) {
                     app.collapsed.insert(key);
                 }
             }
+        } else if matches!(row.kind, RowKind::Lighting(_)) {
+            app.open_lighting();
         } else if selection != Selection::None {
             // As in Roblox Studio's Explorer: Ctrl adds or takes out one row, and Shift
             // selects every row from the last one clicked.
@@ -574,7 +596,11 @@ fn outliner_row(app: &mut KayeApp, ui: &mut Ui, rows: &[Row], index: usize) {
 fn row_run(app: &KayeApp, rows: &[Row], index: usize) -> Vec<Selection> {
     let anchor = app.outliner_anchor.and_then(|anchor| rows.iter().position(|row| row_selection(row) == anchor)).unwrap_or(index);
     let (from, to) = (anchor.min(index), anchor.max(index));
-    rows[from..=to].iter().map(row_selection).filter(|s| !matches!(s, Selection::None | Selection::Part(_) | Selection::Onion(_))).collect()
+    rows[from..=to].iter().map(row_selection).filter(|s| match s {
+        Selection::None | Selection::Part(_) | Selection::Onion(_) => false,
+        Selection::Bone(b) => !app.scene.bones[*b].kind.is_lighting(),
+        _ => true,
+    }).collect()
 }
 
 /// Typing a new name in its row. Enter or clicking away keeps it, and Esc doesn't.
@@ -612,6 +638,7 @@ fn row_menu(app: &mut KayeApp, ui: &mut Ui, kind: &RowKind) {
             }
             delete_row(app, ui);
         }
+        RowKind::Lighting(_) => lighting_items(app, ui),
         RowKind::Bone(b) => {
             let rig = app.scene.bones[*b].rig;
             if app.scene.rigs[rig].kind.is_single() {
@@ -826,12 +853,62 @@ fn properties(app: &mut KayeApp, ui: &mut Ui) {
 
 fn selected_tab(app: &mut KayeApp, ui: &mut Ui) {
     match app.selection {
+        Selection::Bone(b) if app.scene.bones[b].kind.is_lighting() => lighting_properties(app, ui),
         Selection::Bone(b) => bone_properties(app, ui, b),
         Selection::Part(p) => part_properties(app, ui, p),
         Selection::Rig(r) => rig_properties(app, ui, r),
         Selection::Folder(f) => folder_properties(app, ui, f),
         Selection::Onion(r) => onion_properties(app, ui, r),
         Selection::None | Selection::Attachment(_) => scene_properties(app, ui),
+    }
+}
+
+/// What the row's menu and the button in Properties both have.
+fn lighting_items(app: &mut KayeApp, ui: &mut Ui) {
+    if ui.button("Copy From a Place File").clicked() {
+        app.copy_lighting();
+        ui.close();
+    }
+    if ui.button("Reset Lighting").clicked() {
+        app.reset_lighting();
+        ui.close();
+    }
+}
+
+/// Lighting's settings, by the names Studio has for them. Each has a key of its own.
+fn lighting_properties(app: &mut KayeApp, ui: &mut Ui) {
+    let mut reset = false;
+    title_row(ui, lighting::NAME, lighting::NAME, |ui| {
+        reset = icon_button(ui, Icon::Reset, true, false, "Reset Lighting").clicked();
+    });
+    if app.settings.viewport.shading != Shading::Accustomed {
+        prop_row(ui, "Shows in", |ui| {
+            if wide_button(ui, "Switch to Accustomed").clicked() {
+                app.settings.viewport.shading = Shading::Accustomed;
+            }
+        });
+    }
+    LABEL_ROOM.set(42.0);
+    let controls = lighting::controls(&app.scene);
+    for title in ["Time", "Light", "Shadows", "Sky"] {
+        section(ui, title, |ui| {
+            for (control, setting) in controls.iter().filter(|(_, s)| s.section() == title) {
+                match setting.holds() {
+                    Holds::Number { min, max, suffix } => number_row(app, ui, *control, 0, setting.label(), min..=max, suffix),
+                    Holds::Color => color_row(app, ui, *control, setting.label()),
+                    Holds::Switch => tick_row(app, ui, *control, setting.label()),
+                }
+            }
+        });
+    }
+    prop_row(ui, "", |ui| {
+        if wide_button(ui, "Copy From a Place File").clicked() {
+            app.copy_lighting();
+        }
+    });
+    LABEL_ROOM.set(0.0);
+    if reset {
+        app.reset_lighting();
     }
 }
 
@@ -970,11 +1047,17 @@ pub(super) enum KeyMark {
     Still,
 }
 
+thread_local! {
+    /// How much further along the fields start, where the names are long.
+    static LABEL_ROOM: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
 /// One line of Properties. Returns what `content` did, and whether the diamond was clicked.
 fn line<R>(ui: &mut Ui, label: &str, mark: Option<KeyMark>, content: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), FIELD_HEIGHT), Sense::hover());
-    ui.painter().text(rect.left_center() + vec2(LABEL_END, 0.0), Align2::RIGHT_CENTER, label, theme::font(), theme::text_dim());
-    let field = Rect::from_min_max(rect.min + vec2(FIELD_START, 0.0), rect.max - vec2(KEY_WIDTH, 0.0));
+    let extra = LABEL_ROOM.get();
+    ui.painter().text(rect.left_center() + vec2(LABEL_END + extra, 0.0), Align2::RIGHT_CENTER, label, theme::font(), theme::text_dim());
+    let field = Rect::from_min_max(rect.min + vec2(FIELD_START + extra, 0.0), rect.max - vec2(KEY_WIDTH, 0.0));
     let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::left_to_right(egui::Align::Center)));
     inside.spacing_mut().item_spacing.x = 4.0;
     inside.spacing_mut().interact_size.y = FIELD_HEIGHT;
@@ -1221,20 +1304,9 @@ fn effect_card(app: &mut KayeApp, ui: &mut Ui, control: BoneId, effect: CameraEf
 
 fn effect_rows(app: &mut KayeApp, ui: &mut Ui, control: BoneId, effect: CameraEffect) {
     match effect {
-        CameraEffect::Tint => return tint_row(app, ui, control),
+        CameraEffect::Tint => return color_row(app, ui, control, "Tint"),
         // It's one or the other, so a tick says it better than a number.
-        CameraEffect::ColorGrading => {
-            let mark = channel_mark(app, control, 0);
-            let mut on = app.scene.bones[control].pose.pos.x > 0.5;
-            let (changed, toggle) = line(ui, "Retro", Some(mark), |ui| ui.checkbox(&mut on, "").changed());
-            if changed {
-                pose_number(app, control, 0, if on { 1.0 } else { 0.0 });
-            }
-            if toggle {
-                app.toggle_channel_key(control, 0);
-            }
-            return settle_number(app, ui, control);
-        }
+        CameraEffect::ColorGrading => return tick_row(app, ui, control, "Retro"),
         _ => {}
     }
     for setting in effect.settings() {
@@ -1243,16 +1315,17 @@ fn effect_rows(app: &mut KayeApp, ui: &mut Ui, control: BoneId, effect: CameraEf
     if effect == CameraEffect::ColorCorrection {
         let tint = camera_effects::camera_of(&app.scene, control).and_then(|camera| camera_effects::find(&app.scene, camera, CameraEffect::Tint));
         if let Some(tint) = tint {
-            tint_row(app, ui, tint);
+            color_row(app, ui, tint, "Tint");
         }
     }
 }
 
-fn tint_row(app: &mut KayeApp, ui: &mut Ui, control: BoneId) {
+/// Three numbers from 0 to 1 as one color.
+fn color_row(app: &mut KayeApp, ui: &mut Ui, control: BoneId, label: &str) {
     let now = app.scene.bones[control].pose.pos;
     let mark = channel_mark(app, control, 0);
     let mut color = now.to_array().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-    let (changed, toggle) = line(ui, "Tint", Some(mark), |ui| ui.color_edit_button_srgb(&mut color).changed());
+    let (changed, toggle) = line(ui, label, Some(mark), |ui| ui.color_edit_button_srgb(&mut color).changed());
     if changed {
         for (channel, value) in color.into_iter().enumerate() {
             pose_number(app, control, channel, value as f32 / 255.0);
@@ -1260,6 +1333,20 @@ fn tint_row(app: &mut KayeApp, ui: &mut Ui, control: BoneId) {
     }
     if toggle {
         app.toggle_key(control);
+    }
+    settle_number(app, ui, control);
+}
+
+/// A number that's 0 or 1, as a tick.
+fn tick_row(app: &mut KayeApp, ui: &mut Ui, control: BoneId, label: &str) {
+    let mark = channel_mark(app, control, 0);
+    let mut on = app.scene.bones[control].pose.pos.x > 0.5;
+    let (changed, toggle) = line(ui, label, Some(mark), |ui| ui.checkbox(&mut on, "").changed());
+    if changed {
+        pose_number(app, control, 0, if on { 1.0 } else { 0.0 });
+    }
+    if toggle {
+        app.toggle_channel_key(control, 0);
     }
     settle_number(app, ui, control);
 }
@@ -1849,7 +1936,7 @@ fn ik_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, ik:
 fn object_rows(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, objects: [Option<RigId>; modifiers::MAX_OBJECTS]) {
     let own_rig = app.scene.bones[bone].rig;
     // Older projects can still have a rig left behind by a deleted shape.
-    let is_there = |rig: RigId| !app.scene.rigs[rig].removed && !(app.scene.rigs[rig].kind.is_single() && app.scene.live_bones(rig).is_empty());
+    let is_there = |rig: RigId| !app.scene.rigs[rig].removed && app.scene.rigs[rig].kind != RigKind::Lighting && !(app.scene.rigs[rig].kind.is_single() && app.scene.live_bones(rig).is_empty());
     let others: Vec<RigId> = (0..app.scene.rigs.len()).filter(|r| *r != own_rig && is_there(*r) && !objects.contains(&Some(*r))).collect();
     prop_row(ui, "Objects", |ui| {
         let has_room = objects.iter().any(Option::is_none);

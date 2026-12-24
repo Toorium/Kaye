@@ -27,6 +27,7 @@ use ustr::ustr;
 
 use crate::animation::{Animation, FrameNumber, Marker, Priority};
 use crate::camera_effects::{self, CameraEffect};
+use crate::lighting::{self, LightSetting};
 use crate::dynamics;
 use crate::materials::Material;
 use crate::math::Xf;
@@ -404,12 +405,19 @@ type Shown = (CameraEffect, Vec<f32>);
 struct Shot {
     fov: f32,
     effects: Vec<Shown>,
+    /// Lighting's settings that have keys. A game keeps its own for the rest.
+    lighting: Vec<(LightSetting, glam::Vec3)>,
 }
 
-fn shot(scene: &Scene, object: BoneId) -> Option<Shot> {
+fn shot(scene: &Scene, animation: &Animation, object: BoneId) -> Option<Shot> {
     (scene.bones[object].kind == BoneKind::Camera).then(|| Shot {
         fov: movers::fov(scene, object),
         effects: camera_effects::effects_of(scene, object).map(|(control, effect)| (effect, camera_effects::shown(scene, control, effect))).collect(),
+        lighting: lighting::controls(scene)
+            .into_iter()
+            .filter(|(control, setting)| setting.property().is_some() && animation.tracks.get(control).is_some_and(|t| !t.keys.is_empty()))
+            .map(|(control, setting)| (setting, setting.within(scene.bones[control].pose.pos)))
+            .collect(),
     })
 }
 
@@ -429,7 +437,7 @@ fn single_moves(scene: &Scene, animation: &Animation, rig: RigId) -> Result<Sing
         for frame in playing.start..=playing.end.max(playing.start) {
             playing.apply(&mut world, frame as f32);
             frames.push(root * world.bones[object].frame);
-            shots.extend(shot(&world, object));
+            shots.extend(shot(&world, &playing, object));
         }
         let moves = frames.iter().any(|f| f.pos.distance(frames[0].pos) > STILL || f.rot.angle_between(frames[0].rot) > STILL) || shots.iter().any(|s| *s != shots[0]);
         if moves {
@@ -439,7 +447,7 @@ fn single_moves(scene: &Scene, animation: &Animation, rig: RigId) -> Result<Sing
         }
     }
     let rest = clips.first().map_or_else(|| root * scene.bones[object].frame, |c| c.frames[0]);
-    let resting = first_shot.or_else(|| shot(scene, object));
+    let resting = first_shot.or_else(|| shot(scene, &animation, object));
     let (value, effects) = resting.map_or((scene.bones[object].value, Vec::new()), |s| (s.fov, s.effects));
     let part = match scene.rigs[rig].kind {
         RigKind::Camera => CAMERA_PART.to_string(),
@@ -597,6 +605,11 @@ fn columns(shots: &[Shot]) -> Vec<Column> {
         }
         for (k, setting) in effect.settings().iter().enumerate() {
             columns.push(Column { class: effect.class(), property: setting.property, rows: numbers().map(|n| vec![n[k]]).collect() });
+        }
+    }
+    for (i, (setting, _)) in first.lighting.iter().enumerate() {
+        if let Some((class, property)) = setting.property() {
+            columns.push(Column { class, property, rows: shots.iter().map(|s| s.lighting[i].1.to_array()[..setting.width()].to_vec()).collect() });
         }
     }
     columns

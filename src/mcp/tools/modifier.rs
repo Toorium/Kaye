@@ -1,11 +1,13 @@
 //! Modifiers, as the Modifiers tab has them: adding one to a bone, setting everything its
 //! card has, switching IK and FK, taking it off, and baking it into keys.
 
+use glam::Vec3;
 use serde_json::{Value, json};
 
 use super::{Args, Kind, Outcome, Spec, bone_names, count, find_bone, find_bones, find_rig, flag, focus, frame, go, list, number, plain, pretty, round, schema, text, within};
 use crate::modifiers::{self, Collides, Ik, IkEnd, MAX_LEAN, MAX_OBJECTS, Modifier, ModifierKind, RAGDOLL_KIND, SHAKE_KIND, SPRING_KIND};
 use crate::camera_effects::{self, CameraEffect};
+use crate::lighting::{self, Holds, LightSetting};
 use crate::movers::{self, Does};
 use crate::plugins::Workspace;
 use crate::posing;
@@ -229,6 +231,20 @@ pub(super) fn specs() -> Vec<Spec> {
             ),
         },
         Spec {
+            name: "set_lighting",
+            title: "Set lighting",
+            description: "Change Lighting, the object with Roblox's own Lighting settings, and say what it's set to. With no settings it only says. They show in Accustomed shading, which set_view switches to. Each setting is animated on its own, and keyed only with key on.",
+            kind: Kind::Change,
+            schema: schema(
+                json!({
+                    "settings": { "type": "object", "description": format!("What to set: {}.", light_settings()) },
+                    "frame": { "type": "integer", "description": super::FRAME },
+                    "key": { "type": "boolean", "description": "Whether to key what's set on the frame. False unless set to true." },
+                }),
+                &[],
+            ),
+        },
+        Spec {
             name: "get_modifiers",
             title: "Get modifiers",
             description: "Read the modifiers on a rig's bones, with everything each one is set to, such as an IK's target, chain and pole, and whether it's switched on. Leave bones out for the whole rig.",
@@ -264,6 +280,7 @@ pub(super) fn run(name: &str, args: &Args, ws: &mut Workspace) -> Option<Result<
         "add_modifier" => add_modifier(ws, args),
         "set_modifier" => set_modifier(ws, args),
         "set_camera_effect" => set_camera_effect(ws, args),
+        "set_lighting" => set_lighting(ws, args),
         "get_modifiers" => get_modifiers(ws, args),
         "remove_modifier" => remove_modifier(ws, args),
         "bake_modifiers" => bake_modifiers(ws, args),
@@ -514,6 +531,62 @@ fn set_camera_effect(ws: &mut Workspace, args: &Args) -> Result<String, String> 
     let what = if had { "Set" } else { "Added" };
     let ending = if said.is_empty() { String::new() } else { format!(": {}", said.join(", ")) };
     Ok(format!("{what} {} on {camera_name}{ending}.", effect.label()))
+}
+
+fn light_settings() -> String {
+    let what = |s: LightSetting| match s.holds() {
+        Holds::Number { min, max, .. } => format!("{} ({min} to {max})", effect_name(s.label())),
+        Holds::Color => format!("{} (a color)", effect_name(s.label())),
+        Holds::Switch => format!("{} (true or false)", effect_name(s.label())),
+    };
+    LightSetting::ALL.map(what).join(", ")
+}
+
+fn set_lighting(ws: &mut Workspace, args: &Args) -> Result<String, String> {
+    let mut sets = Vec::new();
+    match args.get("settings") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(settings)) => {
+            for (key, value) in settings {
+                let setting = LightSetting::ALL.into_iter().find(|s| plain(s.label()) == plain(key)).ok_or_else(|| format!("Lighting doesn't have {key}. It has {}.", light_settings()))?;
+                let numbers = match setting.holds() {
+                    Holds::Number { min, max, .. } => {
+                        let number = value.as_f64().map(|v| v as f32).filter(|v| (min..=max).contains(v)).ok_or_else(|| format!("{key} should be a number from {min} to {max}."))?;
+                        Vec3::X * number
+                    }
+                    Holds::Color => super::color(settings, key)?.map(Vec3::from).ok_or_else(|| format!("{key} should be a color."))?,
+                    Holds::Switch => Vec3::X * f32::from(u8::from(value.as_bool().ok_or_else(|| format!("{key} should be true or false."))?)),
+                };
+                sets.push((setting, numbers));
+            }
+        }
+        Some(_) => return Err("settings should be an object of names and values.".to_string()),
+    }
+    go(ws, frame(args, "frame")?);
+    if !sets.is_empty() {
+        lighting::add(&mut ws.scene);
+        let key = flag(args, "key")?.unwrap_or(false);
+        for (setting, numbers) in &sets {
+            let control = lighting::find(&ws.scene, *setting).ok_or("Lighting is missing that setting.")?;
+            ws.scene.bones[control].pose.pos = *numbers;
+            // One with keys already would go back to them.
+            if key || ws.animation.tracks.contains_key(&control) {
+                ws.set_key(control);
+            }
+        }
+        ws.scene.evaluate();
+    }
+    let now = lighting::of(&ws.scene);
+    let said = LightSetting::ALL.map(|s| {
+        let numbers = s.read(&now);
+        let value = match s.holds() {
+            Holds::Number { .. } => round(numbers.x).to_string(),
+            Holds::Color => super::rgb(numbers.to_array()).to_string(),
+            Holds::Switch => (numbers.x > 0.5).to_string(),
+        };
+        format!("{} {value}", s.label().to_lowercase())
+    });
+    Ok(format!("{} {}.", if sets.is_empty() { "Lighting is" } else { "Set Lighting. It's now" }, said.join(", ")))
 }
 
 fn hangs_from(scene: &Scene, mut at: BoneId, bone: BoneId) -> bool {

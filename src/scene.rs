@@ -248,6 +248,10 @@ pub enum BoneKind {
     PathPoint,
     /// One of a camera's effects, whose settings are its numbers. See `camera_effects.rs`.
     Effect(crate::camera_effects::CameraEffect),
+    /// Stands for Lighting itself, and holds nothing. See `lighting.rs`.
+    Lighting,
+    /// One of Lighting's settings, in its position.
+    LightSetting(crate::lighting::LightSetting),
     /// A shape spawned in Kaye. The bone moves it, and `Bone::part` is what it moves.
     Shape,
 }
@@ -268,6 +272,7 @@ impl BoneKind {
             BoneKind::Dial => "Modifier",
             BoneKind::PathPoint => "Path Point",
             BoneKind::Effect(_) => "Camera Effect",
+            BoneKind::Lighting | BoneKind::LightSetting(_) => "Lighting",
             BoneKind::Shape => "Shape",
         }
     }
@@ -281,9 +286,13 @@ impl BoneKind {
         matches!(self, BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget | BoneKind::PathPoint) || self.is_hidden()
     }
 
+    pub fn is_lighting(self) -> bool {
+        matches!(self, BoneKind::Lighting | BoneKind::LightSetting(_))
+    }
+
     /// A control that's only there for its numbers, so there's nothing of it to see or move.
     pub fn is_hidden(self) -> bool {
-        matches!(self, BoneKind::Shake | BoneKind::Dial | BoneKind::Effect(_))
+        matches!(self, BoneKind::Shake | BoneKind::Dial | BoneKind::Effect(_)) || self.is_lighting()
     }
 }
 
@@ -439,6 +448,8 @@ pub enum RigKind {
     Camera,
     /// Holds one spawned shape, also a single row.
     Shape,
+    /// Holds Lighting's settings. There's one at most, and it can't be deleted or copied.
+    Lighting,
 }
 
 impl RigKind {
@@ -452,12 +463,13 @@ impl RigKind {
             RigKind::Static => "Static model",
             RigKind::Camera => "Camera",
             RigKind::Shape => "Shape",
+            RigKind::Lighting => "Lighting",
         }
     }
 
     /// One object, not a rig with bones in it.
     pub fn is_single(self) -> bool {
-        matches!(self, RigKind::Camera | RigKind::Shape)
+        matches!(self, RigKind::Camera | RigKind::Shape | RigKind::Lighting)
     }
 }
 
@@ -909,15 +921,11 @@ impl Scene {
         id
     }
 
-    /// Adds a camera at `at`. Its pose is its world position, which is what someone
-    /// typing in numbers expects.
-    pub fn add_camera(&mut self, at: Xf, fov: f32) -> BoneId {
-        let number = self.bones.iter().filter(|b| b.kind == BoneKind::Camera).count() + 1;
-        let name = if number == 1 { "Camera".to_string() } else { format!("Camera {number}") };
-        let rig = self.rigs.len();
+    /// A rig for one object, with nothing in it yet.
+    pub(crate) fn add_single(&mut self, name: String, kind: RigKind) -> RigId {
         self.rigs.push(Rig {
-            name: name.clone(),
-            kind: RigKind::Camera,
+            name,
+            kind,
             source_file: String::new(),
             parts: Vec::new(),
             bones: Vec::new(),
@@ -935,6 +943,15 @@ impl Scene {
             sharp: false,
             scale: 1.0,
         });
+        self.rigs.len() - 1
+    }
+
+    /// Adds a camera at `at`. Its pose is its world position, which is what someone
+    /// typing in numbers expects.
+    pub fn add_camera(&mut self, at: Xf, fov: f32) -> BoneId {
+        let number = self.bones.iter().filter(|b| b.kind == BoneKind::Camera).count() + 1;
+        let name = if number == 1 { "Camera".to_string() } else { format!("Camera {number}") };
+        let rig = self.add_single(name.clone(), RigKind::Camera);
         let id = self.add_control(name, BoneKind::Camera, rig, Xf::IDENTITY, fov);
         self.bones[id].pose = at;
         // Picks up along the view line, not just at the lens.
@@ -947,28 +964,9 @@ impl Scene {
     pub fn add_shape(&mut self, shape: PartShape, at: Xf, size: Vec3) -> BoneId {
         let same = self.bones.iter().filter(|b| !b.removed).filter_map(|b| b.part).filter(|p| self.parts[*p].shape == shape).count();
         let name = if same == 0 { shape.label().to_string() } else { format!("{} {}", shape.label(), same + 1) };
-        let rig = self.rigs.len();
         let part = self.parts.len();
-        self.rigs.push(Rig {
-            name: name.clone(),
-            kind: RigKind::Shape,
-            source_file: String::new(),
-            parts: vec![part],
-            bones: Vec::new(),
-            visible: true,
-            shirt: None,
-            pants: None,
-            placement: Xf::IDENTITY,
-            removed: false,
-            model: None,
-            folder: None,
-            onion: None,
-            sets: Vec::new(),
-            prepared: false,
-            rigged: false,
-            sharp: false,
-            scale: 1.0,
-        });
+        let rig = self.add_single(name.clone(), RigKind::Shape);
+        self.rigs[rig].parts.push(part);
         let id = self.add_control(name.clone(), BoneKind::Shape, rig, Xf::IDENTITY, 1.0);
         self.bones[id].pose = at;
         self.bones[id].part = Some(part);

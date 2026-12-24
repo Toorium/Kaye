@@ -68,6 +68,7 @@ pub fn bone_icon(kind: BoneKind) -> (Icon, Color32) {
         BoneKind::Camera => (Icon::Camera, theme::camera_icon()),
         BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget | BoneKind::PathPoint => (Icon::Target, theme::accent_soft()),
         BoneKind::Effect(_) => (Icon::Effect, theme::camera_icon()),
+        BoneKind::Lighting | BoneKind::LightSetting(_) => (Icon::Sun, theme::camera_icon()),
         BoneKind::Dial => (Icon::Dial, theme::modifier_icon()),
         BoneKind::Shake => (Icon::Shake, theme::modifier_icon()),
         BoneKind::Shape => (Icon::Part, theme::part_icon()),
@@ -650,9 +651,16 @@ pub fn shading_menu(app: &mut KayeApp, ui: &mut Ui) {
         }
         ui.separator();
         switch(ui, true, &mut app.settings.viewport.part_colors, "Part Colors");
-        let settings = &mut app.settings;
-        let shadows = if settings.viewport.shading == Shading::Accustomed { &mut settings.accustomed.global_shadows } else { &mut settings.lighting.shadows };
-        switch(ui, true, shadows, "Shadows");
+        if app.settings.viewport.shading == Shading::Accustomed {
+            let was = crate::lighting::of(&app.scene).global_shadows;
+            let mut on = was;
+            switch(ui, true, &mut on, "Shadows");
+            if on != was {
+                app.set_light(crate::lighting::LightSetting::GlobalShadows, if on { glam::Vec3::X } else { glam::Vec3::ZERO });
+            }
+        } else {
+            switch(ui, true, &mut app.settings.lighting.shadows, "Shadows");
+        }
     });
 }
 

@@ -519,7 +519,7 @@ fn nothing_open() -> String {
 }
 
 fn live_rigs(scene: &Scene) -> Vec<RigId> {
-    (0..scene.rigs.len()).filter(|r| !scene.rigs[*r].removed).collect()
+    (0..scene.rigs.len()).filter(|r| !scene.rigs[*r].removed && scene.rigs[*r].kind != crate::scene::RigKind::Lighting).collect()
 }
 
 /// The rig named in `rig`, or else the one in focus, or the first with joints.

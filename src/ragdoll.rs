@@ -611,7 +611,7 @@ impl Ragdolls {
         let falling: BTreeSet<RigId> = self.bodies.iter().map(|b| scene.bones[b.bone].rig).collect();
         for rig in (0..scene.rigs.len()).filter(|r| !scene.rigs[*r].removed) {
             // Cameras have a part to them in Roblox, and nothing to bump into.
-            if scene.rigs[rig].bones.iter().any(|b| scene.bones[*b].kind == BoneKind::Camera) {
+            if scene.rigs[rig].bones.iter().any(|b| scene.bones[*b].kind == BoneKind::Camera || scene.bones[*b].kind.is_lighting()) {
                 continue;
             }
             if falling.contains(&rig) {

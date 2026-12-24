@@ -1874,7 +1874,7 @@ fn scene_style(app: &KayeApp) -> SceneStyle {
 
 /// The same from Roblox's Lighting settings.
 fn accustomed_style(app: &KayeApp) -> SceneStyle {
-    let light = &app.settings.accustomed;
+    let light = &crate::lighting::of(&app.scene);
     let look = &app.settings.viewport;
     let (sun_dir, sun_color) = light.main_light();
     let (shadow_matrix, shadow_lift) = if light.global_shadows { shadow_view(app, sun_dir) } else { (None, 0.0) };

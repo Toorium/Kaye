@@ -390,35 +390,12 @@ fn lighting(app: &mut KayeApp, ui: &mut Ui) {
     }
 }
 
-/// Roblox's own Lighting settings, by the names Studio has for them.
+/// Accustomed's settings are the project's own, so they're on Lighting in the Workspace.
 fn accustomed(app: &mut KayeApp, ui: &mut Ui) {
-    let s = &mut app.settings.accustomed;
-    heading(ui, "Time");
-    slider(ui, "Clock Time", &mut s.clock_time, 0.0..=24.0, "");
-    slider(ui, "Latitude", &mut s.latitude, -90.0..=90.0, "\u{b0}");
-    heading(ui, "Light");
-    slider(ui, "Brightness", &mut s.brightness, 0.0..=10.0, "");
-    slider(ui, "Exposure", &mut s.exposure, -5.0..=5.0, "");
-    color(ui, "Ambient", &mut s.ambient);
-    color(ui, "Outdoor Ambient", &mut s.outdoor_ambient);
-    color(ui, "Color Shift Top", &mut s.color_shift_top);
-    color(ui, "Color Shift Bottom", &mut s.color_shift_bottom);
-    slider(ui, "Environment Diffuse", &mut s.environment_diffuse, 0.0..=1.0, "");
-    slider(ui, "Environment Specular", &mut s.environment_specular, 0.0..=1.0, "");
-    heading(ui, "Shadows");
-    toggle(ui, "Global Shadows", &mut s.global_shadows);
-    slider(ui, "Shadow Softness", &mut s.shadow_softness, 0.0..=1.0, "");
-    heading(ui, "Sky");
-    toggle(ui, "Show Sky", &mut s.sky);
-    toggle(ui, "Bloom", &mut s.glow);
-    slider(ui, "Atmosphere Density", &mut s.atmosphere_density, 0.0..=1.0, "");
-    color(ui, "Atmosphere Color", &mut s.atmosphere_color);
     ui.add_space(8.0);
-    if row(ui, "", |ui| ui.button("Copy From a Place File").clicked()) {
-        app.copy_lighting();
-    }
-    if reset(ui) {
-        app.settings.accustomed = Default::default();
+    row(ui, "", |ui| ui.label("Its settings are on Lighting, in the Workspace."));
+    if row(ui, "", |ui| ui.button("Open Lighting").clicked()) {
+        app.open_lighting();
     }
 }
 

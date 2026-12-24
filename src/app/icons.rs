@@ -64,6 +64,7 @@ icons! {
     Shake => "shake",
     Dial => "sliders-horizontal",
     Effect => "aperture",
+    Sun => "sun",
     Target => "target",
     Close => "x",
     Animations => "film-strip",

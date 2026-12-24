@@ -97,7 +97,10 @@ impl PublishPopup {
 impl KayeApp {
     /// The animations there are to publish, as places in `Animation::clips`.
     fn publishable(&self) -> Vec<usize> {
-        (0..self.animation.clips.len()).filter(|c| !self.scene.live_bones(self.animation.clips[*c].rig).is_empty()).collect()
+        (0..self.animation.clips.len()).filter(|c| {
+            let rig = self.animation.clips[*c].rig;
+            !self.scene.live_bones(rig).is_empty() && self.scene.rigs[rig].kind != crate::scene::RigKind::Lighting
+        }).collect()
     }
 
     /// The animation Publish to Roblox would start with.

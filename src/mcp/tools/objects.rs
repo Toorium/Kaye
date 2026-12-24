@@ -96,10 +96,10 @@ pub(super) enum Object {
     Folder(FolderId),
 }
 
-/// Rigs, shapes and cameras still in the Workspace. A deleted shape can leave its rig behind
+/// Rigs, shapes and cameras still in the Workspace. Lighting has a tool of its own. A deleted shape can leave its rig behind
 /// in older projects, which doesn't count.
 pub(super) fn live_objects(scene: &Scene) -> Vec<RigId> {
-    (0..scene.rigs.len()).filter(|r| !scene.rigs[*r].removed && !(scene.rigs[*r].kind.is_single() && scene.live_bones(*r).is_empty())).collect()
+    (0..scene.rigs.len()).filter(|r| !scene.rigs[*r].removed && scene.rigs[*r].kind != RigKind::Lighting && !(scene.rigs[*r].kind.is_single() && scene.live_bones(*r).is_empty())).collect()
 }
 
 fn live_folders(scene: &Scene) -> Vec<FolderId> {

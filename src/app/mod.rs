@@ -868,13 +868,14 @@ impl KayeApp {
     /// The joint, camera or shape the Modifiers tab works on. A target stands for the bone it
     /// drives.
     pub fn modifier_bone(&self) -> Option<BoneId> {
-        Some(modifiers::owner_of(&self.scene, self.selection_bone()?))
+        let bone = self.selection_bone().filter(|b| !self.scene.bones[*b].kind.is_lighting())?;
+        Some(modifiers::owner_of(&self.scene, bone))
     }
 
     /// What a Shake added now would go on. Like a move by hand, one for a foot under IK goes on
     /// its target, so the whole leg shakes.
     pub fn shakes_on(&self) -> Option<BoneId> {
-        let bone = self.selection_bone()?;
+        let bone = self.selection_bone().filter(|b| !self.scene.bones[*b].kind.is_lighting())?;
         let is_hidden = self.scene.bones[bone].kind.is_hidden();
         Some(modifiers::control_of(&self.scene, if is_hidden { modifiers::owner_of(&self.scene, bone) } else { bone }))
     }
@@ -893,6 +894,8 @@ impl KayeApp {
             }
         }
         numbers.retain(|b| !bones.contains(b));
+        // Lighting itself has no curves, only its settings do.
+        bones.retain(|b| self.scene.bones[*b].kind != BoneKind::Lighting);
         bones.extend(numbers);
         bones
     }
@@ -1020,7 +1023,7 @@ impl KayeApp {
         for selection in std::iter::once(self.selection).chain(self.extras()) {
             let item = match selection {
                 Selection::Rig(r) => Some(export::Item::Rig(r)),
-                Selection::Bone(b) if scene.rigs[scene.bones[b].rig].kind.is_single() => Some(export::Item::Rig(scene.bones[b].rig)),
+                Selection::Bone(b) if scene.rigs[scene.bones[b].rig].kind.is_single() && !scene.bones[b].kind.is_lighting() => Some(export::Item::Rig(scene.bones[b].rig)),
                 Selection::Folder(f) => Some(export::Item::Folder(f)),
                 _ => None,
             };
@@ -1379,7 +1382,7 @@ impl KayeApp {
             Selection::Rig(r) => Some(r),
             _ => None,
         };
-        let single = selected.filter(|r| self.scene.rigs[*r].kind.is_single() && !self.scene.live_bones(*r).is_empty());
+        let single = selected.filter(|r| self.scene.rigs[*r].kind.is_single() && self.scene.rigs[*r].kind != RigKind::Lighting && !self.scene.live_bones(*r).is_empty());
         single.or_else(|| self.focused_rig().filter(has_joints)).or_else(|| (0..self.scene.rigs.len()).find(has_joints))
     }
 
@@ -3514,6 +3517,8 @@ impl KayeApp {
     /// The bones a keyframe command acts on.
     pub fn key_targets(&self) -> Vec<BoneId> {
         match self.selection {
+            // Lighting itself stands for all of its settings.
+            Selection::Bone(b) if self.scene.bones[b].kind == BoneKind::Lighting => crate::lighting::controls(&self.scene).into_iter().map(|(b, _)| b).collect(),
             Selection::Bone(_) => self.controlled_bones(),
             Selection::Rig(r) => self.scene.live_bones(r),
             _ => Vec::new(),
@@ -4261,6 +4266,34 @@ fn backup_interval() -> Duration {
 }
 
 impl KayeApp {
+    /// Selects Lighting, putting it in the project the first time.
+    pub fn open_lighting(&mut self) {
+        if crate::lighting::object(&self.scene).is_none() {
+            self.edit_rig("Open Lighting", |scene, _| {
+                crate::lighting::add(scene);
+            });
+        }
+        if let Some(object) = crate::lighting::object(&self.scene) {
+            self.select(Selection::Bone(object));
+        }
+    }
+
+    /// Changes one of Lighting's settings from somewhere other than its own Properties.
+    pub fn set_light(&mut self, setting: crate::lighting::LightSetting, numbers: glam::Vec3) {
+        if crate::lighting::object(&self.scene).is_none() {
+            self.edit_rig("Open Lighting", |scene, _| {
+                crate::lighting::add(scene);
+            });
+        }
+        if let Some(control) = crate::lighting::find(&self.scene, setting) {
+            self.apply_poses(&format!("Change {}", setting.label()), vec![(control, Xf::new(glam::Quat::IDENTITY, numbers))]);
+        }
+    }
+
+    pub fn reset_lighting(&mut self) {
+        self.edit_rig("Reset Lighting", |scene, animation| crate::lighting::replace(scene, animation, &Default::default()));
+    }
+
     /// Takes the Lighting settings out of a place, for Accustomed.
     pub(crate) fn copy_lighting(&mut self) {
         let picked = rfd::FileDialog::new().set_title("Copy a place's lighting").add_filter("Roblox place", &["rbxl", "rbxlx"]).add_filter("All files", &["*"]).pick_file();
@@ -4269,7 +4302,7 @@ impl KayeApp {
         };
         let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| crate::import::read_dom(&bytes));
         match read.map(|dom| crate::accustomed::Lighting::from_place(&dom)) {
-            Ok(Some(lighting)) => self.settings.accustomed = lighting,
+            Ok(Some(light)) => self.edit_rig("Copy lighting", |scene, animation| crate::lighting::replace(scene, animation, &light)),
             Ok(None) => self.toast(ToastKind::Warning, "That file has no Lighting in it. Pick a whole place saved from Studio.".to_string()),
             Err(error) => self.toast(ToastKind::Error, format!("Couldn't read that place: {error}")),
         }

@@ -411,7 +411,6 @@ pub struct Settings {
     pub theme: ThemeSettings,
     pub viewport: ViewportSettings,
     pub lighting: LightingSettings,
-    pub accustomed: crate::accustomed::Lighting,
     pub animation: AnimationSettings,
     pub navigation: NavigationSettings,
     pub system: SystemSettings,
