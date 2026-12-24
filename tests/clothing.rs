@@ -354,3 +354,66 @@ fn a_surface_appearance_texture_is_marked() {
     assert!(hand.surface_appearance);
     assert_eq!(hand.texture_asset.as_deref(), Some("rbxassetid://7"));
 }
+
+#[test]
+fn r6_limbs_have_roblox_beveled_shape() {
+    let (all, ranges) = meshes::build_all();
+    // Measured from Roblox's own `leftarm.mesh` and `torso.mesh`: 44 triangles, with every edge
+    // cut by 0.065 studs, and each corner shaded as the flat side it lies on.
+    for (kind, studs) in [(MeshKind::BeveledTorso, Vec3::new(2.0, 2.0, 1.0)), (MeshKind::BeveledLeftLimb, Vec3::new(1.0, 2.0, 1.0)), (MeshKind::BeveledRightLimb, Vec3::new(1.0, 2.0, 1.0))] {
+        let range = ranges.iter().find(|(k, _)| *k == kind).unwrap().1;
+        assert_eq!(range.index_count, 44 * 3, "{kind:?}");
+        let indices = &all.indices[range.first_index as usize..(range.first_index + range.index_count) as usize];
+        let mut points = Vec::<Vec3>::new();
+        for triangle in indices.chunks_exact(3) {
+            let corners = [0, 1, 2].map(|i| &all.vertices[triangle[i] as usize]);
+            let spots = corners.map(|v| Vec3::from_array(v.pos) * studs);
+            let out = (spots[1] - spots[0]).cross(spots[2] - spots[0]);
+            assert!(out.dot(spots[0] + spots[1] + spots[2]) > 0.0, "{kind:?} has a triangle facing in");
+            for (vertex, spot) in corners.into_iter().zip(spots) {
+                let normal = Vec3::from_array(vertex.normal);
+                let side = normal.abs().max_position();
+                for axis in 0..3 {
+                    let want = studs[axis] * 0.5 - if axis == side { 0.0 } else { 0.065 };
+                    assert!((spot[axis].abs() - want).abs() < 1e-4, "{kind:?} at {spot}");
+                }
+                assert!(spot.dot(normal) > 0.0);
+                assert!(vertex.uv.iter().all(|v| (0.0..=1.0).contains(v)));
+                if !points.iter().any(|p| p.distance(spot) < 1e-4) {
+                    points.push(spot);
+                }
+            }
+        }
+        assert_eq!(points.len(), 24, "{kind:?}");
+    }
+}
+
+#[test]
+fn beveled_limbs_wear_clothes_where_square_ones_do() {
+    let (all, ranges) = meshes::build_all();
+    let corners = |kind: MeshKind| {
+        let range = ranges.iter().find(|(k, _)| *k == kind).unwrap().1;
+        all.indices[range.first_index as usize..(range.first_index + range.index_count) as usize].iter().map(|i| all.vertices[*i as usize]).collect::<Vec<_>>()
+    };
+    for (beveled, square) in [(MeshKind::BeveledTorso, MeshKind::ClothedTorso), (MeshKind::BeveledLeftLimb, MeshKind::ClothedLeftLimb), (MeshKind::BeveledRightLimb, MeshKind::ClothedRightLimb)] {
+        // A cut corner shows the pixel a few across from the one the square corner does.
+        let square = corners(square);
+        for vertex in corners(beveled) {
+            let near = square.iter().map(|s| ((s.uv[0] - vertex.uv[0]) * WIDTH as f32).hypot((s.uv[1] - vertex.uv[1]) * HEIGHT as f32)).fold(f32::INFINITY, f32::min);
+            assert!(near < 3.0, "{beveled:?} is {near} pixels off");
+        }
+    }
+}
+
+#[test]
+fn sharpening_a_rig_can_be_undone_and_is_saved() {
+    let mut scene = kaye::templates::Template::R6.scene();
+    assert!(scene.rigs[0].can_sharpen() && !scene.rigs[0].sharp);
+    let before = scene.rig_state();
+    scene.rigs[0].sharp = true;
+    assert_ne!(scene.rig_state(), before);
+    let saved: Scene = serde_json::from_str(&serde_json::to_string(&scene).unwrap()).unwrap();
+    assert!(saved.rigs[0].sharp);
+    scene.restore_rig_state(&before);
+    assert!(!scene.rigs[0].sharp);
+}

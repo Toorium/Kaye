@@ -37,6 +37,10 @@ pub enum MeshKind {
     ClothedTorso,
     ClothedRightLimb,
     ClothedLeftLimb,
+    /// The R6 body as Roblox draws it, with every edge cut at an angle.
+    BeveledTorso,
+    BeveledRightLimb,
+    BeveledLeftLimb,
     /// Roblox's classic rounded head, with UVs that lay a face decal over its front.
     Head,
     /// A mesh downloaded from Roblox, by its asset id.
@@ -45,7 +49,7 @@ pub enum MeshKind {
     Skinned(usize),
 }
 
-pub const MESH_KINDS: [MeshKind; 13] = [
+pub const MESH_KINDS: [MeshKind; 16] = [
     MeshKind::Cube,
     MeshKind::Sphere,
     MeshKind::Joint,
@@ -57,6 +61,9 @@ pub const MESH_KINDS: [MeshKind; 13] = [
     MeshKind::ClothedTorso,
     MeshKind::ClothedRightLimb,
     MeshKind::ClothedLeftLimb,
+    MeshKind::BeveledTorso,
+    MeshKind::BeveledRightLimb,
+    MeshKind::BeveledLeftLimb,
     MeshKind::Head,
     MeshKind::Decal,
 ];
@@ -273,6 +280,83 @@ fn clothed(m: &mut MeshData, panels: [Panel; 6]) {
     }
 }
 
+/// How much Roblox cuts off each edge of an R6 body part, in studs.
+const BEVEL: f32 = 0.065;
+
+/// An R6 body part of `studs`, scaled to a unit box: the shape of Roblox's own `leftarm.mesh`,
+/// `torso.mesh` and the rest, point for point. Each corner is shaded as the flat side it's on,
+/// which is what makes the edges look rounded. Clothes run on over the cut edges, as they do
+/// in Roblox, with the edges around the top and bottom belonging to the sides.
+fn beveled(m: &mut MeshData, studs: Vec3, panels: [Panel; 6]) {
+    let sign = [-1.0f32, 1.0];
+    // The three points a corner is cut into, by the side each one lies on.
+    let point = |corner: Vec3, side: usize| {
+        let mut p = corner * (studs * 0.5 - Vec3::splat(BEVEL));
+        p[side] = corner[side] * studs[side] * 0.5;
+        (p / studs, side)
+    };
+    // How far along a panel a flat side reaches, of the half that the panel is. Roblox leaves
+    // two of the template's pixels for the cut edge.
+    let panel_side = |axis: usize, value: f32| usize::from(value < 0.0) + axis * 2;
+    let mut polygon = |points: &[(Vec3, usize)], face: usize| {
+        let axis = face / 2;
+        let outward: Vec3 = points.iter().map(|p| p.0).sum();
+        let first = m.vertices.len() as u32;
+        let [left, top, width, height] = panels[face];
+        for (p, side) in points {
+            let mut normal = Vec3::ZERO;
+            normal[*side] = p[*side].signum();
+            let mut spot = *p;
+            for i in (0..3).filter(|i| *i != axis) {
+                let pixels = if i == 1 { height } else { width };
+                let flat = 0.5 - 2.0 / pixels;
+                spot[i] = if p[i].abs() > 0.4999 || *side != axis && i == *side { 0.5 } else { flat } * p[i].signum();
+            }
+            let [across, down] = panel_spot(face, spot);
+            m.vertices.push(Vertex {
+                pos: (*p).into(),
+                normal: normal.into(),
+                edge: [2.0; 3],
+                uv: [(left + across * width) / TEMPLATE_SIZE[0], (top + down * height) / TEMPLATE_SIZE[1]],
+            });
+        }
+        let turn = (points[1].0 - points[0].0).cross(points[2].0 - points[0].0);
+        for i in 1..points.len() as u32 - 1 {
+            let (b, c) = if turn.dot(outward) < 0.0 { (i + 1, i) } else { (i, i + 1) };
+            m.indices.extend([first, first + b, first + c]);
+        }
+    };
+    for axis in 0..3 {
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        for s in sign {
+            let at = |a: f32, b: f32| {
+                let mut corner = Vec3::ZERO;
+                (corner[axis], corner[u], corner[v]) = (s, a, b);
+                point(corner, axis)
+            };
+            polygon(&[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)], panel_side(axis, s));
+            // The edges running along this axis, between the sides facing `u` and `v`.
+            for t in sign {
+                let corner = |along: f32| {
+                    let mut corner = Vec3::ZERO;
+                    (corner[axis], corner[u], corner[v]) = (along, s, t);
+                    corner
+                };
+                let (wears, value) = if u == 1 { (v, t) } else if v == 1 { (u, s) } else { (2, if u == 2 { s } else { t }) };
+                polygon(&[point(corner(-1.0), u), point(corner(1.0), u), point(corner(1.0), v), point(corner(-1.0), v)], panel_side(wears, value));
+            }
+        }
+    }
+    for x in sign {
+        for y in sign {
+            for z in sign {
+                let corner = Vec3::new(x, y, z);
+                polygon(&[point(corner, 0), point(corner, 1), point(corner, 2)], panel_side(2, z));
+            }
+        }
+    }
+}
+
 /// A cylinder with its ends rounded over, as wide and as tall as a unit box, turned from
 /// a profile with the proportions of Roblox's own `head.mesh`. A curved surface has no box
 /// edges to outline, so it lights its rim when selected, like a real mesh.
@@ -347,6 +431,9 @@ pub fn build_all() -> (MeshData, Vec<(MeshKind, MeshRange)>) {
             MeshKind::ClothedTorso => clothed(&mut m, TORSO_PANELS),
             MeshKind::ClothedRightLimb => clothed(&mut m, RIGHT_LIMB_PANELS),
             MeshKind::ClothedLeftLimb => clothed(&mut m, LEFT_LIMB_PANELS),
+            MeshKind::BeveledTorso => beveled(&mut m, Vec3::new(2.0, 2.0, 1.0), TORSO_PANELS),
+            MeshKind::BeveledRightLimb => beveled(&mut m, Vec3::new(1.0, 2.0, 1.0), RIGHT_LIMB_PANELS),
+            MeshKind::BeveledLeftLimb => beveled(&mut m, Vec3::new(1.0, 2.0, 1.0), LEFT_LIMB_PANELS),
             MeshKind::Head => head(&mut m),
             MeshKind::Asset(_) | MeshKind::Skinned(_) => {}
         }

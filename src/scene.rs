@@ -475,6 +475,17 @@ pub struct Rig {
     /// part positions into the model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rigged: bool,
+    /// Its body is drawn with square edges, in place of Roblox's beveled ones. Only how it
+    /// looks in Kaye, so it's never exported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sharp: bool,
+}
+
+impl Rig {
+    /// Whether it has a body whose edges Sharpen can square off.
+    pub fn can_sharpen(&self) -> bool {
+        matches!(self.kind, RigKind::R6 | RigKind::R15)
+    }
 }
 
 /// Some of a rig's bones under a name, so they can all be picked again at once.
@@ -541,6 +552,7 @@ pub struct RigState {
     folders: Vec<Folder>,
     rig_folders: Vec<Option<FolderId>>,
     onions: Vec<Option<OnionSkin>>,
+    sharp: Vec<bool>,
     sets: Vec<Vec<SelectionSet>>,
     /// What rigging changes: what holds each part and where it sits in the file,
     drives: Vec<(Drive, Xf, Option<PartId>)>,
@@ -856,6 +868,7 @@ impl Scene {
             sets: Vec::new(),
             prepared: false,
             rigged: false,
+            sharp: false,
         });
         let id = self.add_control(name, BoneKind::Camera, rig, Xf::IDENTITY, fov);
         self.bones[id].pose = at;
@@ -888,6 +901,7 @@ impl Scene {
             sets: Vec::new(),
             prepared: false,
             rigged: false,
+            sharp: false,
         });
         let id = self.add_control(name.clone(), BoneKind::Shape, rig, Xf::IDENTITY, 1.0);
         self.bones[id].pose = at;
@@ -1031,6 +1045,7 @@ impl Scene {
             folders: self.folders.clone(),
             rig_folders: self.rigs.iter().map(|r| r.folder).collect(),
             onions: self.rigs.iter().map(|r| r.onion).collect(),
+            sharp: self.rigs.iter().map(|r| r.sharp).collect(),
             sets: self.rigs.iter().map(|r| r.sets.clone()).collect(),
             drives: self.parts.iter().map(|p| (p.drive, p.file_cframe, p.file_parent)).collect(),
             bone_tree: self.bones.iter().map(|b| (b.parent, b.children.clone(), b.name.clone(), b.tail_local, b.link_to_parent_tail)).collect(),
@@ -1078,6 +1093,7 @@ impl Scene {
             }
             rig.folder = state.rig_folders.get(id).copied().flatten();
             rig.onion = state.onions.get(id).copied().flatten();
+            rig.sharp = state.sharp.get(id).copied().unwrap_or_default();
             rig.sets = state.sets.get(id).cloned().unwrap_or_default();
         }
         for (part, (drive, file_cframe, file_parent)) in self.parts.iter_mut().zip(&state.drives) {

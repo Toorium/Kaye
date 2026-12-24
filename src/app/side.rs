@@ -634,6 +634,14 @@ fn row_menu(app: &mut KayeApp, ui: &mut Ui, kind: &RowKind) {
                 ui.separator();
                 super::viewport::onion_items(app, ui);
             }
+            if app.scene.rigs[*r].can_sharpen() {
+                ui.separator();
+                let mut sharp = app.scene.rigs[*r].sharp;
+                if ui.checkbox(&mut sharp, "Sharpen").on_hover_text("Square edges on the body, in place of Roblox's beveled ones. Only how it looks in Kaye.").clicked() {
+                    app.edit_rig(if sharp { "Sharpen rig" } else { "Undo sharpen" }, |scene, _| scene.rigs[*r].sharp = sharp);
+                    ui.close();
+                }
+            }
             ui.separator();
             if ui.button("Frame").clicked() {
                 app.frame_selection();

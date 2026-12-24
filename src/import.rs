@@ -37,14 +37,24 @@ pub fn import_file(path: &Path) -> Result<Imported, String> {
 }
 
 pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Imported, String> {
-    let dom = if bytes.starts_with(b"<roblox!") {
-        rbx_binary::from_reader(bytes).map_err(|e| format!("Not a valid .rbxm file: {e}"))?
+    import_dom(&read_dom(bytes)?, file_name)
+}
+
+fn read_dom(bytes: &[u8]) -> Result<WeakDom, String> {
+    if bytes.starts_with(b"<roblox!") {
+        rbx_binary::from_reader(bytes).map_err(|e| format!("Not a valid .rbxm file: {e}"))
     } else if bytes.starts_with(b"<roblox") {
-        rbx_xml::from_reader_default(bytes).map_err(|e| format!("Not a valid .rbxmx file: {e}"))?
+        rbx_xml::from_reader_default(bytes).map_err(|e| format!("Not a valid .rbxmx file: {e}"))
     } else {
-        return Err("This is not a Roblox model file. Export a .rbxm or .rbxmx from Studio.".into());
-    };
-    import_dom(&dom, file_name)
+        Err("This is not a Roblox model file. Export a .rbxm or .rbxmx from Studio.".into())
+    }
+}
+
+/// The first picture named in a file that's only there to name one, such as a Decal or a shirt.
+pub(crate) fn picture_named(bytes: &[u8]) -> Option<String> {
+    let dom = read_dom(bytes).ok()?;
+    let props = ["TextureContent", "Texture", "ShirtTemplateContent", "ShirtTemplate", "PantsTemplateContent", "PantsTemplate", "GraphicContent", "Graphic"];
+    descendants(&dom, dom.root().children()).into_iter().find_map(|r| content_prop(dom.get_by_ref(r)?, &props))
 }
 
 pub fn import_dom(dom: &WeakDom, file_name: &str) -> Result<Imported, String> {
@@ -489,6 +499,7 @@ fn build_rig(dom: &WeakDom, group: &Group, file_name: &str) -> (Scene, Vec<Strin
         sets: Vec::new(),
         prepared: false,
         rigged: false,
+        sharp: false,
     });
     crate::rigging::prepare(&mut scene, 0);
     (scene, warnings)

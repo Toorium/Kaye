@@ -875,6 +875,32 @@ fn body_piece(name: &str) -> Option<(MeshKind, bool, bool)> {
     }
 }
 
+/// The stretch of the clothing template a sharpened R15 part shows, from the top of a whole
+/// limb or torso to its bottom. The hands and feet get the last 16 of its 128 rows.
+fn template_stretch(name: &str) -> Option<(f32, f32)> {
+    Some(match name {
+        "UpperTorso" => (0.0, 0.8),
+        "LowerTorso" => (0.8, 1.0),
+        _ if name.contains("Upper") => (0.0, 0.4375),
+        _ if name.contains("Lower") => (0.4375, 0.875),
+        _ if name.ends_with("Hand") || name.ends_with("Foot") => (0.875, 1.0),
+        _ => return None,
+    })
+}
+
+/// The body part Roblox draws beveled on an R6 rig, for a plain block with no mesh of its own.
+fn beveled_piece(rig: &crate::scene::Rig, part: &Part) -> Option<MeshKind> {
+    if rig.kind != RigKind::R6 || rig.sharp || part.shape != PartShape::Block || part.mesh_asset.is_some() || part.mesh_fit != MeshFit::Size {
+        return None;
+    }
+    match part.name.as_str() {
+        "Torso" => Some(MeshKind::BeveledTorso),
+        "Left Arm" | "Left Leg" => Some(MeshKind::BeveledLeftLimb),
+        "Right Arm" | "Right Leg" => Some(MeshKind::BeveledRightLimb),
+        _ => None,
+    }
+}
+
 /// The texture a body part gets from what the character's wearing. The torso can show
 /// both, with the shirt over the pants.
 fn worn_texture(app: &KayeApp, rig: RigId, wears_shirt: bool, wears_pants: bool) -> Option<u64> {
@@ -927,8 +953,17 @@ fn part_ray_hit(app: &KayeApp, id: PartId, ray: &crate::camera::Ray, moved: &mut
 }
 
 fn part_mesh<'a>(app: &'a KayeApp, part: &Part) -> Option<(u64, &'a Arc<RobloxMesh>)> {
+    if is_sharpened(app, part) {
+        return None;
+    }
     let id = part.mesh_asset.as_deref().and_then(rbxmesh::asset_id)?;
     app.assets.loaded_mesh(id).map(|mesh| (id, mesh))
+}
+
+/// Whether a part's own mesh is left off because its rig is sharpened, which shows the box.
+/// Only the body is, so the head and anything worn stay as they are.
+fn is_sharpened(app: &KayeApp, part: &Part) -> bool {
+    app.scene.rigs[part.rig].sharp && part.mesh_fit == MeshFit::Size && body_piece(&part.name).is_some()
 }
 
 /// How far each of a mesh's bones has moved from rest, found by name among the rig's
@@ -1087,19 +1122,33 @@ fn part_items(app: &KayeApp, part_look: PartLook) -> PartDraws {
                 } else {
                     parts.push(DrawItem { mesh: MeshKind::Asset(asset), texture, model: p.world.matrix() * fit, color, edge, surface });
                 }
+                if shown {
+                    let (mesh, model) = parts.last().map(|item| (item.mesh, item.model)).expect("one was just added");
+                    add_mesh_decals(app, p, mesh, model, &mut parts, &mut draws);
+                }
                 continue;
             }
+            let beveled = beveled_piece(&scene.rigs[p.rig], p);
+            let mut surface = surface;
+            if let Some((from, to)) = template_stretch(&p.name).filter(|_| texture.is_some() && worn.is_some() && own.is_none()) {
+                // The panels down the sides of a limb start at row 355 of the template, and a
+                // torso's at 74.
+                let top = if p.name.ends_with("Torso") { 74.0 } else { 355.0 } / 559.0;
+                surface.uv_scale = [1.0, to - from];
+                surface.uv_offset = [0.0, top + from * 128.0 / 559.0 - top * (to - from)];
+            }
             let mesh = match (p.mesh_fit, p.shape) {
+                _ if beveled.is_some() => beveled.expect("checked just above"),
                 (MeshFit::Built { .. }, _) => plain_mesh(p),
                 (_, PartShape::Block) if texture.is_some() => worn.map_or(MeshKind::Cube, |(kind, _, _)| kind),
                 _ => plain_mesh(p),
             };
             // Rounded like a real mesh, so it only lights up when it's picked out too.
-            let edge = if mesh == MeshKind::Head && edge == plain_edge { Vec4::ZERO } else { edge };
+            let edge = if (mesh == MeshKind::Head || beveled.is_some()) && edge == plain_edge { Vec4::ZERO } else { edge };
             let (center, size) = p.drawn_box();
             let model = Mat4::from_scale_rotation_translation(size, p.world.rot, p.world.point(center));
             parts.push(DrawItem { mesh, texture, model, color, edge, surface });
-            if shown && p.is_box() {
+            if shown && (p.is_box() || is_sharpened(app, p)) {
                 add_decals(app, p, &mut parts, &mut draws);
             }
         }
@@ -1132,19 +1181,9 @@ fn add_decals(app: &KayeApp, p: &Part, parts: &mut Vec<DrawItem>, draws: &mut Pa
     let (center, size) = p.drawn_box();
     let world = p.world.matrix();
     for decal in &p.decals {
-        if decal.transparency >= 0.999 {
-            continue;
-        }
-        let real = texture_id(&decal.texture).filter(|t| app.assets.loaded_texture(*t).is_some());
-        let Some(id) = real.or_else(|| crate::materials::stand_in(&decal.texture)) else {
+        let Some(id) = decal_picture(app, decal, draws) else {
             continue;
         };
-        let Some(data) = app.assets.loaded_texture(id) else {
-            continue;
-        };
-        if !draws.textures.iter().any(|(t, _)| *t == id) {
-            draws.textures.push((id, data.clone()));
-        }
         let (out, right, down) = decal.face.axes();
         let (width, height) = (size.dot(right.abs()), size.dot(down.abs()));
         let lift = size.dot(out.abs()) * 0.5;
@@ -1161,6 +1200,31 @@ fn add_decals(app: &KayeApp, p: &Part, parts: &mut Vec<DrawItem>, draws: &mut Pa
             edge: Vec4::ZERO,
             surface: Surface { finish: Finish::Decal, uv_scale, uv_offset, ..Surface::PLAIN },
         });
+    }
+}
+
+/// The picture a decal shows, handed to the renderer, if it has arrived and can be seen.
+fn decal_picture(app: &KayeApp, decal: &crate::scene::Decal, draws: &mut PartDraws) -> Option<u64> {
+    if decal.transparency >= 0.999 {
+        return None;
+    }
+    let real = texture_id(&decal.texture).filter(|t| app.assets.loaded_texture(*t).is_some());
+    let id = real.or_else(|| crate::materials::stand_in(&decal.texture))?;
+    let data = app.assets.loaded_texture(id)?;
+    if !draws.textures.iter().any(|(t, _)| *t == id) {
+        draws.textures.push((id, data.clone()));
+    }
+    Some(id)
+}
+
+/// Decals on a real mesh, which Roblox lays over the whole of it by its own UVs whichever side
+/// they're set to. A face on a mesh head is one.
+fn add_mesh_decals(app: &KayeApp, p: &Part, mesh: MeshKind, model: Mat4, parts: &mut Vec<DrawItem>, draws: &mut PartDraws) {
+    for decal in p.decals.iter().filter(|d| d.tiling.is_none()) {
+        if let Some(id) = decal_picture(app, decal, draws) {
+            let color = linear_color(decal.color, (1.0 - decal.transparency).clamp(0.0, 1.0));
+            parts.push(DrawItem { mesh, texture: Some(id), model, color, edge: Vec4::ZERO, surface: Surface { finish: Finish::Decal, ..Surface::PLAIN } });
+        }
     }
 }
 
@@ -1238,7 +1302,8 @@ fn add_ghosts(app: &KayeApp, draws: &mut PartDraws) {
             }
             let (center, size) = p.drawn_box();
             let model = Mat4::from_scale_rotation_translation(size, world.rot, world.point(center));
-            draws.items.push(DrawItem { mesh: plain_mesh(p), texture: None, model, color, edge, surface: Surface::PLAIN });
+            let mesh = beveled_piece(rig, p).unwrap_or_else(|| plain_mesh(p));
+            draws.items.push(DrawItem { mesh, texture: None, model, color, edge, surface: Surface::PLAIN });
         }
     }
 }
