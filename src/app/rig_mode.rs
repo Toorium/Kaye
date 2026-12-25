@@ -8,6 +8,7 @@ use glam::{EulerRot, Quat, Vec3};
 use super::chrome::{self, ToolButton};
 use super::icons::{self, Icon};
 use super::side::{ROW_HEIGHT, channel_field, channel_gap, channel_row, info, prop_row, section, title_row};
+use super::skinning::{self, Attaching, BrushSettings, Painting};
 use super::{KayeApp, Selection, ToastKind, theme};
 use crate::animation::{Animation, angles_near};
 use crate::gizmo::{AxisLock, Moving, OpKind, Session};
@@ -16,6 +17,7 @@ use crate::modifiers;
 use crate::rigging;
 use crate::scene::{BoneId, BoneLink, Drive, PartId, RigId, RigState, Scene};
 use crate::settings::Action;
+use crate::skeleton;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -31,6 +33,12 @@ pub struct Rigging {
     pub picks: Vec<PartId>,
     /// The rig before a drag or a typed change, for its undo step.
     pub(super) before: Option<(RigState, Animation)>,
+    /// Clicks in the 3D view put bones down, and where the next would go.
+    pub(super) placing: bool,
+    pub(super) spot: Option<Vec3>,
+    pub(super) paint: Option<Painting>,
+    pub(super) brush: BrushSettings,
+    pub(super) attaching: Option<Attaching>,
 }
 
 impl KayeApp {
@@ -92,6 +100,10 @@ impl KayeApp {
                 }
                 self.selection = picks.last().map_or(Selection::None, |p| Selection::Part(*p));
             }
+            Selection::Bone(bone) if adding && self.is_pivot(bone) => {
+                self.toggle_bone(bone);
+                self.rigging.picks.clear();
+            }
             _ if adding => {}
             other => {
                 self.select(other);
@@ -101,6 +113,11 @@ impl KayeApp {
                 };
             }
         }
+    }
+
+    /// Whether it's something the Rigging tab moves: where a joint turns, or a bone.
+    fn is_pivot(&self, bone: BoneId) -> bool {
+        matches!(self.scene.bones[bone].link, BoneLink::Joint { .. } | BoneLink::Skinned { .. })
     }
 
     /// Joins every picked part after the first to the first, with a Motor6D each.
@@ -151,6 +168,14 @@ impl KayeApp {
     pub fn rig_delete(&mut self) {
         let picks = self.rigging.picks.clone();
         match self.selection {
+            Selection::Bone(bone) if skeleton::is_bone(&self.scene, bone) => {
+                let bones: Vec<BoneId> = std::iter::once(bone).chain(self.extra_bones.iter().copied()).collect();
+                self.edit_rig("Delete bone", |scene, animation| {
+                    for gone in skeleton::delete(scene, &bones) {
+                        animation.forget_gone(scene, gone);
+                    }
+                });
+            }
             Selection::Bone(bone) if matches!(self.scene.bones[bone].link, BoneLink::Joint { .. }) => {
                 let mut bones: Vec<BoneId> = vec![bone];
                 bones.extend(self.extra_bones.iter().copied());
@@ -190,8 +215,9 @@ impl KayeApp {
     pub(super) fn rig_moving(&self) -> Option<(Moving, Vec<Moving>)> {
         match self.selection {
             Selection::Part(part) => Some((Moving::Part(part), self.rigging.picks.iter().map(|p| Moving::Part(*p)).collect())),
-            Selection::Bone(bone) if matches!(self.scene.bones[bone].link, BoneLink::Joint { .. }) => {
-                let others = self.extra_bones.iter().filter(|b| matches!(self.scene.bones[**b].link, BoneLink::Joint { .. })).map(|b| Moving::Pivot(*b)).collect();
+            _ if self.is_painting() => None,
+            Selection::Bone(bone) if self.is_pivot(bone) => {
+                let others = self.extra_bones.iter().filter(|b| self.is_pivot(**b)).map(|b| Moving::Pivot(*b)).collect();
                 Some((Moving::Pivot(bone), others))
             }
             Selection::Attachment(index) => Some((Moving::Attachment(index), Vec::new())),
@@ -209,6 +235,7 @@ impl KayeApp {
             return;
         };
         self.stop_placing_point();
+        self.hold_still();
         self.rigging.before = Some((self.scene.rig_state(), self.animation.clone()));
         let about = self.turns_about(self.rig_dragged(main, &others));
         self.session = Some(Session::for_rigging(&self.scene, main, &others, op, lock, modal, mouse).turning_about(about));
@@ -228,13 +255,14 @@ impl KayeApp {
         self.rigging.before = None;
     }
 
-    fn begin_rig_edit(&mut self) {
+    pub(super) fn begin_rig_edit(&mut self) {
         if self.rigging.before.is_none() {
             self.rigging.before = Some((self.scene.rig_state(), self.animation.clone()));
         }
     }
 
     pub(super) fn rig_shortcuts(&mut self, ctx: &egui::Context) {
+        skinning::shortcuts(self, ctx);
         if self.pressed(ctx, Action::JoinParts) {
             self.join_picked();
         }
@@ -279,13 +307,15 @@ pub fn tools(app: &KayeApp) -> Vec<Vec<ToolButton>> {
         Selection::Bone(_) => app.rig_delete(),
         _ => {}
     };
-    vec![
+    let mut groups = vec![
         vec![
             ToolButton::new(Icon::Chain, tint, app.rigging.picks.len() >= 2, app.tip(Action::JoinParts), |app, _| app.join_picked()),
             ToolButton::new(Icon::Unparent, tint, joint, "Delete Joint", delete_joint),
         ],
         vec![ToolButton::new(Icon::Attachment, tint, part, app.tip(Action::AddAttachment), |app, _| app.add_attachment())],
-    ]
+    ];
+    groups.extend(skinning::tools(app));
+    groups
 }
 
 /// One line of the Rigging tab's Workspace.
@@ -294,6 +324,8 @@ enum Row {
     Rig(RigId),
     Part(PartId),
     Joint(BoneId),
+    /// A bone, listed under what it hangs from.
+    Bone(BoneId),
     Attachment(usize),
 }
 
@@ -302,7 +334,7 @@ impl Row {
         match self {
             Row::Rig(r) => Selection::Rig(r),
             Row::Part(p) => Selection::Part(p),
-            Row::Joint(b) => Selection::Bone(b),
+            Row::Joint(b) | Row::Bone(b) => Selection::Bone(b),
             Row::Attachment(a) => Selection::Attachment(a),
         }
     }
@@ -317,6 +349,12 @@ fn rows(scene: &Scene) -> Vec<(usize, Row)> {
             continue;
         }
         rows.push((0, Row::Rig(rig_id)));
+        let bones = skeleton::bones(scene, rig_id);
+        let mut next: Vec<(usize, BoneId)> = bones.iter().rev().filter(|b| skeleton::parent(scene, **b).is_none()).map(|b| (1, *b)).collect();
+        while let Some((depth, bone)) = next.pop() {
+            rows.push((depth, Row::Bone(bone)));
+            next.extend(bones.iter().rev().filter(|b| skeleton::parent(scene, **b) == Some(bone)).map(|b| (depth + 1, *b)));
+        }
         for &part in &rig.parts {
             if scene.part_is_removed(part) {
                 continue;
@@ -378,6 +416,7 @@ pub fn workspace(app: &mut KayeApp, ui: &mut Ui) {
                     };
                     (Icon::Bone, theme::bone_icon(), app.scene.bones[b].name.clone(), format!("{}  {parent}", app.scene.bones[b].kind.label()))
                 }
+                Row::Bone(b) => (Icon::Bone, app.painted_bone_color(b).unwrap_or(theme::bone_icon()), app.scene.bones[b].name.clone(), String::new()),
                 Row::Attachment(a) => (Icon::Attachment, theme::bone_icon(), app.scene.attachments[a].name.clone(), String::new()),
             };
             icons::paint(&painter, Rect::from_center_size(pos2(x + 7.0, rect.center().y), Vec2::splat(13.0)), icon, tint);
@@ -392,7 +431,12 @@ pub fn workspace(app: &mut KayeApp, ui: &mut Ui) {
                 app.hover = row.selection();
                 app.outliner_hovering = true;
             }
-            if response.clicked() {
+            if response.double_clicked() {
+                if let Row::Bone(b) = row {
+                    let branch = skeleton::branch(&app.scene, b);
+                    app.select_bones(branch, false);
+                }
+            } else if response.clicked() {
                 app.rig_click(row.selection(), ctrl || shift);
             }
         }
@@ -413,7 +457,12 @@ pub fn properties(app: &mut KayeApp, ui: &mut Ui) {
         Frame::new().inner_margin(Margin { top: 8, bottom: 12, ..Margin::ZERO }).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
+            if app.is_painting() {
+                skinning::paint_properties(app, ui);
+                return;
+            }
             match app.selection {
+                Selection::Bone(b) if skeleton::is_bone(&app.scene, b) => bone_properties(app, ui, b),
                 Selection::Part(p) => part_properties(app, ui, p),
                 Selection::Bone(b) if matches!(app.scene.bones[b].link, BoneLink::Joint { .. }) => joint_properties(app, ui, b),
                 Selection::Attachment(a) => attachment_properties(app, ui, a),
@@ -461,6 +510,72 @@ fn joint_properties(app: &mut KayeApp, ui: &mut Ui, joint: BoneId) {
     });
 }
 
+fn bone_properties(app: &mut KayeApp, ui: &mut Ui, bone: BoneId) {
+    title_row(ui, &app.scene.bones[bone].name.clone(), "Bone", |_| {});
+    section(ui, "Bone", |ui| {
+        if skeleton::can_rename(&app.scene, bone) {
+            bone_name_row(app, ui, bone);
+        } else {
+            info(ui, "Name", &app.scene.bones[bone].name);
+        }
+        bone_parent_row(app, ui, bone);
+    });
+    section(ui, "Position", |ui| {
+        let frame = app.scene.bones[bone].frame;
+        frame_rows(app, ui, frame, "Move bone", |scene, frame| skeleton::set_frame(scene, bone, frame));
+    });
+}
+
+/// A bone's name, typed in place. It only changes once it's done, since every mesh and other
+/// bone has to agree on it.
+fn bone_name_row(app: &mut KayeApp, ui: &mut Ui, bone: BoneId) {
+    let typing = egui::Id::unique(("bone_name", bone));
+    let mut name = ui.data(|d| d.get_temp::<String>(typing)).unwrap_or_else(|| app.scene.bones[bone].name.clone());
+    let mut done = false;
+    prop_row(ui, "Name", |ui| {
+        theme::sunken(ui);
+        let response = ui.add(TextEdit::singleline(&mut name).desired_width(ui.available_width()));
+        if response.has_focus() {
+            ui.data_mut(|d| d.insert_temp(typing, name.clone()));
+        }
+        done = response.lost_focus();
+    });
+    if done {
+        ui.data_mut(|d| d.remove::<String>(typing));
+        if name != app.scene.bones[bone].name && !name.trim().is_empty() {
+            app.edit_rig("Rename bone", |scene, _| skeleton::rename(scene, bone, &name));
+        }
+    }
+}
+
+fn bone_parent_row(app: &mut KayeApp, ui: &mut Ui, bone: BoneId) {
+    let scene = &app.scene;
+    let (current, below) = (skeleton::parent(scene, bone), skeleton::branch(scene, bone));
+    let choices: Vec<BoneId> = skeleton::bones(scene, scene.bones[bone].rig).into_iter().filter(|b| !below.contains(b)).collect();
+    let mut picked = None;
+    prop_row(ui, "Parent", |ui| {
+        theme::sunken(ui);
+        let shown = current.map_or("None".to_string(), |p| scene.bones[p].name.clone());
+        chrome::dropdown(("bone_parent", bone)).selected_text(shown).width(ui.available_width()).height(300.0).show_ui(ui, |ui| {
+            if ui.selectable_label(current.is_none(), "None").clicked() {
+                picked = Some(None);
+            }
+            for choice in &choices {
+                if ui.selectable_label(current == Some(*choice), &scene.bones[*choice].name).clicked() {
+                    picked = Some(Some(*choice));
+                }
+            }
+        });
+    });
+    if let Some(up) = picked.filter(|p| *p != current) {
+        let mut result = Ok(());
+        app.edit_rig("Change parent", |scene, _| result = skeleton::set_parent(scene, bone, up));
+        if let Err(error) = result {
+            app.toast(ToastKind::Error, error);
+        }
+    }
+}
+
 fn attachment_properties(app: &mut KayeApp, ui: &mut Ui, index: usize) {
     let a = &app.scene.attachments[index];
     title_row(ui, &a.name.clone(), "Attachment", |_| {});
@@ -489,6 +604,7 @@ fn rig_properties(app: &mut KayeApp, ui: &mut Ui, rig: RigId) {
     section(ui, "Rig", |ui| {
         info(ui, "Parts", &parts.to_string());
         info(ui, "Joints", &joints.to_string());
+        info(ui, "Bones", &skeleton::bones(&app.scene, rig).len().to_string());
         info(ui, "Attachments", &attachments.to_string());
     });
 }

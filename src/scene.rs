@@ -604,7 +604,7 @@ pub struct RigState {
     sharp: Vec<bool>,
     scales: Vec<f32>,
     /// What scaling changes about a part: its size, its mesh and its pictures.
-    builds: Vec<(Vec3, MeshFit, Vec<Decal>)>,
+    builds: Vec<(Vec3, MeshFit, Vec<Decal>, Option<String>)>,
     sets: Vec<Vec<SelectionSet>>,
     /// What rigging changes: what holds each part and where it sits in the file,
     drives: Vec<(Drive, Xf, Option<PartId>)>,
@@ -678,11 +678,15 @@ pub struct Scene {
 /// Whether a scene shows at rest. A copy never does, so a copy made to export, play or replay
 /// the animation can't come out unposed because the Rigging tab was open.
 #[derive(Debug, Default)]
-pub struct AtRest(pub bool);
+pub struct AtRest(
+    pub bool,
+    /// A bone turned to show what it bends, while its weights are painted.
+    pub Option<(BoneId, Quat)>,
+);
 
 impl Clone for AtRest {
     fn clone(&self) -> Self {
-        AtRest(false)
+        AtRest(false, None)
     }
 }
 
@@ -718,6 +722,9 @@ impl Scene {
             bone.rebased = false;
         }
         if at_rest {
+            if let Some((bone, turn)) = self.at_rest.1 {
+                self.bones[bone].solved.rot = turn;
+            }
             self.place_all();
             return;
         }
@@ -1120,7 +1127,7 @@ impl Scene {
             onions: self.rigs.iter().map(|r| r.onion).collect(),
             sharp: self.rigs.iter().map(|r| r.sharp).collect(),
             scales: self.rigs.iter().map(|r| r.scale).collect(),
-            builds: self.parts.iter().map(|p| (p.size, p.mesh_fit, p.decals.clone())).collect(),
+            builds: self.parts.iter().map(|p| (p.size, p.mesh_fit, p.decals.clone(), p.mesh_asset.clone())).collect(),
             sets: self.rigs.iter().map(|r| r.sets.clone()).collect(),
             drives: self.parts.iter().map(|p| (p.drive, p.file_cframe, p.file_parent)).collect(),
             bone_tree: self.bones.iter().map(|b| (b.parent, b.children.clone(), b.name.clone(), b.tail_local, b.link_to_parent_tail)).collect(),
@@ -1174,9 +1181,10 @@ impl Scene {
             rig.scale = state.scales.get(id).copied().unwrap_or(1.0);
             rig.sets = state.sets.get(id).cloned().unwrap_or_default();
         }
-        for (part, (size, fit, decals)) in self.parts.iter_mut().zip(&state.builds) {
+        for (part, (size, fit, decals, mesh)) in self.parts.iter_mut().zip(&state.builds) {
             (part.size, part.mesh_fit) = (*size, *fit);
             part.decals.clone_from(decals);
+            part.mesh_asset.clone_from(mesh);
         }
         for (part, (drive, file_cframe, file_parent)) in self.parts.iter_mut().zip(&state.drives) {
             (part.drive, part.file_cframe, part.file_parent) = (*drive, *file_cframe, *file_parent);
@@ -1355,7 +1363,13 @@ impl Scene {
 
     /// Works out where each drawn bone ends. Runs once, on the rest pose.
     pub fn compute_tails(&mut self) {
-        for id in 0..self.bones.len() {
+        let all: Vec<BoneId> = (0..self.bones.len()).collect();
+        self.compute_tails_of(&all);
+    }
+
+    /// The same, for only some bones. The scene has to be at rest.
+    pub(crate) fn compute_tails_of(&mut self, ids: &[BoneId]) {
+        for &id in ids {
             let tail = self.rest_tail_world(id);
             let bone = &mut self.bones[id];
             let mut local = bone.frame.inverse().point(tail);
@@ -1364,7 +1378,7 @@ impl Scene {
             }
             bone.tail_local = local;
         }
-        for id in 0..self.bones.len() {
+        for &id in ids {
             if let Some(parent) = self.bones[id].parent {
                 let head = self.bones[id].head();
                 let (p_head, p_tail) = (self.bones[parent].head(), self.bones[parent].tail());

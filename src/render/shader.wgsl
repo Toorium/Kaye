@@ -516,6 +516,10 @@ fn fs_mesh(in: VertexOut) -> @location(0) vec4<f32> {
     let base = select(in.color.rgb, mcolor.rgb * mix(vec3<f32>(1.0), in.color.rgb, mcolor.a), has_material);
     let finish = in.surface.z;
     var albedo = mix(base, texel.rgb, texel.a);
+    // Weights being painted color the mesh spot by spot.
+    if (in.edge.x < -0.5) {
+        albedo = -in.edge - vec3<f32>(1.0);
+    }
     var alpha = in.color.a;
     if (finish > 2.5) {
         // A Decal or Texture: its picture tinted by its color, clear where the picture is.

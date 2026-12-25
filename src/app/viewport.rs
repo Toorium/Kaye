@@ -18,6 +18,7 @@ use crate::math::{Xf, ray_box};
 use crate::modifiers::{self, IkEnd, ModifierKind};
 use crate::onion::{Ghost, Side};
 use crate::rbxmesh::{self, RobloxMesh};
+use crate::weights::mesh_fit;
 use crate::render::meshes::MeshKind;
 use crate::materials::MapKind;
 use crate::render::{DrawItem, Finish, FrameInput, MaterialMap, SceneStyle, SkinnedMesh, Surface, ViewportRenderer, linear_color, linear_rgb};
@@ -296,6 +297,7 @@ fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Fr
         paint_ik_controls(app, &painter, rect);
     }
     paint_attachments(app, &painter, rect);
+    super::skinning::paint_over(app, &painter, rect);
     paint_camera_frame(app, &painter, rect);
     paint_point(app, &painter, rect, mouse);
     paint_gizmo(app, &painter, rect, hot, mouse);
@@ -408,7 +410,7 @@ fn camera_input(
 }
 
 fn gizmo_view(app: &KayeApp, rect: Rect) -> Option<GizmoView<'_>> {
-    let op = app.tool.op()?;
+    let op = app.tool.op().filter(|_| !app.is_painting() && !app.rigging.placing)?;
     // The handles sit where a drag turns things around.
     let around = |frame: Xf, places: Vec<Vec3>| Xf::new(frame.rot, app.turns_about(places).unwrap_or(frame.pos));
     if op == OpKind::Scale {
@@ -486,6 +488,9 @@ fn pose_input(
     if placing_point(app, ctx, inside, rect, mouse) {
         return;
     }
+    if super::skinning::input(app, ctx, response, mouse, modifiers, inside, rect) {
+        return;
+    }
     let snap = app.drag_snap(modifiers.command);
     if let Some(session) = &mut app.session {
         app.hover = Selection::None;
@@ -537,6 +542,13 @@ fn pose_input(
             let adding = modifiers.shift || modifiers.command;
             if !adding {
                 app.rig_click(Selection::None, false);
+            }
+            // Over a skeleton, a box is for its bones.
+            let area = Rect::from_two_pos(anchor, mouse);
+            let bones: Vec<BoneId> = if app.view.show_bones { bones_in_box(app, rect, area).into_iter().filter(|b| crate::skeleton::is_bone(&app.scene, *b)).collect() } else { Vec::new() };
+            if !bones.is_empty() {
+                app.select_bones(bones, adding);
+                return;
             }
             for part in parts_in_box(app, rect, Rect::from_two_pos(anchor, mouse)) {
                 if !app.rigging.picks.contains(&part) {
@@ -673,6 +685,11 @@ fn rig_pick(app: &KayeApp, rect: Rect, mouse: Pos2) -> Selection {
             .collect();
         if let Some(selection) = nearest(pivots) {
             return selection;
+        }
+        // A bone can be picked anywhere along it.
+        let along = (0..scene.bones.len()).filter(|b| scene.bone_is_visible(*b) && crate::skeleton::is_bone(scene, *b)).filter_map(|b| gizmo::bone_screen_distance(scene, b, &to_screen, mouse).map(|d| (b, d)));
+        if let Some((bone, _)) = along.filter(|(_, d)| *d < RIG_PICK).min_by(|a, b| a.1.total_cmp(&b.1)) {
+            return Selection::Bone(bone);
         }
     }
     if app.view.show_parts {
@@ -1002,17 +1019,6 @@ struct PartDraws {
     skinned: Vec<SkinnedMesh>,
 }
 
-/// Places a mesh's own space inside its part.
-fn mesh_fit(part: &Part, mesh: &RobloxMesh) -> Mat4 {
-    match part.mesh_fit {
-        MeshFit::Size => {
-            let (center, size) = mesh.bounds();
-            Mat4::from_scale(part.size / size) * Mat4::from_translation(-center)
-        }
-        MeshFit::Scaled { scale, offset } | MeshFit::Built { scale, offset, .. } => Mat4::from_translation(offset) * Mat4::from_scale(scale),
-    }
-}
-
 /// How far along a ray a part is hit. A real mesh is tried by its triangles, so a click
 /// through a gap in it reaches what's behind. Anything else goes by the box it's drawn in.
 fn part_ray_hit(app: &KayeApp, id: PartId, ray: &crate::camera::Ray, moved: &mut HashMap<RigId, HashMap<String, Xf>>) -> Option<f32> {
@@ -1034,7 +1040,7 @@ fn part_ray_hit(app: &KayeApp, id: PartId, ray: &crate::camera::Ray, moved: &mut
     mesh.ray_hit(to_mesh.transform_point3(origin), to_mesh.transform_vector3(dir))
 }
 
-fn part_mesh<'a>(app: &'a KayeApp, part: &Part) -> Option<(u64, &'a Arc<RobloxMesh>)> {
+pub(super) fn part_mesh<'a>(app: &'a KayeApp, part: &Part) -> Option<(u64, &'a Arc<RobloxMesh>)> {
     if is_sharpened(app, part) {
         return None;
     }
@@ -1196,9 +1202,16 @@ fn part_items(app: &KayeApp, part_look: PartLook) -> PartDraws {
                 let edge = if edge == plain_edge { Vec4::ZERO } else { edge };
                 let moves = (!mesh.weights.is_empty()).then(|| bone_moves(app, p.rig, mesh, &mut bones_by_rig)).flatten();
                 let fit = mesh_fit(p, mesh);
+                let painted = if plain { None } else { app.paint_colors(id, mesh) };
+                let moves = moves.or(painted.is_some().then(Vec::new));
                 if let Some(moves) = moves {
                     let rest = app.rest_pose().parts[id];
-                    let vertices = mesh.skinned(rest.matrix() * fit, &moves, p.world * rest.inverse());
+                    let mut vertices = mesh.skinned(rest.matrix() * fit, &moves, p.world * rest.inverse());
+                    let (mut texture, mut color, mut edge, mut surface) = (texture, color, edge, surface);
+                    if let Some(colors) = painted {
+                        super::skinning::color_vertices(&mut vertices, mesh, &colors);
+                        (texture, color, edge, surface) = (None, Vec4::ONE, Vec4::ZERO, Surface::PLAIN);
+                    }
                     parts.push(DrawItem { mesh: MeshKind::Skinned(draws.skinned.len()), texture, model: Mat4::IDENTITY, color, edge, surface });
                     draws.skinned.push(SkinnedMesh { asset, vertices });
                 } else {
@@ -1444,7 +1457,9 @@ fn build_frame(app: &KayeApp, rect: Rect, ppp: f32) -> FrameInput {
             let head = b.head();
             let scale = point_scale(head);
             let is_selected = app.is_bone_selected(id);
-            let color = if selected == Some(id) {
+            let color = if let Some(own) = app.painted_bone_color(id) {
+                linear(own)
+            } else if selected == Some(id) {
                 accent
             } else if is_selected {
                 // Selected along with the active bone, which keeps the full accent.

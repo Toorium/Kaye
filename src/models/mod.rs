@@ -259,6 +259,10 @@ fn build(mut raw: Raw, file_name: &str) -> Result<Imported, String> {
     if !heavy.is_empty() {
         out.warnings.push(format!("{} has more than {MOST_TRIANGLES} triangles, which is the most Roblox takes in one mesh.", heavy.join(", ")));
     }
+    let crowded = raw.surfaces.iter().flat_map(|s| &s.pulls).filter(|pulls| pulls.iter().filter(|(b, w)| names.contains_key(b) && *w > 0.005).count() > 4).count();
+    if crowded > 0 {
+        out.warnings.push(format!("{crowded} points were moved by more than 4 bones, which is the most Roblox has. The strongest 4 were kept."));
+    }
     for motion in &raw.motions {
         if let Some(sequence) = sequence_of(motion, &raw, &bones, &names, &frames, &fit, &above) {
             out.sequences.push(Found { rig: Some(0), sequence });

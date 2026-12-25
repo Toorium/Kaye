@@ -69,7 +69,7 @@ impl KayeApp {
     }
 
     fn copy_of_scene(&self) -> Scene {
-        Scene { at_rest: AtRest(self.scene.at_rest.0), ..self.scene.clone() }
+        Scene { at_rest: AtRest(self.scene.at_rest.0, None), ..self.scene.clone() }
     }
 
     /// Shows the scale the mouse has it at.
@@ -82,7 +82,7 @@ impl KayeApp {
             return;
         };
         scaling.shown = factor;
-        let mut scene = Scene { at_rest: AtRest(scaling.scene.at_rest.0), ..scaling.scene.clone() };
+        let mut scene = Scene { at_rest: AtRest(scaling.scene.at_rest.0, None), ..scaling.scene.clone() };
         let mut animation = scaling.animation.clone();
         for what in &scaling.what {
             scale::scale(&mut scene, &mut animation, *what, factor);

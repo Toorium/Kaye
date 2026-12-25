@@ -520,3 +520,24 @@ fn key_types_and_priority_change() {
     assert!(text.ends_with("at Movement priority."), "{text}");
     assert!(refused(&mut ws, "set_range", json!({ "priority": "Urgent" })).starts_with("There's no priority called \"Urgent\"."));
 }
+
+#[test]
+fn a_mesh_gets_a_skeleton() {
+    let scene = import_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/models/man.obj")).unwrap().scene;
+    let mut ws = Workspace { scene, animation: Animation::default(), rig: Some(0), ..Workspace::default() };
+    assert!(refused(&mut ws, "edit_bones", json!({ "action": "attach" })).contains("no bones"));
+    said(&mut ws, "edit_bones", json!({ "action": "ready_made", "skeleton": "biped" }));
+    let text = said(&mut ws, "edit_bones", json!({ "action": "add", "name": "Antenna", "parent": "Head", "position": [0, 9, 0] }));
+    assert_eq!(text, "Added Antenna.");
+    said(&mut ws, "edit_bones", json!({ "action": "rename", "bones": ["Antenna"], "name": "Aerial" }));
+    said(&mut ws, "edit_bones", json!({ "action": "attach" }));
+    assert!(refused(&mut ws, "edit_bones", json!({ "action": "move", "bones": ["Aerial"] })).contains("needs position"));
+    said(&mut ws, "edit_bones", json!({ "action": "move", "bones": ["Aerial"], "position": [1, 9, 0] }));
+    let bones = json_of(&mut ws, "list_bones", json!({}));
+    let aerial = bones["bones"].as_array().unwrap().iter().find(|b| b["name"] == "Aerial").unwrap().clone();
+    assert_eq!((aerial["parent"].as_str(), aerial["position"][0].as_f64()), (Some("Head"), Some(1.0)));
+    said(&mut ws, "edit_bones", json!({ "action": "delete", "bones": ["Aerial"] }));
+    assert!(!ws.scene.at_rest.0);
+    let turned = said(&mut ws, "set_pose", json!({ "poses": [{ "bone": "LeftUpperArm", "rx": 40 }] }));
+    assert!(!turned.is_empty());
+}

@@ -21,6 +21,7 @@ mod references;
 mod rig_mode;
 mod scaling;
 mod side;
+mod skinning;
 mod sounds;
 pub mod theme;
 pub mod timeline;
@@ -1239,6 +1240,7 @@ impl KayeApp {
 
     /// Makes a change to modifiers or added objects as one undo step.
     pub fn edit_rig(&mut self, label: &str, edit: impl FnOnce(&mut Scene, &mut Animation)) {
+        self.hold_still();
         self.commit_open_edits();
         let before = (self.scene.rig_state(), self.animation.clone());
         let poses = self.poses();
@@ -1677,6 +1679,8 @@ impl KayeApp {
     /// Stores whatever a field is still changing. Anything else that changes the work does this
     /// first, or that edit would be lost, or undo would take both back at once.
     fn commit_open_edits(&mut self) {
+        self.end_stroke();
+        self.hold_still();
         self.commit_panel_edit();
         self.commit_live_edit();
     }
@@ -2525,6 +2529,10 @@ impl KayeApp {
     }
 
     pub fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        // This runs every frame, and adding anything finishes whatever is being dragged.
+        if paths.is_empty() {
+            return;
+        }
         // Pictures and videos become references instead of being imported, and sounds go on
         // the timeline.
         let (pictures, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| references::is_reference_file(p));
@@ -4416,6 +4424,7 @@ impl eframe::App for KayeApp {
         }
         self.sync_animations();
         self.sync_mode();
+        self.sync_skinning(&ctx);
         self.sync_replay(&ctx);
         self.keep_backup();
         if !self.loader.is_covering() {

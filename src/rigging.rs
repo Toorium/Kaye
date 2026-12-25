@@ -57,6 +57,7 @@ pub fn joint_of(scene: &Scene, part: PartId) -> Option<BoneId> {
 pub fn pivot(scene: &Scene, bone: BoneId) -> Option<Xf> {
     match scene.bones[bone].link {
         BoneLink::Joint { part0, c0, .. } => Some(scene.parts[part0].world * c0),
+        BoneLink::Skinned { .. } => Some(scene.bones[bone].frame),
         _ => None,
     }
 }
@@ -142,6 +143,21 @@ pub fn prepare(scene: &mut Scene, rig: RigId) {
             scene.bones[bone].source = Some(index);
         }
     }
+    for (bone, index) in bone_sources(scene, rig, &dom, &order) {
+        scene.bones[bone].source = Some(index);
+    }
+}
+
+/// Which instance in the model each of a rig's Bones is. They come in the same order in both.
+/// A project from before Kaye kept that has none of it, so it's worked out again, before any
+/// bone was added.
+fn bone_sources(scene: &Scene, rig: RigId, dom: &WeakDom, order: &[Ref]) -> Vec<(BoneId, usize)> {
+    let ours: Vec<BoneId> = scene.rigs[rig].bones.iter().copied().filter(|b| scene.bones[*b].kind == BoneKind::Skinned).collect();
+    if ours.iter().any(|b| scene.bones[*b].source.is_some()) {
+        return ours.into_iter().filter_map(|b| Some((b, scene.bones[b].source?))).collect();
+    }
+    let theirs = order.iter().enumerate().filter(|(_, r)| dom.get_by_ref(**r).is_some_and(|i| i.class == "Bone"));
+    ours.into_iter().zip(theirs).filter(|(b, (_, r))| dom.get_by_ref(**r).is_some_and(|i| i.name == scene.bones[*b].name)).map(|(b, (index, _))| (b, index)).collect()
 }
 
 /// The two parts a joint instance joins, from `Part0` and `Part1`, or from its attachments'
@@ -252,6 +268,9 @@ pub fn delete_part(scene: &mut Scene, part: PartId) -> Vec<BoneId> {
 
 /// Moves where a joint turns without moving either part.
 pub fn set_pivot(scene: &mut Scene, bone: BoneId, world: Xf) {
+    if let BoneLink::Skinned { .. } = scene.bones[bone].link {
+        return crate::skeleton::set_frame(scene, bone, world);
+    }
     let BoneLink::Joint { part0, part1, .. } = scene.bones[bone].link else {
         return;
     };
@@ -321,7 +340,7 @@ pub fn attachment_is_live(scene: &Scene, index: usize) -> bool {
 
 /// Sorts parts so each comes after what holds it, gives each joint the bone above it as its
 /// parent, and works out drawn lengths again, after joints change.
-fn rebuild(scene: &mut Scene, rig: RigId) {
+pub(crate) fn rebuild(scene: &mut Scene, rig: RigId) {
     let in_order: HashSet<PartId> = scene.part_order.iter().copied().collect();
     let mut placed = HashSet::new();
     let mut order = Vec::with_capacity(scene.part_order.len());
@@ -436,6 +455,10 @@ pub fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId) -> Result<(), St
             inst.properties.insert(ustr("CFrame"), Variant::CFrame(cframe(rest.parts[part])));
             let vector = |v: glam::Vec3| Variant::Vector3(Vector3::new(v.x, v.y, v.z));
             inst.properties.insert(ustr("Size"), vector(scene.parts[part].size));
+            if let Some(mesh) = scene.parts[part].mesh_asset.as_deref().filter(|m| crate::models::kept::mesh_id(m).is_some() && inst.class == "MeshPart") {
+                inst.properties.remove(&ustr("MeshContent"));
+                inst.properties.insert(ustr("MeshId"), Variant::ContentId(mesh.into()));
+            }
             let meshes: Vec<Ref> = inst.children().to_vec();
             // A mesh with a file goes by its own scale, so scaling its part changed that.
             if let MeshFit::Scaled { scale, offset } = scene.parts[part].mesh_fit {
@@ -511,6 +534,34 @@ pub fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId) -> Result<(), St
             }
         }
     }
+
+    // Bones, each into what it hangs from. Ones that went go last, since what's left can still
+    // be inside them.
+    let known: std::collections::HashMap<BoneId, usize> = bone_sources(scene, rig, dom, &order).into_iter().collect();
+    let mut placed: std::collections::HashMap<BoneId, Ref> = std::collections::HashMap::new();
+    for bone in crate::skeleton::bones(scene, rig) {
+        let BoneLink::Skinned { parent_part, parent_bone, local } = scene.bones[bone].link else {
+            continue;
+        };
+        let Some(into) = parent_bone.and_then(|p| placed.get(&p).copied()).or(parent_part.and_then(part_ref)) else {
+            continue;
+        };
+        let at = match known.get(&bone).and_then(|i| order.get(*i).copied()) {
+            Some(r) => {
+                if dom.get_by_ref(r).is_some_and(|i| i.parent() != into) {
+                    dom.transfer_within(r, into);
+                }
+                r
+            }
+            None => dom.insert(into, InstanceBuilder::new("Bone")),
+        };
+        if let Some(inst) = dom.get_by_ref_mut(at) {
+            inst.name = scene.bones[bone].name.clone();
+            inst.properties.insert(ustr("CFrame"), Variant::CFrame(cframe(local)));
+        }
+        placed.insert(bone, at);
+    }
+    doomed.extend(known.iter().filter(|(b, _)| scene.bones[**b].removed).filter_map(|(_, i)| order.get(*i).copied()));
 
     // The file's own joint to a part's old holder, when the part is held another way now.
     // A joint made in Kaye counts even between the same two parts, as when a weld becomes

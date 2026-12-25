@@ -690,8 +690,12 @@ impl ToolButton {
 
     /// Lit while something it added is on for what's selected, so another click switches
     /// that off.
-    fn lit(self, on: bool) -> Self {
+    pub fn lit(self, on: bool) -> Self {
         Self { highlight: on.then(|| (theme::toggled(), self.tint.unwrap_or(theme::ink()))), ..self }
+    }
+
+    pub fn opening(self, popup: fn(&mut KayeApp, &egui::Response)) -> Self {
+        Self { popup: Some(popup), ..self }
     }
 }
 

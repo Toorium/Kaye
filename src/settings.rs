@@ -774,6 +774,12 @@ actions! {
     FlyDown: "WASD Camera", "Down", "Q", false;
     JoinParts: "Rigging", "Join Parts", "Enter", false;
     AddAttachment: "Rigging", "Add Attachment", "Shift+T", false;
+    AddBone: "Rigging", "Add Bone", "B", false;
+    ExtrudeBone: "Rigging", "Extrude Bone", "E", false;
+    MirrorBones: "Rigging", "Mirror Bones", "Ctrl+M", false;
+    PaintWeights: "Rigging", "Paint Weights", "P", false;
+    SmallerBrush: "Rigging", "Smaller Brush", "OpenBracket", true;
+    LargerBrush: "Rigging", "Larger Brush", "CloseBracket", true;
 }
 
 /// Only stores what someone changed. Everything else follows the defaults.
@@ -809,12 +815,16 @@ impl KeyMap {
     /// so `X` can mean both Lock X and Delete Keys without clashing. In the same way
     /// `R` is Key Type over the timeline and Rotate over the 3D view, `S` scales keys or
     /// what's in the 3D view, whichever was picked last, and flying only listens
-    /// while the right mouse button is held, when nothing else does.
+    /// while the right mouse button is held, when nothing else does. What the Rigging tab has
+    /// is never up at the same time as the timeline, and `E` there extrudes a picked bone and
+    /// is the Rotate Tool otherwise.
     pub fn conflicts(&self, action: Action) -> bool {
         let combo = self.get(action);
         let modal = |a: Action| matches!(a, Action::AxisX | Action::AxisY | Action::AxisZ | Action::Confirm);
         let apart = |a: Action, b: Action| {
             (a == Action::KeyType && matches!(b, Action::Grab | Action::Rotate | Action::Scale)) || (a == Action::ScaleKeys && b == Action::Scale)
+                || (a.section() == Action::JoinParts.section() && (b.section() == Action::MarkPreview.section() || b == Action::MirrorPose))
+                || (a == Action::ExtrudeBone && b == Action::ToolRotate)
         };
         let flying = |a: Action| a.section() == Action::FlyForward.section();
         Action::ALL
@@ -859,6 +869,8 @@ mod tests {
         keys.set(Action::FlyUp, KeyCombo::parse("W").unwrap());
         assert!(keys.conflicts(Action::FlyUp) && keys.conflicts(Action::FlyForward));
         assert!(!keys.conflicts(Action::ToolMove));
+        keys.set(Action::AddBone, KeyCombo::parse("W").unwrap());
+        assert!(keys.conflicts(Action::AddBone), "tools work in the Rigging tab too");
         let nav = Settings::default().navigation;
         assert!(nav.auto_ortho && !nav.fly, "Auto Orthographic starts on, and flying off");
     }
