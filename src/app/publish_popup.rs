@@ -67,12 +67,17 @@ impl PublishPopup {
         }
     }
 
-    fn account(&self, key: &str) -> Option<&Result<Account, Trouble>> {
+    pub(super) fn account(&self, key: &str) -> Option<&Result<Account, Trouble>> {
         self.account.as_ref().filter(|(about, _)| about == key).map(|(_, account)| account)
     }
 
+    /// Its permissions can be changed on Roblox without the key changing.
+    pub(super) fn forget_account(&mut self) {
+        self.account = None;
+    }
+
     /// Asks Roblox about a key, once for each key.
-    fn check(&mut self, key: &str, ctx: &egui::Context) {
+    pub(super) fn check(&mut self, key: &str, ctx: &egui::Context) {
         if let Some((about, answer)) = &self.checking {
             match answer.try_recv() {
                 Ok(account) => self.account = Some((about.clone(), account)),
@@ -167,7 +172,7 @@ impl KayeApp {
         let repaint = ctx.clone();
         std::thread::spawn(move || {
             let file = export::clip_bytes(&scene, &animation, clip).map_err(Trouble::File);
-            let _ = tx.send(file.and_then(|file| publish::publish(&publish::servers(), &key, user, &Upload { name, description, creator, file })));
+            let _ = tx.send(file.and_then(|file| publish::publish(&publish::servers(), &key, user, &Upload { name, description, creator, kind: publish::Kind::Animation, file })));
             repaint.request_repaint();
         });
         self.publish.sending = Some(Sending { answer: rx, from, creator });
@@ -318,30 +323,35 @@ fn fields(app: &KayeApp, ui: &mut Ui, form: &mut Form, clips: &[usize], key: &st
     row(ui, "Description", |ui| {
         ui.add(TextEdit::multiline(&mut form.description).char_limit(publish::DESCRIPTION_LENGTH).desired_rows(3).desired_width(f32::INFINITY));
     });
+    creator_row(app, ui, key, &mut form.creator);
+    if let Some(last) = all.get(form.clip).and_then(|c| c.published) {
+        row(ui, "Last ID", |ui| id_field(ui, last.id));
+    }
+}
+
+/// Whose it will be: the key's owner or one of their groups.
+pub(super) fn creator_row(app: &KayeApp, ui: &mut Ui, key: &str, creator: &mut Creator) {
     let groups = match app.publish.account(key) {
         Some(Ok(account)) => account.groups.as_slice(),
         _ => &[],
     };
     row(ui, "Publish As", |ui| {
-        let chosen = match form.creator {
+        let chosen = match *creator {
             Creator::Me => "Me".to_string(),
             Creator::Group(id) => groups.iter().find(|g| g.id == id).map_or_else(|| format!("Group {id}"), |g| g.name.clone()),
         };
         let width = ui.available_width();
         chrome::dropdown("publish_as").selected_text(chosen).width(width).truncate().show_ui(ui, |ui| {
-            if ui.selectable_label(form.creator == Creator::Me, "Me").clicked() {
-                form.creator = Creator::Me;
+            if ui.selectable_label(*creator == Creator::Me, "Me").clicked() {
+                *creator = Creator::Me;
             }
             for group in groups {
-                if ui.selectable_label(form.creator == Creator::Group(group.id), group.name.as_str()).clicked() {
-                    form.creator = Creator::Group(group.id);
+                if ui.selectable_label(*creator == Creator::Group(group.id), group.name.as_str()).clicked() {
+                    *creator = Creator::Group(group.id);
                 }
             }
         });
     });
-    if let Some(last) = all.get(form.clip).and_then(|c| c.published) {
-        row(ui, "Last ID", |ui| id_field(ui, last.id));
-    }
 }
 
 /// An ID to copy, whole or by hand.

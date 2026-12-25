@@ -77,6 +77,14 @@ pub fn check(app: &mut KayeApp, ctx: &egui::Context, frame: &eframe::Frame) {
     if let Err(problem) = dragged {
         app.toast(ToastKind::Error, format!("{name} couldn't be dragged out: {problem}"));
     }
+    let mut rigs = Vec::new();
+    for item in &items {
+        match *item {
+            Item::Rig(rig) => rigs.push(rig),
+            Item::Folder(folder) => rigs.extend(app.scene.rigs_in_folder(folder)),
+        }
+    }
+    app.warn_unsent(&rigs);
     app.drag_out.released_at = Some(pointer.unwrap_or(window.right_center() + egui::vec2(50.0, 0.0)));
     ctx.request_repaint();
 }

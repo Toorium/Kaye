@@ -1,4 +1,4 @@
-//! Publish to Roblox: sends an animation up as a new asset with the Open Cloud Assets API, and
+//! Publish to Roblox: sends an animation, model or picture up as a new asset with the Open Cloud Assets API, and
 //! waits for the ID it gets. No interface code.
 //!
 //! Roblox says who a key belongs to and what it may do, so nobody has to type their own ID,
@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 const MOST_BYTES: usize = 20 * 1024 * 1024;
 /// How long Roblox can take over an upload before Kaye stops asking.
 const PATIENCE: Duration = Duration::from_secs(90);
-const MEDIA_TYPE: &str = "model/x-rbxm";
 /// The longest name and description Roblox takes.
 pub const NAME_LENGTH: usize = 50;
 pub const DESCRIPTION_LENGTH: usize = 1000;
@@ -64,12 +63,43 @@ pub struct Group {
     pub name: String,
 }
 
+/// What's being sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// An animation, as a `.rbxm` file.
+    Animation,
+    /// A model, as a `.glb` file.
+    Glb,
+    Png,
+    Jpeg,
+}
+
+impl Kind {
+    fn asset(self) -> &'static str {
+        match self {
+            Self::Animation => "Animation",
+            Self::Glb => "Model",
+            Self::Png | Self::Jpeg => "Image",
+        }
+    }
+
+    /// What the file is called, and its media type.
+    fn file(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Animation => ("animation.rbxm", "model/x-rbxm"),
+            Self::Glb => ("model.glb", "model/gltf-binary"),
+            Self::Png => ("picture.png", "image/png"),
+            Self::Jpeg => ("picture.jpg", "image/jpeg"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Upload {
     pub name: String,
     pub description: String,
     pub creator: Creator,
-    /// The animation, as a `.rbxm` file.
+    pub kind: Kind,
     pub file: Vec<u8>,
 }
 
@@ -88,13 +118,15 @@ pub enum Trouble {
     Permission,
     /// Roblox couldn't be reached.
     Offline,
-    /// Moderation turned the animation down.
+    /// Moderation turned it down.
     Rejected,
     /// It went up, but Roblox took too long to say what ID it has.
     Slow,
     /// The animation couldn't be made into a file.
     File(String),
     TooBig,
+    /// It went up, but came out as something Kaye can't use, and how.
+    Lost(String),
     /// Roblox's answer had nothing in it that Kaye knows.
     Unclear,
     /// Anything else, in Roblox's own words.
@@ -108,9 +140,10 @@ impl Trouble {
             Self::Permission => "The API key isn't allowed to upload.".to_string(),
             Self::Offline => "Roblox couldn't be reached.".to_string(),
             Self::Rejected => "Roblox's moderation turned it down.".to_string(),
-            Self::Slow => "Roblox is taking long. The animation will show up on the Creator Dashboard.".to_string(),
-            Self::File(why) => format!("The animation couldn't be exported: {why}"),
-            Self::TooBig => "The animation is over 20 MB, the most Roblox takes.".to_string(),
+            Self::Slow => "Roblox is taking long. It will show up on the Creator Dashboard.".to_string(),
+            Self::File(why) => format!("It couldn't be exported: {why}"),
+            Self::Lost(why) => format!("The model went up, but {why}."),
+            Self::TooBig => "It's over 20 MB, the most Roblox takes.".to_string(),
             Self::Unclear => "Roblox's answer couldn't be read.".to_string(),
             Self::Refused(words) => format!("Roblox said: {words}"),
         }
@@ -215,12 +248,12 @@ pub fn publish(servers: &Servers, key: &str, user: u64, upload: &Upload) -> Resu
         Creator::Group(id) => json!({ "groupId": id.to_string() }),
     };
     let request = json!({
-        "assetType": "Animation",
+        "assetType": upload.kind.asset(),
         "displayName": upload.name,
         "description": upload.description,
         "creationContext": { "creator": creator },
     });
-    let (body, boundary) = form(&request.to_string(), &upload.file);
+    let (body, boundary) = form(&request.to_string(), upload.kind, &upload.file);
     let sent = agent.post(format!("{}/assets/v1/assets", servers.cloud)).header("x-api-key", key).header("Content-Type", format!("multipart/form-data; boundary={boundary}")).send(&body[..]);
     let mut operation = read(sent)?.accepted()?;
     let path = operation["path"].as_str().map(str::to_string);
@@ -266,13 +299,14 @@ fn outcome(operation: &Value) -> Option<Result<Published, Trouble>> {
 }
 
 /// The two fields of an upload, as a form with a file in it, and what separates them.
-fn form(request: &str, file: &[u8]) -> (Vec<u8>, String) {
+fn form(request: &str, kind: Kind, file: &[u8]) -> (Vec<u8>, String) {
     // It can't be anything that's in the file itself.
     let holds = |mark: &str| file.windows(mark.len()).any(|w| w == mark.as_bytes()) || request.contains(mark);
     let boundary = (0u32..).map(|i| format!("KayeUpload{i:08}")).find(|mark| !holds(mark)).unwrap_or_default();
+    let (name, media) = kind.file();
     let mut body = Vec::with_capacity(file.len() + request.len() + 400);
     body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{request}\r\n").bytes());
-    body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"fileContent\"; filename=\"animation.rbxm\"\r\nContent-Type: {MEDIA_TYPE}\r\n\r\n").bytes());
+    body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"fileContent\"; filename=\"{name}\"\r\nContent-Type: {media}\r\n\r\n").bytes());
     body.extend(file);
     body.extend(format!("\r\n--{boundary}--\r\n").bytes());
     (body, boundary)

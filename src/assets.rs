@@ -596,9 +596,9 @@ fn download(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
     })
 }
 
-/// An animation as it is on Roblox right now. It isn't kept on disk like a mesh, since
-/// publishing over an animation changes what its ID gives.
-pub fn download_animation(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
+/// An asset as it is on Roblox right now, such as an animation. It isn't kept on disk like a
+/// rig's mesh, since publishing over an animation changes what its ID gives.
+pub fn download_now(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
     download(id, key)
 }
 

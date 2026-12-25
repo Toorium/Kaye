@@ -18,6 +18,7 @@ use crate::dynamics::Dynamics;
 use crate::materials::Material;
 use crate::math::Xf;
 use crate::models::kept::{KeptMesh, KeptPicture};
+use crate::models::send::Sent;
 use crate::modifiers::{self, Modifier};
 use crate::movers;
 use crate::onion::OnionSkin;
@@ -661,6 +662,9 @@ pub struct Scene {
     pub meshes: Vec<KeptMesh>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<KeptPicture>,
+    /// Which of those have gone up since.
+    #[serde(default, skip_serializing_if = "Sent::is_empty")]
+    pub sent: Sent,
     /// Every pose held at rest and modifiers left out, as the Rigging tab shows a rig.
     #[serde(skip)]
     pub at_rest: AtRest,

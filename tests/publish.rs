@@ -10,7 +10,7 @@ use kaye::animation::Animation;
 use glam::{Quat, Vec3};
 use kaye::history::History;
 use kaye::math::Xf;
-use kaye::publish::{self, Creator, Servers, Trouble, Upload};
+use kaye::publish::{self, Creator, Kind, Servers, Trouble, Upload};
 use kaye::scene::Scene;
 use kaye::{export, import, project};
 use roblox::{GROUP, NEW_ID, Request, USER, finished, good_day, good_key, serve};
@@ -21,7 +21,7 @@ fn at(url: &str) -> Servers {
 }
 
 fn upload(creator: Creator) -> Upload {
-    Upload { name: "Walk \"fast\"".to_string(), description: "Two steps".to_string(), creator, file: b"<roblox!\r\n\r\nbytes \x00\xff\r\n--".to_vec() }
+    Upload { name: "Walk \"fast\"".to_string(), description: "Two steps".to_string(), creator, kind: Kind::Animation, file: b"<roblox!\r\n\r\nbytes \x00\xff\r\n--".to_vec() }
 }
 
 /// Publishes to a stand-in whose operation goes through `answers`, one for each time it's asked.

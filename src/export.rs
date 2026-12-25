@@ -45,6 +45,14 @@ pub enum Pack {
     Keyframe,
     /// A KeyframeSequence for the animation playing.
     CurrentKeyframe,
+    /// The meshes and bones of a rig made outside Roblox, for Studio's Importer.
+    Glb,
+}
+
+impl Pack {
+    pub fn extension(self) -> &'static str {
+        if self == Pack::Glb { "glb" } else { EXTENSION }
+    }
 }
 
 /// Where Roblox's Animation Editor keeps a rig's animations.
@@ -731,6 +739,7 @@ fn model_with(scene: &Scene, rig: RigId, sequences: Vec<WeakDom>) -> Result<Weak
     } else if !placement.approx_eq(Xf::IDENTITY) {
         apply_placement(&mut dom, placement, true);
     }
+    crate::models::send::put_ids(&mut dom, scene, rig);
 
     // A file of loose parts has no model to hold anything, and Studio's Animation Editor
     // wants a Model, so those get one around them.

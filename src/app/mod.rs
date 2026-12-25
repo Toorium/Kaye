@@ -20,6 +20,7 @@ mod render_popup;
 mod references;
 mod rig_mode;
 mod scaling;
+mod send_popup;
 mod side;
 mod skinning;
 mod sounds;
@@ -431,6 +432,7 @@ pub struct KayeApp {
     pub about_open: bool,
     by_id: by_id::ById,
     publish: publish_popup::PublishPopup,
+    send: send_popup::SendPopup,
     rendering: render_popup::RenderPopup,
     /// The window has been checked against the screen it opened on.
     fitted_to_screen: bool,
@@ -624,6 +626,7 @@ impl KayeApp {
             about_open: false,
             by_id: by_id::ById::default(),
             publish: publish_popup::PublishPopup::default(),
+            send: send_popup::SendPopup::default(),
             rendering: render_popup::RenderPopup::default(),
             fitted_to_screen: false,
             prefs_open: false,
@@ -1398,14 +1401,18 @@ impl KayeApp {
     }
 
     pub fn export_animation(&mut self, pack: export::Pack) {
-        let Some(rig) = self.export_rig() else {
+        let rig = if pack == export::Pack::Glb { self.rig_to_send() } else { self.export_rig() };
+        let Some(rig) = rig else {
             return;
         };
         self.pause();
         let name = self.scene.rigs[rig].name.clone();
-        let Some(path) = pick_export_path(&name).map(export::with_extension) else {
+        let Some(path) = pick_export_path(&name, pack.extension()).map(|p| if pack == export::Pack::Glb { p.with_extension("glb") } else { export::with_extension(p) }) else {
             return;
         };
+        if pack == export::Pack::Rig {
+            self.warn_unsent(&[rig]);
+        }
         if let Err(message) = self.write_export(&path, rig, pack) {
             self.toast(ToastKind::Error, format!("{name} couldn't be exported: {message}"));
         }
@@ -1416,6 +1423,7 @@ impl KayeApp {
         self.animation.store_range();
         match pack {
             export::Pack::Rig => export::write_model(path, &self.scene, &self.animation, rig),
+            export::Pack::Glb => std::fs::write(path, crate::models::send::model_file(&self.scene, rig)?).map_err(|e| e.to_string()),
             export::Pack::Keyframe => export::write_all_animations(path, &self.scene, &self.animation, rig),
             export::Pack::CurrentKeyframe => {
                 let mut world = self.scene.clone();
@@ -2633,7 +2641,7 @@ impl KayeApp {
 
     /// Takes a file's picture from the 3D view, once nothing's in front of it.
     fn take_thumbnail(&mut self, ctx: &egui::Context) {
-        let blocked = self.home.open || self.loader.is_covering() || self.connect.is_open() || self.by_id.is_open() || self.publish.is_open() || self.rendering.is_open() || self.update.is_showing() || self.prefs_open || self.about_open || self.leaving.is_some();
+        let blocked = self.home.open || self.loader.is_covering() || self.connect.is_open() || self.by_id.is_open() || self.publish.is_open() || self.send.is_open() || self.rendering.is_open() || self.update.is_showing() || self.prefs_open || self.about_open || self.leaving.is_some();
         let Some((_, frames)) = self.thumbnail_due.as_mut().filter(|_| !blocked) else {
             return;
         };
@@ -3105,6 +3113,7 @@ impl KayeApp {
         self.correcting = None;
         self.watching = Default::default();
         self.publish.leave_project();
+        self.send.leave_project();
         self.rendering.leave_project();
         self.view.placing_point = None;
         self.view.point = None;
@@ -3951,7 +3960,7 @@ impl KayeApp {
             return;
         }
         // An open menu owns the keyboard, so Esc closes it instead of deselecting.
-        let blocked = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.prefs.capturing.is_some() || self.leaving.is_some() || self.connect.is_open() || self.by_id.is_open() || self.publish.is_open() || self.rendering.is_open() || self.update.is_showing() || self.ai.is_asking() || self.timeline.is_typing();
+        let blocked = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.prefs.capturing.is_some() || self.leaving.is_some() || self.connect.is_open() || self.by_id.is_open() || self.publish.is_open() || self.send.is_open() || self.rendering.is_open() || self.update.is_showing() || self.ai.is_asking() || self.timeline.is_typing();
         if blocked || timeline::scaling_keys(self, ctx) || breakdown::keys(self, ctx) || clean_up::keys(self, ctx) || correcting::keys(self, ctx) {
             return;
         }
@@ -4252,7 +4261,7 @@ pub fn window_icon() -> egui::IconData {
 /// An animation from Roblox by its ID, or what to tell the person who asked for it. Which
 /// rig it goes on is worked out once it's here, as for one in a file.
 fn animation_from_roblox(id: u64, key: &str) -> Result<Imported, String> {
-    let bytes = assets::download_animation(id, key).map_err(|error| {
+    let bytes = assets::download_now(id, key).map_err(|error| {
         match error {
             NoAsset::Private if key.is_empty() => "That animation isn't public, so Kaye needs your Roblox API key to get it.",
             NoAsset::Private => "That animation isn't yours or free to use, so Roblox won't share it.",
@@ -4341,15 +4350,15 @@ fn pick_save_path(name: &str) -> Option<PathBuf> {
         .save_file()
 }
 
-fn pick_export_path(name: &str) -> Option<PathBuf> {
+fn pick_export_path(name: &str, extension: &str) -> Option<PathBuf> {
     #[cfg(feature = "devtools")]
     if let Some(path) = std::env::var_os("KAYE_DEV_EXPORT_AS") {
         return Some(path.into());
     }
     rfd::FileDialog::new()
-        .set_title("Export animation")
-        .add_filter("Roblox model", &[export::EXTENSION])
-        .set_file_name(format!("{name}.{}", export::EXTENSION))
+        .set_title("Export")
+        .add_filter(if extension == export::EXTENSION { "Roblox model" } else { "3D model" }, &[extension])
+        .set_file_name(format!("{name}.{extension}"))
         .save_file()
 }
 
@@ -4471,6 +4480,7 @@ impl eframe::App for KayeApp {
             connect::window(self, &ctx);
         }
         publish_popup::window(self, &ctx);
+        send_popup::window(self, &ctx);
         render_popup::window(self, &ctx);
         update_popup::window(self, &ctx);
         self.take_thumbnail(&ctx);

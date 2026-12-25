@@ -437,7 +437,8 @@ fn file_menu(app: &mut KayeApp, ui: &mut Ui) {
             app.by_id.open();
         }
         ui.separator();
-        ui.add_enabled_ui(editing && app.export_rig().is_some(), |ui| {
+        let own = app.rig_to_send();
+        ui.add_enabled_ui((editing && app.export_rig().is_some()) || own.is_some(), |ui| {
             menu(ui, "Export", |ui| {
                 menu(ui, &format!(".{}", export::EXTENSION), |ui| {
                     if item(ui, "Rig", "", true) {
@@ -450,8 +451,20 @@ fn file_menu(app: &mut KayeApp, ui: &mut Ui) {
                         app.export_animation(Pack::CurrentKeyframe);
                     }
                 });
+                if own.is_some() {
+                    menu(ui, ".glb", |ui| {
+                        if item(ui, "Model for Studio's Importer", "", true) {
+                            app.export_animation(Pack::Glb);
+                        }
+                    });
+                }
             });
         });
+        if item(ui, "Upload Model to Roblox...", "", own.is_some_and(|r| !crate::models::send::unsent(&app.scene, r).is_empty())) {
+            if let Some(rig) = own {
+                app.open_send(rig);
+            }
+        }
         let clip = app.clip_to_publish().filter(|_| editing);
         if item(ui, "Publish to Roblox...", "", clip.is_some()) {
             if let Some(clip) = clip {

@@ -73,6 +73,11 @@ fn read_mesh<'de, D: Deserializer<'de>>(input: D) -> Result<Arc<RobloxMesh>, D::
     from_bytes(&bytes).map(Arc::new).ok_or_else(|| serde::de::Error::custom("a mesh is cut short"))
 }
 
+/// A number that's the same for two meshes only when they're the same, in every version of Kaye.
+pub fn print_of(mesh: &RobloxMesh) -> u64 {
+    to_bytes(mesh).iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
 /// Counts first, then each list, all little-endian.
 fn to_bytes(mesh: &RobloxMesh) -> Vec<u8> {
     let mut out = Vec::with_capacity(16 + mesh.positions.len() * 44 + mesh.indices.len() * 4);

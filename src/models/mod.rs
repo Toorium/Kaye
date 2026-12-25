@@ -8,6 +8,7 @@
 mod fbx;
 mod gltf;
 pub mod kept;
+pub mod send;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};

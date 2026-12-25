@@ -408,8 +408,11 @@ fn export(app: &mut KayeApp, export: &tools::Export) -> Reply {
                 Pack::Rig => format!("{name} with its animations"),
                 Pack::Keyframe => format!("{name}'s animations"),
                 Pack::CurrentKeyframe => format!("{name}'s animation"),
+                Pack::Glb => format!("{name}'s meshes and bones"),
             };
-            Reply::text(format!("Exported {what} to {}.", export.path.display()))
+            let unsent = export.pack == Pack::Rig && !crate::models::send::unsent(&app.scene, export.rig).is_empty();
+            let warning = if unsent { " Its mesh isn't on Roblox yet, so Studio can't show it until File > Upload Model to Roblox is used in Kaye." } else { "" };
+            Reply::text(format!("Exported {what} to {}.{warning}", export.path.display()))
         }
         Err(message) => Reply::error(format!("{name} couldn't be exported: {message}")),
     }

@@ -233,7 +233,7 @@ fn color_prop(inst: &Instance) -> [f32; 3] {
 
 /// Newer files store `MeshContent`; older ones store `MeshId` (and the texture
 /// equivalents). Returns the first non-empty asset reference.
-fn content_prop(inst: &Instance, names: &[&str]) -> Option<String> {
+pub(crate) fn content_prop(inst: &Instance, names: &[&str]) -> Option<String> {
     names.iter().find_map(|name| {
         let text = match prop(inst, name)? {
             Variant::Content(c) => c.as_uri()?.to_string(),
@@ -245,10 +245,10 @@ fn content_prop(inst: &Instance, names: &[&str]) -> Option<String> {
     })
 }
 
-const MESH_PROPS: &[&str] = &["MeshContent", "MeshId"];
-const TEXTURE_PROPS: &[&str] = &["TextureContent", "TextureID", "TextureId"];
+pub(crate) const MESH_PROPS: &[&str] = &["MeshContent", "MeshId"];
+pub(crate) const TEXTURE_PROPS: &[&str] = &["TextureContent", "TextureID", "TextureId"];
 /// PBR color from a SurfaceAppearance, which replaces a mesh's plain texture.
-const COLOR_MAP_PROPS: &[&str] = &["ColorMapContent", "ColorMap"];
+pub(crate) const COLOR_MAP_PROPS: &[&str] = &["ColorMapContent", "ColorMap"];
 const DECAL_PROPS: &[&str] = &["TextureContent", "Texture"];
 /// `Enum.NormalId.Front`, the face of a part a Decal usually sits on.
 const FRONT_FACE: u32 = 5;
