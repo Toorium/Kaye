@@ -25,7 +25,7 @@ use crate::posing;
 use crate::project;
 use crate::scene::{BoneId, RigId, Scene};
 
-pub use window::{Framing, Pick, ViewChange, Window, change_settings, read_settings};
+pub use window::{Framing, Pick, Render, ViewChange, Window, change_settings, read_settings};
 
 pub type Args = Map<String, Value>;
 

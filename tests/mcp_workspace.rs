@@ -358,6 +358,24 @@ fn preferences_change_when_everything_fits() {
     assert_eq!(lighting["lighting"]["sun_elevation"], 30.0);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_video_is_asked_for_with_only_what_kaye_can_make() {
+    let mut ws = workspace();
+    let path = std::env::temp_dir().join("kaye-never-written");
+    match window(&mut ws, "render_animation", json!({ "path": path, "size": 720, "shape": "9:16", "start": 2, "end": 9 })) {
+        Window::Render(render) => {
+            assert_eq!(render.path, path.with_extension("mp4"));
+            assert_eq!((render.side, render.shape, render.fps, render.start, render.end), (Some(720), Some("9:16"), None, Some(2), Some(9)));
+        }
+        other => panic!("{other:?}"),
+    }
+    refused(&mut ws, "render_animation", json!({ "path": "walk.mp4" }));
+    refused(&mut ws, "render_animation", json!({ "path": path, "size": 900 }));
+    refused(&mut ws, "render_animation", json!({ "path": path, "start": 9, "end": 2 }));
+    refused(&mut ws, "render_animation", json!({ "path": path, "camera": "Nobody" }));
+}
+
 #[test]
 fn window_tools_are_checked_then_left_for_the_window() {
     let mut ws = workspace();

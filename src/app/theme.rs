@@ -116,6 +116,7 @@ ui_colors! {
     BoneIcon, "bone_icon", "Bones", "Icons", "The icon of a bone.";
     PartIcon, "part_icon", "Parts and Shapes", "Icons", "The icon of a part or shape.";
     CameraIcon, "camera_icon", "Cameras", "Icons", "The icon of a camera.";
+    LightingIcon, "lighting_icon", "Lighting", "Icons", "The icon of Lighting and its settings.";
     ModifierIcon, "modifier_icon", "Modifiers", "Icons", "The icon of a modifier.";
     OnionIcon, "onion_icon", "Onion Skins", "Icons", "The icon of an onion skin.";
     SoundIcon, "sound_icon", "Sounds", "Icons", "The icon of a sound, and its strip on the timeline.";
@@ -290,6 +291,9 @@ pub fn part_icon() -> Color32 {
 pub fn camera_icon() -> Color32 {
     colors().get(UiColor::CameraIcon)
 }
+pub fn lighting_icon() -> Color32 {
+    colors().get(UiColor::LightingIcon)
+}
 pub fn modifier_icon() -> Color32 {
     colors().get(UiColor::ModifierIcon)
 }
@@ -423,6 +427,7 @@ fn build(theme: &ThemeSettings, tooltips: bool) -> Colors {
             BoneIcon => rgb(0x8F, 0xCB, 0x8A),
             PartIcon => rgb(0x6C, 0xC4, 0xC4),
             CameraIcon => rgb(0xE6, 0xC8, 0x6A),
+            LightingIcon => rgb(0xFF, 0xD8, 0x3D),
             ModifierIcon => rgb(0x7F, 0xB3, 0xEA),
             OnionIcon => rgb(0xC3, 0xA2, 0xF0),
             SoundIcon => rgb(0xE5, 0x9A, 0xC4),

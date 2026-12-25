@@ -277,7 +277,7 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
 }
 
 /// A field with its name in front of it.
-fn row(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
+pub(super) fn row(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(vec2(LABELS, ROW), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_width(LABELS);

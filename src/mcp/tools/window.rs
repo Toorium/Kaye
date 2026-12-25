@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::objects::{Object, find_object, single_bone};
 use super::{Args, BONES, Kind, Outcome, RIG, Spec, find_bones, find_rig, flag, list, plain, pretty, schema, text};
+use crate::animation::FrameNumber;
 use crate::camera::ViewPreset;
 use crate::plugins::Workspace;
 use crate::scene::{BoneId, BoneKind, FolderId, RigId};
@@ -31,7 +32,26 @@ pub enum Window {
     Replace(RigId, PathBuf),
     /// Open Publish to Roblox on an animation, for the owner to send off.
     Publish { clip: usize, name: Option<String>, description: Option<String> },
+    /// Make a video of the animation.
+    Render(Render),
 }
+
+/// What `render_animation` asks for. Anything `None` is as Render Animation has it.
+#[derive(Debug)]
+pub struct Render {
+    pub path: PathBuf,
+    pub camera: Option<BoneId>,
+    /// The short side, in pixels.
+    pub side: Option<u32>,
+    /// The width over the height.
+    pub shape: Option<&'static str>,
+    pub fps: Option<u32>,
+    pub start: Option<FrameNumber>,
+    pub end: Option<FrameNumber>,
+    pub grid: Option<bool>,
+}
+
+const SHAPES: [&str; 5] = ["16:9", "4:3", "21:9", "1:1", "9:16"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
@@ -159,6 +179,25 @@ pub(super) fn specs() -> Vec<Spec> {
                 &[],
             ),
         },
+        Spec {
+            name: "render_animation",
+            title: "Render animation",
+            description: "Make an MP4 video of the animation, as Render Animation in Kaye's File menu does: only what's in the scene, through a camera with its effects, with the timeline's sounds. It goes on in the background, with a card in Kaye's corner that shows how far it is, so the file isn't there straight away.",
+            kind: Kind::Window,
+            schema: schema(
+                json!({
+                    "path": { "type": "string", "description": "A full path ending in .mp4. A file that's there is replaced." },
+                    "camera": { "type": "string", "description": "The camera to look through. The one the owner uses, or their view if there's none, unless set." },
+                    "size": { "type": "integer", "enum": [720, 1080, 1440, 2160], "description": "The short side, in pixels. 2160 is 4K." },
+                    "shape": { "type": "string", "enum": SHAPES },
+                    "fps": { "type": "integer", "enum": [24, 30, 60] },
+                    "start": { "type": "integer", "description": "The first frame. The animation's own unless set." },
+                    "end": { "type": "integer", "description": "The last frame." },
+                    "grid": { "type": "boolean", "description": "Show the floor grid. Off unless set." },
+                }),
+                &["path"],
+            ),
+        },
     ]
 }
 
@@ -174,6 +213,7 @@ pub(super) fn run(name: &str, args: &Args, ws: &mut Workspace) -> Option<Result<
         },
         "import_file" => import(ws, args),
         "publish_animation" => publish(ws, args),
+        "render_animation" => render(ws, args).map(Window::Render),
         _ => return None,
     };
     Some(window.map(Outcome::Window))
@@ -189,6 +229,37 @@ fn publish(ws: &Workspace, args: &Args) -> Result<Window, String> {
         None => ws.animation.active_clip(rig).ok_or_else(|| format!("{} has no animation.", ws.scene.rigs[rig].name))?,
     };
     Ok(Window::Publish { clip, name: text(args, "name")?, description: text(args, "description")? })
+}
+
+fn render(ws: &Workspace, args: &Args) -> Result<Render, String> {
+    if !crate::video::MAKES_VIDEOS {
+        return Err("Kaye only makes videos on Windows.".to_string());
+    }
+    if ws.scene.is_empty() {
+        return Err("There's nothing in the scene to render.".to_string());
+    }
+    let path = super::full_path(&text(args, "path")?.unwrap_or_default(), "mp4")?;
+    let path = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) { path } else { path.with_added_extension("mp4") };
+    let one_of = |name: &str, allowed: &[u32]| match super::real(args, name)? {
+        None => Ok(None),
+        Some(v) => allowed.iter().find(|a| f64::from(**a) == v).map(|a| Some(*a)).ok_or_else(|| format!("{name} is one of {allowed:?}.")),
+    };
+    let frame = |name: &str| match super::real(args, name)? {
+        None => Ok(None),
+        Some(v) if v.fract() == 0.0 && v.abs() < 1e7 => Ok(Some(v as FrameNumber)),
+        Some(v) => Err(format!("{name} {v} isn't a whole frame.")),
+    };
+    let shape = match text(args, "shape")? {
+        None => None,
+        Some(shape) => Some(*SHAPES.iter().find(|s| **s == shape.trim()).ok_or_else(|| format!("shape is one of {}.", SHAPES.join(", ")))?),
+    };
+    let (start, end) = (frame("start")?, frame("end")?);
+    let (own_start, own_end) = ws.animation.played_range();
+    if start.unwrap_or(own_start) > end.unwrap_or(own_end) {
+        return Err("The last frame comes before the first.".to_string());
+    }
+    let camera = text(args, "camera")?.map(|name| find_camera(ws, &name)).transpose()?;
+    Ok(Render { path, camera, side: one_of("size", &[720, 1080, 1440, 2160])?, shape, fps: one_of("fps", &[24, 30, 60])?, start, end, grid: flag(args, "grid")? })
 }
 
 fn steps(args: &Args) -> Result<usize, String> {

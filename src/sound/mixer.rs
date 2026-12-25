@@ -57,6 +57,12 @@ impl Voice {
     }
 }
 
+/// Everything together at one moment, for a sound that goes to a file.
+pub fn mixed(voices: &[Voice], moment: f64) -> [f32; 2] {
+    let sum = voices.iter().map(|v| v.at(moment)).fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+    sum.map(|v: f32| v.clamp(-1.0, 1.0))
+}
+
 /// Where the animation is and how it's playing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Play {

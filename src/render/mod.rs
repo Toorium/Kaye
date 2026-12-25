@@ -392,6 +392,42 @@ struct Pipelines {
     look: wgpu::RenderPipeline,
 }
 
+/// A picture on its way back from the graphics card.
+pub struct Reading {
+    buffer: wgpu::Buffer,
+    size: [u32; 2],
+    ready: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+}
+
+impl Reading {
+    /// The picture, waiting for it if it isn't here yet.
+    pub fn finish(self, rs: &egui_wgpu::RenderState) -> Option<image::RgbaImage> {
+        let _ = rs.device.poll(wgpu::PollType::Poll);
+        let came = self.ready.try_recv().ok();
+        let came = match came {
+            Some(came) => came,
+            None => {
+                rs.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+                self.ready.recv().ok()?
+            }
+        };
+        came.ok()?;
+        let Reading { buffer, size: [width, height], .. } = self;
+        let row = width * 4;
+        let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let slice = buffer.slice(..);
+        let mut pixels = Vec::with_capacity((row * height) as usize);
+        {
+            let mapped = slice.get_mapped_range().ok()?;
+            for line in mapped.chunks(padded as usize).take(height as usize) {
+                pixels.extend_from_slice(&line[..row as usize]);
+            }
+        }
+        buffer.unmap();
+        image::RgbaImage::from_raw(width, height, pixels)
+    }
+}
+
 pub struct ViewportRenderer {
     shader: wgpu::ShaderModule,
     globals: wgpu::Buffer,
@@ -1101,6 +1137,11 @@ impl ViewportRenderer {
     /// Copies the last picture drawn back from the graphics card, waiting for it. The
     /// colors are as they're shown, already encoded for the screen.
     pub fn read_pixels(&self, rs: &egui_wgpu::RenderState) -> Option<image::RgbaImage> {
+        self.start_reading(rs)?.finish(rs)
+    }
+
+    /// Sets the last picture drawn on its way back, so another can be drawn meanwhile.
+    pub fn start_reading(&self, rs: &egui_wgpu::RenderState) -> Option<Reading> {
         let target = self.target.as_ref()?;
         let [width, height] = target.size;
         let row = width * 4;
@@ -1134,22 +1175,11 @@ impl ViewportRenderer {
             },
         );
         rs.queue.submit([encoder.finish()]);
-        let slice = buffer.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
+        let (tx, ready) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
-        rs.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        rx.recv().ok()?.ok()?;
-        let mut pixels = Vec::with_capacity((row * height) as usize);
-        {
-            let mapped = slice.get_mapped_range().ok()?;
-            for line in mapped.chunks(padded as usize).take(height as usize) {
-                pixels.extend_from_slice(&line[..row as usize]);
-            }
-        }
-        buffer.unmap();
-        image::RgbaImage::from_raw(width, height, pixels)
+        Some(Reading { buffer, size: target.size, ready })
     }
 
     /// Sends anything new to the graphics card. Meshes join the shared buffers, which

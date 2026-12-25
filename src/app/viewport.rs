@@ -1549,7 +1549,16 @@ fn camera_frame(app: &KayeApp, picture: Rect, ppp: f32, camera: BoneId) -> Frame
 /// The scene from `camera`, for a picture an AI app asked for: parts only, outlined as in
 /// the 3D view, on the view's own background.
 pub(super) fn picture_frame(app: &KayeApp, camera: &crate::camera::OrbitCamera, look: crate::camera_effects::Look, size: [u32; 2]) -> FrameInput {
-    let parts = part_items(app, PartLook::Picture);
+    still(app, PartLook::Picture, camera, look, size)
+}
+
+/// The scene as a rendered video has it, which is how it'd look in the game.
+pub(super) fn video_frame(app: &KayeApp, camera: &crate::camera::OrbitCamera, look: crate::camera_effects::Look, size: [u32; 2]) -> FrameInput {
+    still(app, PartLook::Camera, camera, look, size)
+}
+
+fn still(app: &KayeApp, part_look: PartLook, camera: &crate::camera::OrbitCamera, look: crate::camera_effects::Look, size: [u32; 2]) -> FrameInput {
+    let parts = part_items(app, part_look);
     let mut style = scene_style(app);
     style.background_alpha = 1.0;
     FrameInput {

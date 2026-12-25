@@ -267,6 +267,16 @@ fn play(app: &mut KayeApp) {
     }
 }
 
+/// Every sound that's been read, as it lies on the timeline.
+pub fn voices(app: &KayeApp) -> Vec<crate::sound::mixer::Voice> {
+    let fps = app.animation.fps as f64;
+    let ready = |sound: &crate::sound::Sound| match &app.sounds.files.get(&sound.id)?.state {
+        State::Ready(samples) => Some(sound.voices(samples, fps).collect::<Vec<_>>()),
+        _ => None,
+    };
+    app.scene.sounds.iter().filter_map(ready).flatten().collect()
+}
+
 /// Stops everything, for when the timeline isn't there to play.
 pub fn silence(app: &mut KayeApp) {
     if let Some(output) = &app.sounds.output {

@@ -375,6 +375,9 @@ pub use mac::read_sound;
 mod mac;
 
 #[cfg(windows)]
+pub(crate) use windows_media::with_media_foundation;
+
+#[cfg(windows)]
 mod windows_media {
     use std::path::Path;
 
@@ -415,7 +418,7 @@ mod windows_media {
         with_media_foundation(|| unsafe { read_samples(path, out) })
     }
 
-    fn with_media_foundation(work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    pub(crate) fn with_media_foundation(work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         unsafe {
             // Already set up on this thread is fine too.
             let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();

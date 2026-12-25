@@ -55,4 +55,5 @@ pub mod spring;
 pub mod strip;
 pub mod templates;
 pub mod update;
+pub mod video;
 pub mod walk;

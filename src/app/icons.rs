@@ -65,6 +65,7 @@ icons! {
     Dial => "sliders-horizontal",
     Effect => "aperture",
     Sun => "sun",
+    Lighting => "lighting",
     Target => "target",
     Close => "x",
     Animations => "film-strip",

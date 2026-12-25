@@ -191,6 +191,14 @@ fn window_call(app: &mut KayeApp, ctx: &egui::Context, window: Window) -> Reply 
                 Reply::error("Publish to Roblox is open already, so the owner has to finish with it first.".to_string())
             }
         }
+        Window::Render(render) => {
+            if app.rendering.is_rendering() {
+                return Reply::error("Kaye is rendering another video already. Wait for that one.".to_string());
+            }
+            let path = render.path.display().to_string();
+            let count = app.render_for_ai(render);
+            Reply::text(format!("Rendering {count} frames to {path}. The file is there once it's done."))
+        }
         Window::Import(path) => {
             let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
             app.import_paths(ctx, vec![path]);

@@ -472,7 +472,7 @@ fn outliner_row(app: &mut KayeApp, ui: &mut Ui, rows: &[Row], index: usize) {
             let on_bone: Vec<&str> = app.scene.modifiers.iter().filter(|m| m.bone == b).map(Modifier::short_label).collect();
             (bone.name.clone(), (!on_bone.is_empty()).then(|| on_bone.join(", ")), icon, tint)
         }
-        RowKind::Lighting(_) => (lighting::NAME.to_string(), None, Icon::Sun, theme::camera_icon()),
+        RowKind::Lighting(_) => (lighting::NAME.to_string(), None, Icon::Lighting, theme::lighting_icon()),
         RowKind::PartsFolder => ("Parts".to_string(), None, Icon::Folder, theme::text_dim()),
         RowKind::Part(p) => (app.scene.parts[p].name.clone(), None, Icon::Part, theme::part_icon()),
         RowKind::Root(_) => ("Root".to_string(), None, Icon::Part, theme::part_icon()),
