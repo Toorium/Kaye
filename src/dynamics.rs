@@ -160,7 +160,6 @@ fn is_dynamic(modifier: &Modifier) -> bool {
 fn lag_of(modifier: &Modifier) -> Option<f32> {
     match modifier.kind {
         ModifierKind::Mover(Mover { does: Does::Follow { lag, .. }, target: Some(_), .. }) => Some(lag),
-        ModifierKind::Mover(Mover { does: Does::Lag { seconds }, .. }) => Some(seconds),
         _ => None,
     }
     .filter(|lag| *lag > 0.0)

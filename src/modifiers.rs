@@ -1038,9 +1038,6 @@ pub(crate) fn controls_of(modifier: &Modifier) -> Vec<BoneId> {
         controls.extend(ik.pole);
         controls.extend(ik.top);
     }
-    if let ModifierKind::Mover(mover) = modifier.kind {
-        controls.extend(mover.points());
-    }
     controls
 }
 
@@ -1154,11 +1151,9 @@ pub fn delete_bones(scene: &mut Scene, bones: &[BoneId]) -> Vec<BoneId> {
             ModifierKind::Ik(ik) => ik.target == bone,
             ModifierKind::LookAt(look) => look.target == bone,
             ModifierKind::Shake(shake) => shake.control == bone,
-            // A path needs two points to be one.
-            ModifierKind::Mover(mover) => mover.control == bone || (mover.points().count() <= 2 && mover.points().any(|p| p == bone)),
+            ModifierKind::Mover(mover) => mover.control == bone,
             _ => false,
         });
-        let path = scene.modifiers.iter().position(|m| matches!(m.kind, ModifierKind::Mover(mover) if mover.points().any(|p| p == bone)));
         let pole = scene.modifiers.iter().position(|m| matches!(m.kind, ModifierKind::Ik(ik) if ik.pole == Some(bone)));
         let top = scene.modifiers.iter().position(|m| matches!(m.kind, ModifierKind::Ik(ik) if ik.top == Some(bone)));
         if let Some(index) = top {
@@ -1167,9 +1162,6 @@ pub fn delete_bones(scene: &mut Scene, bones: &[BoneId]) -> Vec<BoneId> {
             gone.extend(remove(scene, index));
         } else if let Some(index) = pole {
             gone.extend(remove_pole(scene, index));
-        } else if let Some(index) = path {
-            let_go_of(&mut scene.modifiers[index], |b| b != bone);
-            gone.extend(drop_controls(scene, vec![bone]));
         } else if let BoneKind::Effect(_) = scene.bones[bone].kind {
             gone.extend(crate::camera_effects::remove(scene, bone));
         } else if scene.bones[bone].kind == BoneKind::Camera {
@@ -1335,9 +1327,6 @@ pub fn driven_bones(scene: &Scene, index: usize) -> Vec<BoneId> {
     }
     if swings(&modifier.kind) {
         return crate::spring::swung_by(scene, &modifier);
-    }
-    if let ModifierKind::Mover(Mover { does: Does::FocusOn, .. }) = modifier.kind {
-        return crate::camera_effects::find(scene, modifier.bone, crate::camera_effects::CameraEffect::DepthOfField).into_iter().collect();
     }
     let ModifierKind::Ik(ik) = modifier.kind else {
         return vec![modifier.bone];

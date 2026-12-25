@@ -8,7 +8,7 @@ use kaye::import::import_file;
 use kaye::math::Xf;
 use kaye::modifiers;
 use kaye::project::{self, View};
-use kaye::scene::Scene;
+use kaye::scene::{BoneKind, Scene};
 
 fn rig(file: &str) -> Scene {
     import_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(file)).unwrap().scene
@@ -54,6 +54,35 @@ fn view() -> View {
         motion_paths: Vec::new(),
         references: Vec::new(),
     }
+}
+
+/// Trials of 2.1.0 had three modifiers that were taken out before it was released.
+#[test]
+fn a_project_from_a_trial_opens_without_the_modifiers_that_went() {
+    let dir = std::env::temp_dir().join("kaye-test-trial");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("trial.kaye");
+    let mut scene = import_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/R15Rig.rbxm")).unwrap().scene;
+    let camera = scene.add_camera(kaye::math::Xf::IDENTITY, 70.0);
+    let kept = kaye::movers::add(&mut scene, camera, kaye::movers::WAVE);
+    let gone: Vec<usize> = (0..5).map(|i| scene.add_control(format!("Gone {i}"), BoneKind::Dial, scene.bones[camera].rig, kaye::math::Xf::IDENTITY, 1.0)).collect();
+    let animation = Animation::default();
+    project::save(&path, &scene, &animation, &view()).unwrap();
+    let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mover = |control: usize, does: serde_json::Value| serde_json::json!({ "bone": camera, "enabled": true, "kind": { "Mover": { "control": control, "target": null, "does": does } } });
+    let points: Vec<_> = (0..16).map(|i| (i < 2).then(|| gone[3 + i])).collect();
+    let more = [
+        mover(gone[0], serde_json::json!("FocusOn")),
+        mover(gone[1], serde_json::json!({ "Lag": { "seconds": 0.2 } })),
+        mover(gone[2], serde_json::json!({ "Path": { "points": points, "face": false, "closed": false } })),
+    ];
+    file["scene"]["modifiers"].as_array_mut().unwrap().extend(more);
+    file["scene"]["bones"][gone[3]]["kind"] = "PathPoint".into();
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let opened = project::load(&path).unwrap();
+    assert_eq!(opened.scene.modifiers, scene.modifiers, "the Wave stays");
+    assert!(!opened.scene.bones[kept].removed && gone.iter().all(|b| opened.scene.bones[*b].removed));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

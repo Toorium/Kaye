@@ -1,5 +1,5 @@
-//! The modifiers that place something by something else, in any rig: Follow, Orbit, Follow Path,
-//! Lag, Dolly Zoom, Focus On, the limits, Floor and Wave.
+//! The modifiers that place something by something else, in any rig: Follow, Orbit, Dolly Zoom,
+//! the limits, Floor and Wave.
 
 use std::path::Path;
 
@@ -200,62 +200,6 @@ fn an_orbit_goes_round_and_a_loop_ends_where_it_began() {
 }
 
 #[test]
-fn a_path_is_gone_along_at_an_even_speed() {
-    let (mut s, camera) = filmed("R15Rig.rbxm");
-    let dial = add(&mut s, camera, movers::PATH, None);
-    let at = index(&s, camera, movers::PATH);
-    let spots = [Vec3::new(0.0, 4.0, 0.0), Vec3::new(1.0, 4.0, 0.0), Vec3::new(9.0, 4.0, 4.0), Vec3::new(10.0, 8.0, 12.0), Vec3::new(0.0, 8.0, 12.0)];
-    assert!(movers::set_points(&mut s, at, &spots).is_empty());
-    let mut a = plain(&s, 100);
-    a.set_key(dial, 0, Xf::IDENTITY);
-    a.set_key(dial, 100, Xf::new(Quat::IDENTITY, Vec3::X));
-    let frames = play(&s, &a, camera);
-    near(frames[0].pos, spots[0]);
-    near(frames[100].pos, spots[4]);
-    let steps: Vec<f32> = frames.windows(2).map(|w| w[0].pos.distance(w[1].pos)).collect();
-    let (least, most) = steps.iter().fold((f32::MAX, 0.0f32), |(l, m), s| (l.min(*s), m.max(*s)));
-    // Straight steps across a bend come out a little short.
-    assert!(most / least < 1.15, "{least} to {most}");
-    for spot in spots {
-        assert!(frames.iter().any(|f| f.pos.distance(spot) < most), "it goes through {spot}");
-    }
-    assert_eq!(movers::set_points(&mut s, at, &spots[..3]).len(), 2);
-    assert_eq!(mover(&mut s, camera, movers::PATH).points().count(), 3);
-}
-
-#[test]
-fn deleting_path_points_keeps_a_path_until_there_are_too_few() {
-    let (mut s, camera) = filmed("R15Rig.rbxm");
-    add(&mut s, camera, movers::PATH, None);
-    for left in [3, 2] {
-        let point = mover(&mut s, camera, movers::PATH).points().next().unwrap();
-        modifiers::delete_bones(&mut s, &[point]);
-        assert_eq!(mover(&mut s, camera, movers::PATH).points().count(), left);
-        assert!(s.bones[point].removed);
-    }
-    let point = mover(&mut s, camera, movers::PATH).points().next().unwrap();
-    modifiers::delete_bones(&mut s, &[point]);
-    assert!(s.modifiers.is_empty(), "one point isn't a path");
-    assert!(s.bones.iter().filter(|b| b.kind.is_control()).all(|b| b.removed), "nothing of it is left");
-}
-
-#[test]
-fn lag_trails_a_steady_move_by_as_long_as_it_says() {
-    let (mut s, camera) = filmed("R15Rig.rbxm");
-    let mut a = plain(&s, 120);
-    let pose = s.bones[camera].pose;
-    a.set_key_full(camera, 0, pose, 70.0);
-    a.set_key_full(camera, 120, Xf::new(pose.rot, pose.pos + Vec3::X * 12.0), 70.0);
-    let ahead = play(&s, &a, camera);
-    add(&mut s, camera, movers::LAG, None);
-    let behind = play(&s, &a, camera);
-    near(behind[0].pos, ahead[0].pos);
-    let speed = ahead[1].pos.distance(ahead[0].pos) * a.fps;
-    let gap = ahead[119].pos.distance(behind[119].pos) / speed;
-    assert!((0.17..=0.21).contains(&gap), "0.2 seconds behind: {gap}");
-}
-
-#[test]
 fn a_lagging_follow_loops_without_a_jump() {
     let (mut s, camera) = filmed("R15Rig.rbxm");
     let (head, waist) = (bone(&s, "Neck"), bone(&s, "Waist"));
@@ -355,43 +299,17 @@ fn a_dolly_zoom_keeps_its_subject_the_same_size() {
 }
 
 #[test]
-fn focus_stays_on_something_and_brings_the_effect() {
-    let (mut s, camera) = filmed("R15Rig.rbxm");
-    let head = bone(&s, "Neck");
-    add(&mut s, camera, movers::FOCUS_ON, Some(head));
-    let effect = camera_effects::find(&s, camera, CameraEffect::DepthOfField).expect("it needs one");
-    let far = |s: &Scene| s.bones[camera].head().distance(s.bones[head].head());
-    assert!((camera_effects::shown(&s, effect, CameraEffect::DepthOfField)[0] - far(&s)).abs() < 1e-3);
-    let mut a = plain(&s, 20);
-    let pose = s.bones[camera].pose;
-    a.set_key_full(camera, 0, pose, 70.0);
-    a.set_key_full(camera, 20, Xf::new(pose.rot, pose.pos * 2.0), 70.0);
-    let at = index(&s, camera, movers::FOCUS_ON);
-    posing::bake(&mut s, &mut a, &[at]);
-    assert!(s.modifiers.is_empty());
-    for f in [0.0, 7.0, 20.0] {
-        a.apply(&mut s, f);
-        let sharp = camera_effects::shown(&s, effect, CameraEffect::DepthOfField)[0];
-        assert!((sharp - far(&s)).abs() < 1e-2, "baked, it's still sharp there on {f}: {sharp}");
-    }
-}
-
-#[test]
 fn baking_shows_just_what_they_did() {
-    for kind in movers::KINDS.into_iter().filter(|k| *k != movers::FOCUS_ON) {
+    for kind in movers::KINDS {
         let (mut s, camera) = filmed("R15Rig.rbxm");
         let (head, waist) = (bone(&s, "Neck"), bone(&s, "Waist"));
-        let dial = add(&mut s, camera, kind, movers::needs_target(kind).then_some(head));
+        add(&mut s, camera, kind, movers::needs_target(kind).then_some(head));
         let mut a = plain(&s, 24);
         a.set_key(waist, 0, Xf::IDENTITY);
         a.set_key(waist, 24, Xf::new(Quat::from_rotation_z(0.8), Vec3::ZERO));
         let pose = s.bones[camera].pose;
         a.set_key_full(camera, 0, pose, 70.0);
         a.set_key_full(camera, 24, Xf::new(pose.rot, pose.pos + Vec3::new(2.0, -5.0, 1.0)), 60.0);
-        if kind == movers::PATH {
-            a.set_key(dial, 0, Xf::IDENTITY);
-            a.set_key(dial, 24, Xf::new(Quat::IDENTITY, Vec3::X));
-        }
         let see = |s: &Scene, a: &Animation| -> Vec<(Xf, f32)> {
             let mut world = s.clone();
             world.dynamics.set_baked(dynamics::bake(&world, a));
@@ -428,14 +346,13 @@ fn nothing_can_go_by_what_goes_by_it() {
 fn another_animation_keeps_what_was_only_set() {
     let (mut s, camera) = filmed("R15Rig.rbxm");
     let blur = camera_effects::add(&mut s, camera, CameraEffect::Blur);
-    let dial = add(&mut s, camera, movers::PATH, None);
-    let point = mover(&mut s, camera, movers::PATH).points().last().unwrap();
+    let dial = add(&mut s, camera, movers::WAVE, None);
     let a = plain(&s, 10);
-    let was = [blur, dial, point].map(|b| s.bones[b].pose);
+    let was = [blur, dial].map(|b| s.bones[b].pose);
     s.bones[dial].value = 0.5;
     let rig = s.bones[camera].rig;
     a.rest_unkeyed(&mut s, rig);
-    assert_eq!([blur, dial, point].map(|b| s.bones[b].pose), was);
+    assert_eq!([blur, dial].map(|b| s.bones[b].pose), was);
     assert_eq!(s.bones[dial].value, 0.5);
 }
 

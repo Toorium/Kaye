@@ -97,7 +97,7 @@ pub fn with_extension(path: PathBuf) -> PathBuf {
 /// The oldest Kaye that can open this, as the number a project carries. Older ones say it was
 /// saved by a newer version, rather than that it's damaged.
 fn version_of(scene: &Scene, animation: &Animation) -> u32 {
-    let newest = |b: BoneKind| matches!(b, BoneKind::Dial | BoneKind::PathPoint | BoneKind::Effect(_)) || b.is_lighting();
+    let newest = |b: BoneKind| matches!(b, BoneKind::Dial | BoneKind::Effect(_)) || b.is_lighting();
     let all = || scene.modifiers.iter().chain(animation.clips.iter().filter_map(|c| c.setup.as_ref()).flat_map(|s| &s.modifiers));
     let newer = |m: &Modifier| match m.kind {
         ModifierKind::Ik(ik) => ik.smooth || ik.planted || ik.top.is_some(),
@@ -242,18 +242,42 @@ fn reorder_parts(scene: &mut Scene) {
     scene.part_order = order;
 }
 
-/// React was taken out of Kaye. A project still holding one opens without it, and the rest
-/// of the file is read as usual.
+/// React was taken out of Kaye, and Focus On, Follow Path and Lag were only in trials of 2.1.0.
+/// A project still holding one opens without it, and the rest of the file is read as usual.
 fn read_project(bytes: &[u8]) -> Result<Project, serde_json::Error> {
-    const RETIRED: &[u8] = b"\"React\"";
-    if !bytes.windows(RETIRED.len()).any(|w| w == RETIRED) {
+    const RETIRED: [&[u8]; 4] = [b"\"React\"", b"\"FocusOn\"", b"{\"Path\":", b"{\"Lag\":"];
+    if !RETIRED.iter().any(|r| bytes.windows(r.len()).any(|w| w == *r)) {
         return serde_json::from_slice(bytes);
     }
     let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
+    let mut controls = Vec::new();
+    let mut leave_out = |modifiers: &mut Vec<serde_json::Value>| {
+        modifiers.retain(|m| {
+            let does = m.pointer("/kind/Mover/does");
+            let gone = does.is_some_and(|d| d == "FocusOn" || d.get("Path").is_some() || d.get("Lag").is_some());
+            if gone {
+                let points = m.pointer("/kind/Mover/does/Path/points").and_then(serde_json::Value::as_array).into_iter().flatten();
+                controls.extend(points.chain(m.pointer("/kind/Mover/control")).filter_map(serde_json::Value::as_u64));
+            }
+            !gone && m.pointer("/kind/React").is_none()
+        });
+    };
     if let Some(modifiers) = value.pointer_mut("/scene/modifiers").and_then(serde_json::Value::as_array_mut) {
-        modifiers.retain(|m| m.pointer("/kind/React").is_none());
+        leave_out(modifiers);
     }
-    serde_json::from_value(value)
+    for clip in value.pointer_mut("/animation/clips").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
+        if let Some(modifiers) = clip.pointer_mut("/setup/modifiers").and_then(serde_json::Value::as_array_mut) {
+            leave_out(modifiers);
+        }
+    }
+    // What the ones left out were held by has nothing to do anymore.
+    let mut project: Project = serde_json::from_value(value)?;
+    for control in controls {
+        let Some(bone) = project.scene.bones.get_mut(control as usize) else { continue };
+        bone.removed = true;
+        project.animation.forget_bone(control as usize);
+    }
+    Ok(project)
 }
 
 /// Projects from before Kaye knew Roblox's built-in shapes hold a head as a mesh with a
@@ -400,7 +424,7 @@ fn check(project: &Project) -> Result<(), String> {
             ModifierKind::Unparent(u) => u.anchor.map_or(Ok(()), bone),
             ModifierKind::LookAt(look) => bone(look.target),
             ModifierKind::Shake(shake) => bone(shake.control),
-            ModifierKind::Mover(mover) => [mover.control].into_iter().chain(mover.target).chain(mover.points()).try_for_each(bone),
+            ModifierKind::Mover(mover) => [mover.control].into_iter().chain(mover.target).try_for_each(bone),
             ModifierKind::Copy(copy) => copy.source.map_or(Ok(()), bone),
             ModifierKind::Ragdoll(ragdoll) => ragdoll.objects.iter().flatten().try_for_each(|r| rig(*r)),
             ModifierKind::Limit(_) | ModifierKind::Inherit(_) | ModifierKind::Spring(_) => Ok(()),

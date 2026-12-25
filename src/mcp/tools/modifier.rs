@@ -13,7 +13,7 @@ use crate::plugins::Workspace;
 use crate::posing;
 use crate::scene::{BoneId, BoneKind, BoneLink, RigId, Scene};
 
-const KINDS: [(&str, u8); 20] = [
+const KINDS: [(&str, u8); 17] = [
     ("ik", 0),
     ("unparent", 1),
     ("look_at", 2),
@@ -25,11 +25,8 @@ const KINDS: [(&str, u8); 20] = [
     ("shake", SHAKE_KIND),
     ("follow", movers::FOLLOW),
     ("orbit", movers::ORBIT),
-    ("follow_path", movers::PATH),
-    ("lag", movers::LAG),
     ("smart_bone", movers::SMART),
     ("dolly_zoom", movers::DOLLY_ZOOM),
-    ("focus_on", movers::FOCUS_ON),
     ("limit_position", movers::LIMIT_POSITION),
     ("limit_distance", movers::LIMIT_DISTANCE),
     ("floor", movers::FLOOR),
@@ -49,11 +46,8 @@ fn takes(kind: u8) -> &'static [&'static str] {
         SPRING_KIND => &["influence", "stiffness", "damping", "gravity"],
         movers::FOLLOW => &["influence", "target", "position", "rotation", "lag"],
         movers::ORBIT => &["influence", "target", "distance", "height", "start", "speed", "face"],
-        movers::PATH => &["influence", "along", "points", "face", "closed"],
-        movers::LAG => &["influence", "lag"],
         movers::SMART => &["influence", "target", "stiffness", "damping", "inertia", "gravity", "wind", "wind_direction", "gusts", "collides", "thickness", "hold"],
         movers::DOLLY_ZOOM => &["influence", "target", "width"],
-        movers::FOCUS_ON => &["influence", "target"],
         movers::LIMIT_POSITION => &["influence", "x", "y", "z"],
         movers::LIMIT_DISTANCE => &["influence", "target", "min", "max"],
         movers::FLOOR => &["influence", "gap"],
@@ -65,7 +59,7 @@ fn takes(kind: u8) -> &'static [&'static str] {
 const SETTINGS: [&str; 26] = [
     "enabled", "influence", "mode", "chain", "end", "match_rotation", "pole", "twist", "lean", "bend_limit", "target_follows", "pole_follows", "snap_target", "position", "rotation", "follow", "hold_here", "source", "amount", "x", "y", "z", "gravity", "affects_body", "objects", "stiffness",
 ];
-const MORE_SETTINGS: [&str; 36] = ["inertia", "wind", "wind_direction", "gusts", "collides", "thickness", "hold", "target", "lag", "distance", "height", "start", "face", "along", "points", "closed", "width", "min", "max", "gap", "move_by", "turn_by", "influence", "damping", "top", "top_follows", "planted", "move", "turn", "speed", "roughness", "seed", "collides_with", "push", "push_direction", "push_lift"];
+const MORE_SETTINGS: [&str; 33] = ["inertia", "wind", "wind_direction", "gusts", "collides", "thickness", "hold", "target", "lag", "distance", "height", "start", "face", "width", "min", "max", "gap", "move_by", "turn_by", "influence", "damping", "top", "top_follows", "planted", "move", "turn", "speed", "roughness", "seed", "collides_with", "push", "push_direction", "push_lift"];
 
 fn kind_names() -> String {
     list(KINDS.iter().map(|(name, _)| *name))
@@ -84,11 +78,8 @@ fn kind_of(name: &str) -> Result<u8, String> {
         "shake" => SHAKE_KIND,
         "follow" => movers::FOLLOW,
         "orbit" => movers::ORBIT,
-        "followpath" | "path" => movers::PATH,
-        "lag" => movers::LAG,
         "smartbone" | "hair" | "dampedtrack" => movers::SMART,
         "dollyzoom" => movers::DOLLY_ZOOM,
-        "focuson" | "focus" => movers::FOCUS_ON,
         "limitposition" => movers::LIMIT_POSITION,
         "limitdistance" => movers::LIMIT_DISTANCE,
         "floor" => movers::FLOOR,
@@ -143,15 +134,12 @@ pub(super) fn specs() -> Vec<Spec> {
         "push_lift": { "type": "number", "description": "ragdoll: how far up from level the push goes, in degrees from -90 to 90." },
     });
     let movers = json!({
-        "target": { "type": "string", "description": "follow, orbit, dolly_zoom, focus_on and limit_distance: what to go by. smart_bone: what its strands point at. A bone of the same rig, a camera's or shape's name, or \"Rig/Bone\" for another rig's, or \"none\"." },
-        "lag": { "type": "number", "description": "follow and lag: how far behind it runs, in seconds from 0 to 1. lag smooths a camera's or shape's own movement." },
+        "target": { "type": "string", "description": "follow, orbit, dolly_zoom and limit_distance: what to go by. smart_bone: what its strands point at. A bone of the same rig, a camera's or shape's name, or \"Rig/Bone\" for another rig's, or \"none\"." },
+        "lag": { "type": "number", "description": "follow: how far behind it runs, in seconds from 0 to 1." },
         "distance": { "type": "number", "description": "orbit: how far from the target, in studs." },
         "height": { "type": "number", "description": "orbit: how far up it looks down from, in degrees from -89 to 89." },
         "start": { "type": "number", "description": "orbit: where around it starts, in degrees. wave: how far into a wave it starts, from 0 to 1." },
-        "face": { "type": "boolean", "description": "orbit: keeps looking at the target. follow_path: faces the way it's going." },
-        "along": { "type": "number", "description": "follow_path: how far along the path it is on the frame, from 0 to 1. It's animated, and keyed unless key is false, so key 0 on one frame and 1 on a later one." },
-        "points": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "follow_path: 2 to 16 spots in the world, each [x, y, z] in studs, for the curve to go through." },
-        "closed": { "type": "boolean", "description": "follow_path: the path goes back round to its first point." },
+        "face": { "type": "boolean", "description": "orbit: keeps looking at the target." },
         "width": { "type": "number", "description": "dolly_zoom: how much of the world stays in view at the target, from top to bottom in studs. Picking a target sets it from the view now." },
         "min": { "type": "number", "description": "limit_distance: the nearest it comes, in studs." },
         "max": { "type": "number", "description": "limit_distance: the furthest it goes, in studs." },
@@ -221,7 +209,7 @@ pub(super) fn specs() -> Vec<Spec> {
         Spec {
             name: "add_modifier",
             title: "Add modifier",
-            description: "Add a modifier to a bone, as the Modifiers tab does, and set anything it takes right away. ik has a foot or hand stay on a target named after it, such as \"LeftWrist IK\", while the body moves, and gives the hip or shoulder a control such as \"LeftShoulder Top\": pose and key either with set_pose. Any part of the limb will do for it. unparent frees a bone from its parent, look_at keeps it aimed at a target, copy_bone copies another bone, limit_rotation keeps turns in a range, inherit_rotation keeps a head looking the same way, ragdoll hands a limb or the body to gravity, spring has a bone and the chain below it swing behind, for hair and capes, smart_bone does that for everything below a bone, forks and all, so one on a head swings all its hair, with wind, something to point at, and the body to stay out of, and shake trembles a limb, an IK target, a camera or a shape, as strongly as its keyed influence says. For a camera, a shape or a limb: follow goes along with anything in the scene, orbit circles it, follow_path goes along a curve, limit_position, limit_distance and floor hold it back, and wave sways it. lag smooths out a camera or shape, dolly_zoom keeps a camera's subject the same size as it moves, and focus_on keeps its Depth of Field sharp on something.",
+            description: "Add a modifier to a bone, as the Modifiers tab does, and set anything it takes right away. ik has a foot or hand stay on a target named after it, such as \"LeftWrist IK\", while the body moves, and gives the hip or shoulder a control such as \"LeftShoulder Top\": pose and key either with set_pose. Any part of the limb will do for it. unparent frees a bone from its parent, look_at keeps it aimed at a target, copy_bone copies another bone, limit_rotation keeps turns in a range, inherit_rotation keeps a head looking the same way, ragdoll hands a limb or the body to gravity, spring has a bone and the chain below it swing behind, for hair and capes, smart_bone does that for everything below a bone, forks and all, so one on a head swings all its hair, with wind, something to point at, and the body to stay out of, and shake trembles a limb, an IK target, a camera or a shape, as strongly as its keyed influence says. For a camera, a shape or a limb: follow goes along with anything in the scene, orbit circles it, limit_position, limit_distance and floor hold it back, and wave sways it. dolly_zoom keeps a camera's subject the same size as it moves.",
             kind: Kind::Change,
             schema: schema(settings(&rig, &bone, &kind), &["kind"]),
         },
@@ -323,16 +311,13 @@ fn bone_and_kind(ws: &Workspace, args: &Args) -> Result<(RigId, BoneId, u8), Str
         (Some(name), _) => find_bone(ws, rig, &name)?,
     };
     if kind == SHAKE_KIND || kind >= movers::FOLLOW {
-        let is_shake = ws.scene.bones[named].kind.is_hidden() || ws.scene.bones[named].kind == BoneKind::PathPoint;
+        let is_shake = ws.scene.bones[named].kind.is_hidden();
         let bone = if is_shake { modifiers::owner_of(&ws.scene, named) } else { named };
         // A foot's goes on its IK target, as adding one in the window does.
         let has_one = index_of(&ws.scene, bone, kind).is_some();
         let bone = if has_one { bone } else { modifiers::control_of(&ws.scene, bone) };
         if kind != SHAKE_KIND && !movers::fits(kind, ws.scene.bones[bone].kind) {
-            return Err(match kind {
-                movers::LAG => "Lag goes on a camera, a shape or an IK target. For a limb, use spring.".to_string(),
-                _ => format!("{} only goes on a camera.", label(kind)),
-            });
+            return Err(format!("{} only goes on a camera.", label(kind)));
         }
         return Ok((rig, bone, kind));
     }
@@ -983,7 +968,6 @@ fn apply(ws: &mut Workspace, mut index: usize, args: &Args) -> Result<Vec<String
                         let ModifierKind::Mover(mover) = k else { return };
                         match (&mut mover.does, key) {
                             (Does::Follow { lag, .. }, "lag") => *lag = value,
-                            (Does::Lag { seconds }, "lag") => *seconds = value,
                             (Does::Orbit { distance, .. }, "distance") => *distance = value,
                             (Does::Orbit { height, .. }, "height") => *height = value,
                             (Does::Orbit { start, .. } | Does::Wave { start, .. }, "start") => *start = value,
@@ -1035,18 +1019,13 @@ fn apply(ws: &mut Workspace, mut index: usize, args: &Args) -> Result<Vec<String
                     said.push(format!("{key} {}", if on { "on" } else { "off" }));
                 }
             }
-            for (key, on) in [("face", flag(args, "face")?), ("closed", flag(args, "closed")?)] {
-                if let Some(on) = on {
-                    with(ws, index, |k| {
-                        let ModifierKind::Mover(mover) = k else { return };
-                        match (&mut mover.does, key) {
-                            (Does::Orbit { face, .. } | Does::Path { face, .. }, "face") => *face = on,
-                            (Does::Path { closed, .. }, "closed") => *closed = on,
-                            _ => {}
-                        }
-                    });
-                    said.push(format!("{key} {}", if on { "on" } else { "off" }));
-                }
+            if let Some(on) = flag(args, "face")? {
+                with(ws, index, |k| {
+                    if let ModifierKind::Mover(movers::Mover { does: Does::Orbit { face, .. }, .. }) = k {
+                        *face = on;
+                    }
+                });
+                said.push(format!("face {}", if on { "on" } else { "off" }));
             }
             for key in ["move_by", "turn_by"] {
                 if let Some(by) = super::vector(args, key)? {
@@ -1072,25 +1051,6 @@ fn apply(ws: &mut Workspace, mut index: usize, args: &Args) -> Result<Vec<String
                         said.push(limit.map_or_else(|| format!("{} free", key.to_uppercase()), |(low, high)| format!("{} from {} to {}", key.to_uppercase(), round(low), round(high))));
                     }
                 }
-            }
-            if let Some(Value::Array(spots)) = args.get("points") {
-                let wrong = "points should be 2 to 16 spots, each [x, y, z].";
-                let spot = |v: &Value| -> Option<glam::Vec3> {
-                    let [x, y, z] = v.as_array()?.as_slice() else { return None };
-                    Some(glam::Vec3::new(x.as_f64()? as f32, y.as_f64()? as f32, z.as_f64()? as f32)).filter(|v| v.is_finite())
-                };
-                let spots: Vec<glam::Vec3> = spots.iter().map(spot).collect::<Option<_>>().filter(|s: &Vec<_>| (2..=movers::MAX_POINTS).contains(&s.len())).ok_or(wrong)?;
-                let gone = movers::set_points(&mut ws.scene, index, &spots);
-                index = forget(ws, modifier, gone);
-                said.push(format!("through {} points", spots.len()));
-            }
-            if let Some(along) = within(args, "along", 0.0, 1.0)? {
-                ws.scene.bones[mover.control].pose.pos.x = along;
-                ws.scene.evaluate();
-                if key {
-                    ws.set_key(mover.control);
-                }
-                said.push(format!("{}% along{}", (along * 100.0).round(), if key { format!(", keyed on frame {}", ws.frame) } else { String::new() }));
             }
         }
     }
@@ -1187,20 +1147,12 @@ fn describe(scene: &Scene, index: usize) -> Value {
                 Does::Follow { position, rotation, lag, .. } => json!({ "position": position, "rotation": rotation, "lag": round(lag) }),
                 Does::Orbit { distance, height, start, speed, face } => json!({ "distance": round(distance), "height": round(height), "start": round(start), "speed": round(speed), "face": face }),
                 Does::DollyZoom { width } => json!({ "width": round(width) }),
-                Does::FocusOn => json!({}),
-                Does::Path { face, closed, .. } => json!({
-                    "along": round(scene.bones[mover.control].pose.pos.x),
-                    "points": mover.points().map(|p| super::point(scene.bones[p].head())).collect::<Vec<_>>(),
-                    "face": face,
-                    "closed": closed,
-                }),
                 Does::LimitPosition { axes, min, max } => {
                     let axis = |i: usize| if axes[i] { json!([round(min[i]), round(max[i])]) } else { json!(false) };
                     json!({ "x": axis(0), "y": axis(1), "z": axis(2) })
                 }
                 Does::LimitDistance { min, max } => json!({ "min": round(min), "max": round(max) }),
                 Does::Floor { gap } => json!({ "gap": round(gap) }),
-                Does::Lag { seconds } => json!({ "lag": round(seconds) }),
                 Does::Smart(s) => json!({ "stiffness": round(s.stiffness), "damping": round(s.damping), "inertia": round(s.inertia), "gravity": round(s.gravity), "wind": round(s.wind), "wind_direction": round(s.wind_direction), "gusts": round(s.gusts), "collides": s.collides, "thickness": round(s.thickness), "hold": s.hold }),
                 Does::Wave { movement, turn, speed, start } => json!({ "move_by": super::point(movement), "turn_by": super::point(turn), "speed": round(speed), "start": round(start) }),
             };

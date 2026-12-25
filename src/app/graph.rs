@@ -12,7 +12,6 @@ use super::timeline::{KEY_PICK, Layout2, ROW_HEIGHT, easing_editor, key_shape};
 use super::{HandleKind, KayeApp, chrome, theme};
 use crate::animation::{Animation, CHANNEL_NAMES, CHANNELS, EaseStyle, FrameNumber, HandleType, KeyId, Track, VALUE_CHANNEL, angles_near};
 use crate::gizmo::axis_colors;
-use crate::modifiers::ModifierKind;
 use crate::scene::{BoneId, BoneKind};
 
 pub const CHANNEL_WIDTH: f32 = 176.0;
@@ -171,17 +170,13 @@ pub(super) fn channel_name(app: &KayeApp, bone: BoneId, channel: usize) -> &'sta
 }
 
 /// The channels worth showing. Where a control is that's only there for its numbers means
-/// nothing, apart from the ones it keeps something else in.
+/// nothing.
 pub(super) fn channels(app: &KayeApp, bone: BoneId) -> Vec<usize> {
     match app.scene.bones[bone].kind {
         BoneKind::Effect(effect) => effect.settings().iter().map(|s| s.channel).collect(),
         BoneKind::LightSetting(setting) => (0..setting.width()).collect(),
         BoneKind::Lighting => Vec::new(),
-        BoneKind::Shake => vec![VALUE_CHANNEL],
-        BoneKind::Dial => {
-            let along = app.scene.modifiers.iter().any(|m| matches!(m.kind, ModifierKind::Mover(mover) if mover.control == bone && mover.does.index() == crate::movers::PATH));
-            if along { vec![0, VALUE_CHANNEL] } else { vec![VALUE_CHANNEL] }
-        }
+        BoneKind::Shake | BoneKind::Dial => vec![VALUE_CHANNEL],
         _ => (0..if value_name(app, bone).is_some() { CHANNELS } else { VALUE_CHANNEL }).collect(),
     }
 }

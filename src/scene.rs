@@ -258,11 +258,10 @@ pub enum BoneKind {
     /// Holds how strongly a Shake acts, since a camera's own number is its field of view. It
     /// sits on what shakes and isn't drawn.
     Shake,
-    /// Holds how strongly a `Mover` acts, and how far along its path something is. Like a
-    /// Shake's, it isn't drawn.
+    /// Holds how strongly a `Mover` acts. Like a
+    /// Shake's, it isn't drawn. Trials of 2.1.0 had paths, whose points are read as this.
+    #[serde(alias = "PathPoint")]
     Dial,
-    /// One of the points a Follow Path goes through.
-    PathPoint,
     /// One of a camera's effects, whose settings are its numbers. See `camera_effects.rs`.
     Effect(crate::camera_effects::CameraEffect),
     /// Stands for Lighting itself, and holds nothing. See `lighting.rs`.
@@ -287,7 +286,6 @@ impl BoneKind {
             BoneKind::LookTarget => "Look At Target",
             BoneKind::Shake => "Shake",
             BoneKind::Dial => "Modifier",
-            BoneKind::PathPoint => "Path Point",
             BoneKind::Effect(_) => "Camera Effect",
             BoneKind::Lighting | BoneKind::LightSetting(_) => "Lighting",
             BoneKind::Shape => "Shape",
@@ -300,7 +298,7 @@ impl BoneKind {
     }
 
     pub fn is_control(self) -> bool {
-        matches!(self, BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget | BoneKind::PathPoint) || self.is_hidden()
+        matches!(self, BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget) || self.is_hidden()
     }
 
     pub fn is_lighting(self) -> bool {

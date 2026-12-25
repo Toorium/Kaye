@@ -1777,25 +1777,10 @@ fn paint_square(painter: &egui::Painter, center: Pos2, radius: f32, color: Color
     painter.rect_stroke(Rect::from_center_size(center, Vec2::splat(radius * 2.0)), 0.0, Stroke::new(1.8, color), StrokeKind::Middle);
 }
 
-/// A path's curve with its points on it, and a line to whatever the one picked goes by.
+/// A line to whatever the one picked goes by.
 fn paint_mover(app: &KayeApp, painter: &egui::Painter, index: usize, mover: &crate::movers::Mover, on_screen: &dyn Fn(Vec3) -> Option<Pos2>) {
     let scene = &app.scene;
     let owner = scene.modifiers[index].bone;
-    if let crate::movers::Does::Path { closed, .. } = mover.does {
-        let points: Vec<BoneId> = mover.points().collect();
-        let spots: Vec<Vec3> = points.iter().map(|p| scene.bones[*p].head()).collect();
-        let line: Vec<Option<Pos2>> = crate::movers::path_line(&spots, closed).into_iter().map(on_screen).collect();
-        for pair in line.windows(2) {
-            if let [Some(a), Some(b)] = pair {
-                painter.line_segment([*a, *b], Stroke::new(1.4, overlay_color(app, owner)));
-            }
-        }
-        for point in points {
-            if let Some(at) = on_screen(scene.bones[point].head()) {
-                paint_diamond(painter, at, 5.0, overlay_color(app, point));
-            }
-        }
-    }
     if let Some(target) = mover.target.filter(|_| app.modifier_bone() == Some(modifiers::owner_of(scene, owner))) {
         if let (Some(a), Some(b)) = (on_screen(scene.bones[owner].head()), on_screen(scene.bones[target].head())) {
             painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.0, overlay_color(app, target)), 5.0, 4.0));

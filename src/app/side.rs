@@ -1180,7 +1180,7 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
         BoneKind::IkTarget => section(ui, "Inverse Kinematics", |ui| value_row(app, ui, id, "Influence", 0.0..=1.0, "")),
         BoneKind::LookTarget => section(ui, "Look At", |ui| value_row(app, ui, id, "Influence", 0.0..=1.0, "")),
         BoneKind::Shape => shape_section(app, ui, id),
-        BoneKind::IkPole | BoneKind::IkTop | BoneKind::Shake | BoneKind::Dial | BoneKind::PathPoint | BoneKind::Effect(_) => {}
+        BoneKind::IkPole | BoneKind::IkTop | BoneKind::Shake | BoneKind::Dial | BoneKind::Effect(_) => {}
         _ => {
             let bone = &app.scene.bones[id];
             let scene = &app.scene;
@@ -2136,34 +2136,6 @@ fn mover_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, 
             prop_row(ui, "", |ui| changed |= ui.checkbox(face, "Face Target").changed());
         }
         Does::DollyZoom { width } => changed |= slide(ui, "Size", width, 0.1..=50.0, ""),
-        Does::FocusOn => {}
-        Does::Path { face, closed, .. } => {
-            number_row(app, ui, mover.control, 0, "Along Path", 0.0..=1.0, "");
-            prop_row(ui, "Points", |ui| {
-                let half = ((ui.available_width() - 4.0) * 0.5).max(30.0);
-                let count = mover.points().count();
-                let add = ui.add_enabled(count < movers::MAX_POINTS, egui::Button::new("Add").min_size(vec2(half, 20.0)));
-                let remove = ui.add_enabled(count > 2, egui::Button::new("Remove").min_size(vec2(half, 20.0)));
-                if add.clicked() {
-                    let mut new = None;
-                    app.edit_rig("Add path point", |scene, _| new = movers::add_point(scene, index));
-                    if let Some(point) = new {
-                        app.select(Selection::Bone(point));
-                    }
-                }
-                if remove.clicked() {
-                    app.edit_rig("Remove path point", |scene, animation| {
-                        for gone in movers::remove_point(scene, index) {
-                            animation.forget_gone(scene, gone);
-                        }
-                    });
-                }
-            });
-            prop_row(ui, "", |ui| {
-                changed |= ui.checkbox(face, "Face Ahead").changed();
-                changed |= ui.checkbox(closed, "Closed").changed();
-            });
-        }
         Does::LimitPosition { axes, min, max } => {
             for (axis, name) in ["Position X", "Position Y", "Position Z"].into_iter().enumerate() {
                 prop_row(ui, name, |ui| {
@@ -2205,7 +2177,6 @@ fn mover_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, 
             prop_row(ui, "", |ui| changed |= ui.checkbox(&mut smart.collides, "Stay Out of Body").changed());
             prop_row(ui, "", |ui| changed |= ui.checkbox(&mut smart.hold, "Hold This Bone").changed());
         }
-        Does::Lag { seconds } => changed |= slide(ui, "Lag", seconds, 0.0..=1.0, " s"),
         Does::Wave { movement, turn, speed, start } => {
             for (i, name) in ["Move X", "Move Y", "Move Z"].into_iter().enumerate() {
                 changed |= channel_row(ui, name, channel_field(&mut movement[i], 0.01).range(-50.0..=50.0), None).0.changed();

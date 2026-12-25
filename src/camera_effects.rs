@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::animation::VALUE_CHANNEL;
 use crate::math::Xf;
-use crate::movers;
 use crate::scene::{Bone, BoneId, BoneKind, BoneLink, Scene};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -201,16 +200,10 @@ impl Look {
     }
 }
 
-/// An effect's numbers as they show, in the order of its settings: within what Roblox takes,
-/// and with a Focus On acting.
+/// An effect's numbers as they show, in the order of its settings: within what Roblox takes.
 pub fn shown(scene: &Scene, control: BoneId, effect: CameraEffect) -> Vec<f32> {
     let bone = &scene.bones[control];
     let mut numbers: Vec<f32> = effect.settings().iter().map(|s| number(bone, s.channel).clamp(s.min, s.max)).collect();
-    if effect == CameraEffect::DepthOfField {
-        if let Some((far, amount)) = camera_of(scene, control).and_then(|camera| movers::focus(scene, camera)) {
-            numbers[0] = (numbers[0] + (far - numbers[0]) * amount).clamp(0.0, 500.0);
-        }
-    }
     if effect.is_switch() {
         numbers[0] = numbers[0].round();
     }
