@@ -141,7 +141,12 @@ fn a_refusal_says_why() {
     assert_eq!(answered(400, json!({ "errors": [{ "code": 0, "message": "Unsupported" }] })), refused("Unsupported"));
     assert_eq!(answered(500, Value::Null), refused("error 500"));
     assert_eq!(answered(401, Value::Null), Err(Trouble::Key));
-    assert_eq!(answered(403, Value::Null), Err(Trouble::Permission));
+    assert_eq!(answered(403, Value::Null), Err(Trouble::Denied(String::new())));
+    let why = "The user has not authorized this creator.";
+    for body in [json!({ "code": "PERMISSION_DENIED", "message": why }), json!({ "errors": [{ "code": 0, "message": why }] }), json!(why)] {
+        assert_eq!(answered(403, body), Err(Trouble::Denied(why.into())));
+    }
+    assert!(Trouble::Denied(why.into()).text().contains("authorized this creator. If you"));
     assert_eq!(publish::publish(&at("http://127.0.0.1:1"), &Login::with_key("key"), USER, &upload(Creator::Me)), Err(Trouble::Offline));
 }
 

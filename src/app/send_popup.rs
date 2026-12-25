@@ -175,7 +175,7 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
             let ready = !going && matches!(account, Some(Ok(a)) if a.downloads) && !form.name.trim().is_empty();
             send = ui.add_enabled(ready, chrome::main_button("Upload")).clicked();
             close = ui.add(chrome::dialog_button(if going { "Close" } else { "Cancel" })).clicked();
-            if !going && matches!(trouble, Some(Trouble::Key | Trouble::Permission | Trouble::Download | Trouble::SignIn)) {
+            if !going && matches!(trouble, Some(Trouble::Key | Trouble::Permission | Trouble::Denied(_) | Trouble::Download | Trouble::SignIn)) {
                 change_key = ui.add(chrome::dialog_button("Connect...")).clicked();
             } else if going || account.is_none() {
                 ui.add_space(4.0);

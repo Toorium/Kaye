@@ -118,8 +118,10 @@ pub struct Published {
 pub enum Trouble {
     /// The key is wrong, switched off or expired.
     Key,
-    /// They're known, but aren't allowed to upload.
+    /// The key or the sign-in came without uploading, so nothing was sent.
     Permission,
+    /// Roblox turned it down when asked, and what it said about it.
+    Denied(String),
     /// They can upload, but not get back what Roblox made of it.
     Download,
     /// They were signed in with Roblox and aren't anymore.
@@ -149,7 +151,9 @@ impl Trouble {
     pub fn text(&self) -> String {
         match self {
             Self::Key => "Roblox didn't accept the API key.".to_string(),
-            Self::Permission => "Roblox doesn't let Kaye upload for you.".to_string(),
+            Self::Permission => "This connection to Roblox doesn't include uploading. Connect again and allow it.".to_string(),
+            Self::Denied(why) if why.is_empty() => "Roblox refused, without saying why. If you signed in, connect again and select this account or group on Roblox's page.".to_string(),
+            Self::Denied(why) => format!("Roblox refused: {}. If you signed in, connect again and select this account or group on Roblox's page.", why.trim_end_matches('.')),
             Self::Download => "Kaye also has to download the model back. Your key needs legacy-asset with manage for that.".to_string(),
             Self::SignIn => "Your Roblox sign-in has ended. Sign in again.".to_string(),
             Self::NotAllowed => "Kaye wasn't allowed in on Roblox's page.".to_string(),
@@ -177,7 +181,7 @@ impl Answer {
         match self.status {
             200..300 => Ok(self.body),
             401 => Err(Trouble::Key),
-            403 => Err(Trouble::Permission),
+            403 => Err(Trouble::Denied(words(&self.body).unwrap_or_default())),
             status => Err(Trouble::Refused(words(&self.body).unwrap_or_else(|| format!("error {status}")))),
         }
     }
@@ -185,7 +189,7 @@ impl Answer {
 
 /// What Roblox says went wrong, which its services each put somewhere else.
 fn words(body: &Value) -> Option<String> {
-    let spots = [&body["message"], &body["errors"][0]["message"], &body["error"]["message"], &body["error"]];
+    let spots = [body, &body["message"], &body["errors"][0]["message"], &body["error"]["message"], &body["error_description"], &body["error"], &body["title"]];
     spots.into_iter().filter_map(Value::as_str).map(str::trim).find(|text| !text.is_empty()).map(str::to_string)
 }
 
@@ -209,7 +213,11 @@ pub(crate) fn agent() -> ureq::Agent {
 pub(crate) fn read(answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Answer, Trouble> {
     let mut answer = answer.map_err(|_| Trouble::Offline)?;
     let text = answer.body_mut().read_to_string().map_err(|_| Trouble::Offline)?;
-    Ok(Answer { status: answer.status().as_u16(), body: serde_json::from_str(&text).unwrap_or_default() })
+    let status = answer.status().as_u16();
+    // A refusal can be plain text, which is still worth passing on. A whole web page isn't.
+    let plain = || (status >= 400 && !text.trim_start().starts_with('<')).then(|| Value::from(text.trim().chars().take(300).collect::<String>()));
+    let body = serde_json::from_str(&text).ok().or_else(plain).unwrap_or_default();
+    Ok(Answer { status, body })
 }
 
 /// The way in for an upload.

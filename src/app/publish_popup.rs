@@ -381,15 +381,10 @@ fn ending(app: &KayeApp, ui: &mut Ui, form: &Form, login: &Login, asked: &mut As
     });
     if let Some(trouble) = trouble.filter(|_| !sending) {
         ui.add_space(2.0);
-        let words = match (trouble, form.creator) {
-            // The key itself is fine, or it would have been caught before this.
-            (Trouble::Permission, Creator::Group(_)) if matches!(account, Some(Ok(_))) => "You can't publish for this group.".to_string(),
-            _ => trouble.text(),
-        };
-        ui.label(RichText::new(words).color(theme::warning()));
+        ui.label(RichText::new(trouble.text()).color(theme::warning()));
     }
     ui.add_space(6.0);
-    let about_key = !sending && matches!(trouble, Some(Trouble::Key | Trouble::Permission | Trouble::SignIn));
+    let about_key = !sending && matches!(trouble, Some(Trouble::Key | Trouble::Permission | Trouble::Denied(_) | Trouble::SignIn));
     chrome::dialog_buttons(ui, |ui| {
         let ready = !sending && matches!(account, Some(Ok(_))) && !form.name.trim().is_empty();
         let again = app.animation.clips.get(form.clip).is_some_and(|c| c.published.is_some());
