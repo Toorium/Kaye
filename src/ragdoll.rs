@@ -1001,7 +1001,7 @@ fn widened(meant: [f32; 2], angle: f32) -> [f32; 2] {
 
 /// Which way a push goes, from the way the rig is facing right now: 0 is forward, 90 to its
 /// right and 180 back.
-fn push_way(scene: &Scene, bone: BoneId, direction: f32, lift: f32) -> Vec3 {
+pub(crate) fn push_way(scene: &Scene, bone: BoneId, direction: f32, lift: f32) -> Vec3 {
     let top = std::iter::successors(Some(bone), |b| scene.bones[*b].parent).last().unwrap_or(bone);
     let rig = &scene.rigs[scene.bones[bone].rig];
     let standing_on = rig.parts.iter().find(|p| scene.parts[**p].drive == Drive::Root);

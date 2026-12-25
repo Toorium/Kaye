@@ -6,7 +6,9 @@
 //! makes a tail whip without flying off.
 //!
 //! What comes out is a turn on top of the keyed pose, so joints never come apart and a bone
-//! can still be posed by hand. It depends on what already happened, so `dynamics::bake`
+//! can still be posed by hand. A Smart Bone is the same thing with more to it: it carries on
+//! through forks, each strand hanging from the bone they part at, and it has wind, something to
+//! point at, and a body to stay out of. It depends on what already happened, so `dynamics::bake`
 //! plays the animation through once and keeps the turn for every frame.
 
 use std::f32::consts::TAU;
@@ -16,8 +18,9 @@ use glam::{Mat3, Quat, Vec3};
 use crate::animation::{Animation, FrameNumber};
 use crate::dynamics;
 use crate::math::Xf;
-use crate::modifiers::{ModifierKind, SPRING_KIND, Spring};
-use crate::scene::{BoneId, RigId, Scene};
+use crate::modifiers::{self, Modifier, ModifierKind, SPRING_KIND, Spring};
+use crate::movers::{Does, Mover, SmartBone};
+use crate::scene::{BoneId, BoneLink, PartShape, RigId, Scene};
 
 /// Steps a second, so it comes out the same whatever the frame rate.
 const RATE: f32 = 240.0;
@@ -39,6 +42,8 @@ pub(crate) struct Swing {
     pub bone: BoneId,
     /// The bone holding the Spring, whose value says how strongly it acts.
     pub owner: BoneId,
+    /// Which of that bone's modifiers it is.
+    pub kind: u8,
     start: FrameNumber,
     turns: Vec<Quat>,
 }
@@ -53,7 +58,7 @@ impl Swing {
 }
 
 fn holds_spring(scene: &Scene, bone: BoneId) -> bool {
-    scene.modifiers.iter().any(|m| m.bone == bone && matches!(m.kind, ModifierKind::Spring(_)))
+    scene.modifiers.iter().any(|m| m.bone == bone && modifiers::swings(&m.kind))
 }
 
 /// Which bones a Spring swings: its own and the chain below it, parents first. It stops where
@@ -61,6 +66,110 @@ fn holds_spring(scene: &Scene, bone: BoneId) -> bool {
 pub fn spring_bones(scene: &Scene, bone: BoneId) -> Vec<BoneId> {
     let chain = dynamics::ragdoll_bones(scene, bone, false);
     chain.into_iter().take_while(|b| *b == bone || !holds_spring(scene, *b)).collect()
+}
+
+/// What hangs from a bone and swings with it, leaving out whatever has a Spring of its own.
+fn below(scene: &Scene, bone: BoneId) -> Vec<BoneId> {
+    let swings = |b: &BoneId| !scene.bones[*b].removed && scene.bones[*b].kind.is_joint() && !holds_spring(scene, *b);
+    scene.bones[bone].children.iter().copied().filter(swings).collect()
+}
+
+/// Whether several strands hang from a bone, so it carries them more than it's one itself.
+pub fn forks_at(scene: &Scene, bone: BoneId) -> bool {
+    below(scene, bone).len() > 1
+}
+
+/// The strands a Smart Bone swings, each from a fork to the next one or a tip. A strand always
+/// comes after the one it hangs from.
+fn strands(scene: &Scene, bone: BoneId, hold: bool) -> Vec<Vec<BoneId>> {
+    let under = below(scene, bone);
+    // One with nothing below it has only itself to swing.
+    let mut next = if hold && !under.is_empty() { under } else { vec![bone] };
+    let mut strands = Vec::new();
+    while let Some(first) = next.pop() {
+        let mut strand = vec![first];
+        loop {
+            match below(scene, strand[strand.len() - 1]).as_slice() {
+                [only] => strand.push(*only),
+                several => {
+                    next.extend(several);
+                    break;
+                }
+            }
+        }
+        strands.push(strand);
+    }
+    strands
+}
+
+/// Every bone a Spring or a Smart Bone swings.
+pub fn swung_by(scene: &Scene, modifier: &Modifier) -> Vec<BoneId> {
+    match modifier.kind {
+        ModifierKind::Mover(Mover { does: Does::Smart(smart), .. }) => strands(scene, modifier.bone, smart.hold).concat(),
+        _ => spring_bones(scene, modifier.bone),
+    }
+}
+
+/// Something solid that a Smart Bone stays out of, in the space of the bone that carries it.
+#[derive(Clone, Copy)]
+struct Solid {
+    /// The bone it goes with, or none for the floor, which stays put.
+    carrier: Option<BoneId>,
+    at: Xf,
+    half: Vec3,
+    round: bool,
+}
+
+impl Solid {
+    /// How far a point is from its surface, less than nothing inside, and the way out. `frame`
+    /// is where it is.
+    fn away(&self, frame: &Xf, point: Vec3) -> (f32, Vec3) {
+        let p = frame.inverse().point(point);
+        if self.round {
+            // Close enough for something about as wide as it's tall, which a head is.
+            let near = (p / self.half).length();
+            let out = (p / (self.half * self.half)).normalize_or(Vec3::Y);
+            return ((near - 1.0) * self.half.min_element(), frame.rot * out);
+        }
+        let over = p.abs() - self.half;
+        let sign = Vec3::from_array(p.to_array().map(|v| if v < 0.0 { -1.0 } else { 1.0 }));
+        let outside = over.max(Vec3::ZERO);
+        if outside != Vec3::ZERO {
+            return (outside.length(), frame.rot * (outside.normalize() * sign));
+        }
+        let deep = over.max_element();
+        let side = if over.x == deep { Vec3::X } else if over.y == deep { Vec3::Y } else { Vec3::Z };
+        (deep, frame.rot * (side * sign))
+    }
+}
+
+/// What the strands of a rig stay out of: the parts, or the bones of skin, that
+/// don't swing, and the floor.
+fn solids_of(scene: &Scene, rig: RigId, swinging: &[BoneId]) -> Vec<Solid> {
+    let slab = Vec3::new(1e4, 50.0, 1e4);
+    let mut solids = vec![Solid { carrier: None, at: Xf::new(Quat::IDENTITY, Vec3::Y * (scene.dynamics.floor - slab.y)), half: slab, round: false }];
+    let mut covered = Vec::new();
+    for part in scene.rigs[rig].parts.iter().copied().filter(|p| !scene.part_is_removed(*p)) {
+        let (Some(carrier), shape) = (scene.part_owner(part), &scene.parts[part]) else { continue };
+        covered.push(carrier);
+        // An invisible part is there for the game, and is often bigger than what's seen.
+        if shape.transparency < 0.95 && !swinging.contains(&carrier) {
+            let (middle, size) = shape.drawn_box();
+            let world = Xf::new(shape.world.rot, shape.world.point(middle));
+            solids.push(Solid { carrier: Some(carrier), at: scene.bones[carrier].frame.inverse() * world, half: (size * 0.5).max(Vec3::splat(0.01)), round: shape.shape == PartShape::Ball });
+        }
+    }
+    for bone in scene.joints(rig) {
+        let b = &scene.bones[bone];
+        let reach = b.tail_local.length();
+        if !swinging.contains(&bone) && !covered.contains(&bone) && !matches!(b.link, BoneLink::Joint { .. }) && reach > 0.05 {
+            // As thick as Ragdoll takes one to be.
+            let thick = (reach * 0.15).max(0.05);
+            let along = Quat::from_rotation_arc(Vec3::Y, b.tail_local.normalize_or(Vec3::Y));
+            solids.push(Solid { carrier: Some(bone), at: Xf::new(along, b.tail_local * 0.5), half: Vec3::new(thick, reach * 0.5, thick), round: false });
+        }
+    }
+    solids
 }
 
 /// A bone that swings.
@@ -80,6 +189,8 @@ struct Weight {
     twist: f32,
     /// How its keys say it's turned, hanging from wherever the one above has got to.
     home: Quat,
+    /// How far it's turned from that to face its target.
+    aim: Quat,
     rot: Quat,
     joint: Vec3,
     /// How fast the middle of its weight is going, and how fast it's turning.
@@ -115,7 +226,7 @@ impl Weight {
             (mass, middle, inertia)
         };
         let (still, as_keyed) = (Vec3::ZERO, Quat::IDENTITY);
-        Self { bone, mass, middle, inertia, skinned, hold: 0.0, twist: 0.0, home: as_keyed, rot: as_keyed, joint: still, velocity: still, spin: still, shown: Xf::IDENTITY }
+        Self { bone, mass, middle, inertia, skinned, hold: 0.0, twist: 0.0, home: as_keyed, aim: as_keyed, rot: as_keyed, joint: still, velocity: still, spin: still, shown: Xf::IDENTITY }
     }
 
     /// The middle of its weight in the world.
@@ -132,6 +243,16 @@ impl Weight {
     fn length(&self) -> Option<Vec3> {
         let held_by_its_middle = self.middle.length_squared() * self.mass < 0.01 * self.inertia;
         if held_by_its_middle { None } else { self.middle.try_normalize() }
+    }
+
+    /// The way its joint pulls it to face.
+    fn faces(&self) -> Quat {
+        self.aim * self.home
+    }
+
+    /// The far end of its weight, in its own space.
+    fn tip(&self) -> Vec3 {
+        self.middle * 2.0
     }
 
     /// How hard its joint pulls it back from a small turn.
@@ -166,12 +287,25 @@ struct Keyed {
     frames: Vec<Xf>,
     /// How strongly the Spring acts.
     amount: f32,
+    /// How far into the animation this is, in seconds, for the wind.
+    time: f32,
+    /// Where its target is.
+    target: Option<Vec3>,
+    /// Where each thing it stays out of is.
+    solids: Vec<Xf>,
+    /// How far each bone's middle and tip have to stay from each of those, bone by bone. Hair
+    /// is often keyed right up against a head, and is only kept from going in any further.
+    clear: Vec<[f32; 2]>,
 }
 
 impl Keyed {
     fn toward(&self, next: &Keyed, t: f32) -> Keyed {
         let frames = self.frames.iter().zip(&next.frames).map(|(a, b)| dynamics::lerp(*a, *b, t)).collect();
-        Keyed { frames, amount: self.amount + (next.amount - self.amount) * t }
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let target = self.target.zip(next.target).map(|(a, b)| a.lerp(b, t));
+        let solids = self.solids.iter().zip(&next.solids).map(|(a, b)| dynamics::lerp(*a, *b, t)).collect();
+        let clear = self.clear.iter().zip(&next.clear).map(|(a, b)| [mix(a[0], b[0]), mix(a[1], b[1])]).collect();
+        Keyed { frames, amount: mix(self.amount, next.amount), time: mix(self.time, next.time), target, solids, clear }
     }
 }
 
@@ -186,11 +320,47 @@ struct Effort {
     twist: Vec3,
 }
 
+/// What a Smart Bone has over a Spring.
+#[derive(Clone)]
+struct Smart {
+    settings: SmartBone,
+    /// Only the strands that nothing of its own carries face it.
+    target: Option<BoneId>,
+    /// The way the wind blows.
+    wind: Vec3,
+    /// How long the loop is, which gusts have to fit into, in seconds.
+    round: Option<f32>,
+    solids: Vec<Solid>,
+}
+
+impl Smart {
+    /// How hard the wind blows at a spot, as something that speeds it up. Gusts travel with the
+    /// wind, so strands apart from each other don't move as one.
+    fn wind_at(&self, time: f32, spot: Vec3) -> Vec3 {
+        if self.settings.wind <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let behind = spot.dot(self.wind) * 0.35 + spot.dot(self.wind.cross(Vec3::Y)) * 0.6;
+        let gust: f32 = [(0.45, 0.5, 0.0), (1.1, 0.3, 1.7), (2.3, 0.2, 4.1)]
+            .into_iter()
+            .map(|(rate, share, start): (f32, f32, f32)| {
+                // A whole number of times round a loop, so its end runs into its start.
+                let rate = self.round.map_or(rate, |round| (rate * round).round().max(1.0) / round);
+                share * (TAU * rate * time - behind + start).sin()
+            })
+            .sum();
+        self.wind * (self.settings.wind * (1.0 - self.settings.gusts.clamp(0.0, 1.0) * (0.5 - 0.5 * gust)))
+    }
+}
+
 /// The bones of one Spring, each hanging from the one before.
 #[derive(Clone)]
 struct Chain {
-    /// The bone with the Spring, which is the first.
+    /// The bone with the Spring, and which kind of one.
     owner: BoneId,
+    kind: u8,
+    /// What a Smart Bone has over a Spring.
+    smart: Option<Smart>,
     /// The swinging bone it hangs from: which other chain, and where in that.
     above: Option<(usize, usize)>,
     weights: Vec<Weight>,
@@ -202,6 +372,7 @@ struct Chain {
 impl Chain {
     fn keyed(&self, world: &Scene, chains: &[Chain]) -> Keyed {
         let rig = world.bones[self.owner].rig;
+        let mut spots = Vec::new();
         let mut above = match self.above {
             Some((chain, index)) => world.bones[chains[chain].weights[index].bone].frame,
             None => Xf::new(Quat::IDENTITY, world.rigs[rig].placement.pos),
@@ -210,9 +381,23 @@ impl Chain {
         for weight in &self.weights {
             let frame = world.bones[weight.bone].frame;
             frames.push(above.inverse() * frame);
+            spots.push([frame.point(weight.middle), frame.point(weight.tip())]);
             above = frame;
         }
-        Keyed { frames, amount: dynamics::strength(world, self.owner, SPRING_KIND) }
+        let (mut target, mut solids, mut clear) = (None, Vec::new(), Vec::new());
+        if let Some(smart) = &self.smart {
+            // As exact as the bones are, a rig far off is worked out from where it stands.
+            let from = world.rigs[rig].placement.pos;
+            target = smart.target.map(|t| world.bones[t].head() - from);
+            solids = smart.solids.iter().map(|s| s.carrier.map_or(s.at, |bone| world.bones[bone].frame * s.at)).collect();
+            for spot in &spots {
+                for (solid, at) in smart.solids.iter().zip(&solids) {
+                    clear.push(spot.map(|p| solid.away(at, p).0.min(smart.settings.thickness)));
+                }
+            }
+            solids.iter_mut().for_each(|s: &mut Xf| s.pos -= from);
+        }
+        Keyed { frames, amount: dynamics::strength(world, self.owner, self.kind), time: 0.0, target, solids, clear }
     }
 
     /// Sets how hard each joint pulls, so the whole chain swings at the speed its Stiffness
@@ -261,9 +446,16 @@ impl Chain {
     /// Hangs every bone from the one before, turned as they are.
     fn hang(&mut self, top: Xf, keyed: &Keyed) {
         let (mut above, mut shown) = (top, top);
-        for (weight, frame) in self.weights.iter_mut().zip(&keyed.frames) {
+        for (index, (weight, frame)) in self.weights.iter_mut().zip(&keyed.frames).enumerate() {
             let home = above * *frame;
             (weight.home, weight.joint) = (home.rot, home.pos);
+            // The first of a strand faces the target by the shortest turn, and the rest follow.
+            if let Some(target) = keyed.target.filter(|_| index == 0) {
+                let along = home.rot * weight.middle;
+                if let (Some(along), Some(toward)) = (along.try_normalize(), (target - home.pos).try_normalize()) {
+                    weight.aim = Quat::from_rotation_arc(along, toward);
+                }
+            }
             above = Xf::new(weight.rot, home.pos);
             let base = shown * *frame;
             shown = Xf::new((base.rot * Quat::IDENTITY.slerp(weight.turn(), keyed.amount)).normalize(), base.pos);
@@ -275,6 +467,7 @@ impl Chain {
     fn jump(&mut self, top: Xf, keyed: &Keyed) {
         let mut above = top.rot;
         for (weight, frame) in self.weights.iter_mut().zip(&keyed.frames) {
+            // An aim is worked out again as it's hung, and it's as far from that as it was.
             let change = above * frame.rot * weight.home.inverse();
             weight.rot = (change * weight.rot).normalize();
             weight.velocity = change * weight.velocity;
@@ -284,15 +477,82 @@ impl Chain {
         self.hang(top, keyed);
     }
 
+    /// Takes it part of the way along with what carries it before it moves on by itself, for one
+    /// with less than all its inertia. What it does after that is as seen from there.
+    fn go_along(&mut self, top: Xf, keyed: &Keyed) {
+        let share = 1.0 - self.smart.as_ref().map_or(1.0, |s| s.settings.inertia.clamp(0.0, 1.0));
+        let (Some(first), Some(frame)) = (self.weights.first(), keyed.frames.first()) else {
+            return;
+        };
+        if share <= 0.0 {
+            return;
+        }
+        let next = top * *frame;
+        let turn = Quat::IDENTITY.slerp(next.rot * first.home.inverse(), share).normalize();
+        let (from, to) = (first.joint, first.joint.lerp(next.pos, share));
+        for weight in &mut self.weights {
+            weight.joint = to + turn * (weight.joint - from);
+            weight.rot = (turn * weight.rot).normalize();
+            weight.velocity = turn * weight.velocity;
+            weight.spin = turn * weight.spin;
+        }
+    }
+
+    /// Turns whatever has gone into the body back out of it, by the shortest way.
+    fn stay_out(&mut self, top: Xf, keyed: &Keyed) {
+        // Set aside meanwhile, since hanging the strand again changes everything else.
+        let Some(smart) = self.smart.take() else {
+            return;
+        };
+        self.turn_out(&smart, top, keyed);
+        self.smart = Some(smart);
+    }
+
+    fn turn_out(&mut self, smart: &Smart, top: Xf, keyed: &Keyed) {
+        if smart.solids.is_empty() {
+            return;
+        }
+        // Out of one can be into the next, so it's gone over again.
+        for _ in 0..2 {
+            let mut turned = false;
+            for index in 0..self.weights.len() {
+                let clear = &keyed.clear[index * smart.solids.len()..];
+                for ((solid, frame), clear) in smart.solids.iter().zip(&keyed.solids).zip(clear) {
+                    let weight = &self.weights[index];
+                    let mut turn = Vec3::ZERO;
+                    for (spot, clear) in [weight.middle, weight.tip()].into_iter().zip(clear) {
+                        let arm = weight.rot * spot;
+                        let (far, out) = solid.away(frame, weight.joint + arm);
+                        let push = out * (clear - far).max(0.0);
+                        let by = arm.cross(push) / arm.length_squared().max(1e-6);
+                        if by.length_squared() > turn.length_squared() {
+                            turn = by;
+                        }
+                    }
+                    if turn.length_squared() > 1e-12 {
+                        let turn = turn.clamp_length_max(0.5);
+                        self.weights[index].rot = (Quat::from_scaled_axis(turn) * self.weights[index].rot).normalize();
+                        self.hang(top, keyed);
+                        turned = true;
+                    }
+                }
+            }
+            if !turned {
+                return;
+            }
+        }
+    }
+
     /// Moves on by a moment. `top` is what it hangs from, and `keyed` is for where that ends.
     fn step(&mut self, top: Xf, keyed: &Keyed, h: f32) {
+        self.go_along(top, keyed);
         let was: Vec<(Vec3, Quat)> = self.weights.iter().map(|w| (w.center(), w.rot)).collect();
         for weight in &mut self.weights {
             weight.rot = (Quat::from_scaled_axis(weight.spin * h) * weight.rot).normalize();
         }
         self.hang(top, keyed);
-        let fall = Vec3::Y * (self.gravity * h * h);
-        let missed: Vec<Vec3> = self.weights.iter().zip(&was).map(|(w, (center, _))| center + w.velocity * h - fall - w.center()).collect();
+        let pulled = |spot: Vec3| (self.smart.as_ref().map_or(Vec3::ZERO, |s| s.wind_at(keyed.time, spot)) - Vec3::Y * self.gravity) * (h * h);
+        let missed: Vec<Vec3> = self.weights.iter().zip(&was).map(|(w, (center, _))| center + w.velocity * h + pulled(*center) - w.center()).collect();
         let turns = give_way(&self.weights, keyed, &missed, h);
         for (weight, turn) in self.weights.iter_mut().zip(turns) {
             // Worked out as a straight push, so a long one only swings it round to face that way.
@@ -300,6 +560,7 @@ impl Chain {
             weight.rot = (Quat::from_scaled_axis(turn) * weight.rot).normalize();
         }
         self.hang(top, keyed);
+        self.stay_out(top, keyed);
         let kept = (-self.drag * h).exp() / h;
         for (weight, (center, rot)) in self.weights.iter_mut().zip(was) {
             weight.velocity = (weight.center() - center) * kept;
@@ -324,7 +585,7 @@ fn give_way(weights: &[Weight], keyed: &Keyed, missed: &[Vec3], h: f32) -> Vec<V
         let middle = swept(weight.rot * weight.middle);
         let next = swept(keyed.frames.get(index + 1).map_or(Vec3::ZERO, |f| weight.rot * f.pos));
         let pull = weight.pull();
-        let lean = short_way(weight.rot * weight.home.inverse());
+        let lean = short_way(weight.rot * weight.faces().inverse());
         // What moving its joint and turning it takes, with the bones below along.
         let carried = below.moving * next + below.both;
         let both = middle * mass + carried;
@@ -420,33 +681,52 @@ fn swing(chains: &mut [Chain], frames: &[Vec<Keyed>], round: Option<usize>, dt: 
     turns
 }
 
-/// Every Spring on a rig, after whatever it hangs from.
-fn chains_of(scene: &Scene, rig: RigId) -> Vec<Chain> {
-    let mut springs: Vec<(BoneId, Spring)> = Vec::new();
-    for modifier in &scene.modifiers {
-        let bone = &scene.bones[modifier.bone];
-        if let ModifierKind::Spring(spring) = modifier.kind {
-            if bone.rig == rig && !bone.removed {
-                springs.push((modifier.bone, spring));
-            }
+/// Every Spring and Smart Bone on a rig, each strand after whatever it hangs from.
+fn chains_of(scene: &Scene, rig: RigId, round: Option<f32>) -> Vec<Chain> {
+    let mut found: Vec<(Modifier, Vec<BoneId>)> = Vec::new();
+    let mut own: Vec<Modifier> = scene.modifiers.iter().copied().filter(|m| modifiers::swings(&m.kind) && scene.bones[m.bone].rig == rig && !scene.bones[m.bone].removed).collect();
+    // A bone only swings once. With both on it, the Smart Bone does it.
+    own.sort_by_key(|m| (m.bone, !m.enabled, m.kind.index() == SPRING_KIND));
+    own.dedup_by_key(|m| m.bone);
+    for modifier in own {
+        match modifier.kind {
+            ModifierKind::Mover(Mover { does: Does::Smart(smart), .. }) => found.extend(strands(scene, modifier.bone, smart.hold).into_iter().map(|bones| (modifier, bones))),
+            _ => found.push((modifier, spring_bones(scene, modifier.bone))),
         }
     }
-    springs.sort_by_key(|(bone, _)| (dynamics::depth(scene, *bone), *bone));
-    let mut chains: Vec<Chain> = Vec::with_capacity(springs.len());
-    for (owner, spring) in springs {
-        let bones = spring_bones(scene, owner);
+    found.sort_by_key(|(_, bones)| (dynamics::depth(scene, bones[0]), bones[0]));
+    let swinging: Vec<BoneId> = found.iter().flat_map(|(_, bones)| bones.iter().copied()).collect();
+    let solids = solids_of(scene, rig, &swinging);
+    let mut chains: Vec<Chain> = Vec::with_capacity(found.len());
+    for (modifier, bones) in found {
+        let owner = modifier.bone;
         let carried = |bone: BoneId| -> Vec<usize> {
             let parts = scene.rigs[rig].parts.iter().copied();
             parts.filter(|p| !scene.part_is_removed(*p) && scene.part_owner(*p) == Some(bone)).collect()
         };
         let weights = bones.iter().map(|b| Weight::new(scene, *b, &carried(*b))).collect();
         let mut above = None;
-        let mut at = scene.bones[owner].parent;
+        let mut at = scene.bones[bones[0]].parent;
         while let Some(bone) = at.filter(|_| above.is_none()) {
             above = chains.iter().enumerate().find_map(|(i, c)| Some((i, c.weights.iter().position(|w| w.bone == bone)?)));
             at = scene.bones[bone].parent;
         }
-        let mut chain = Chain { owner, above, weights, gravity: 0.0, drag: 0.0 };
+        let (spring, smart) = match modifier.kind {
+            ModifierKind::Mover(Mover { does: Does::Smart(settings), target, .. }) => {
+                let carried_by_its_own = above.is_some_and(|(chain, _): (usize, usize)| chains[chain].owner == owner);
+                let smart = Smart {
+                    settings,
+                    target: target.filter(|t| !carried_by_its_own && !scene.bones[*t].removed),
+                    wind: crate::ragdoll::push_way(scene, owner, settings.wind_direction, 0.0),
+                    round,
+                    solids: if settings.collides { solids.clone() } else { Vec::new() },
+                };
+                (Spring { stiffness: settings.stiffness, damping: settings.damping, gravity: settings.gravity }, Some(smart))
+            }
+            ModifierKind::Spring(spring) => (spring, None),
+            _ => continue,
+        };
+        let mut chain = Chain { owner, kind: modifier.kind.index(), smart, above, weights, gravity: 0.0, drag: 0.0 };
         let keyed = chain.keyed(scene, &chains);
         chain.stiffen(&keyed, spring);
         chains.push(chain);
@@ -467,7 +747,7 @@ struct Group {
 /// Plays every Spring through. `pose` puts the world on a frame with everything but springs
 /// at work. Each rig starts on its own animation's first frame, and goes on to at least `end`.
 pub(crate) fn bake(world: &mut Scene, animation: &Animation, end: FrameNumber, pose: impl Fn(&mut Scene, FrameNumber)) -> Vec<Swing> {
-    let sprung = world.modifiers.iter().filter(|m| matches!(m.kind, ModifierKind::Spring(_)));
+    let sprung = world.modifiers.iter().filter(|m| modifiers::swings(&m.kind));
     let mut rigs: Vec<RigId> = sprung.map(|m| world.bones[m.bone].rig).collect();
     rigs.sort_unstable();
     rigs.dedup();
@@ -475,7 +755,7 @@ pub(crate) fn bake(world: &mut Scene, animation: &Animation, end: FrameNumber, p
     for rig in rigs {
         let (first, last) = animation.range_of(rig);
         let loops = animation.loops(rig) && last > first;
-        let chains = chains_of(world, rig);
+        let chains = chains_of(world, rig, loops.then_some((last - first) as f32 / animation.fps));
         if !chains.is_empty() {
             let last = if loops { last } else { first };
             groups.push(Group { chains, first, last: end.max(last), round: loops.then_some((last - first) as usize), frames: Vec::new() });
@@ -487,15 +767,16 @@ pub(crate) fn bake(world: &mut Scene, animation: &Animation, end: FrameNumber, p
     for frame in first..=last {
         pose(world, frame);
         for group in groups.iter_mut().filter(|g| (g.first..=g.last).contains(&frame)) {
-            group.frames.push(group.chains.iter().map(|c| c.keyed(world, &group.chains)).collect());
+            let time = (frame - group.first) as f32 / animation.fps;
+            group.frames.push(group.chains.iter().map(|c| Keyed { time, ..c.keyed(world, &group.chains) }).collect());
         }
     }
     let mut swings = Vec::new();
     for group in &mut groups {
         let turns = swing(&mut group.chains, &group.frames, group.round, 1.0 / animation.fps);
-        let bones = group.chains.iter().flat_map(|c| c.weights.iter().map(|w| (w.bone, c.owner)));
-        for (index, (bone, owner)) in bones.enumerate() {
-            swings.push(Swing { bone, owner, start: group.first, turns: turns.iter().map(|t| t[index]).collect() });
+        let bones = group.chains.iter().flat_map(|c| c.weights.iter().map(|w| (w.bone, c.owner, c.kind)));
+        for (index, (bone, owner, kind)) in bones.enumerate() {
+            swings.push(Swing { bone, owner, kind, start: group.first, turns: turns.iter().map(|t| t[index]).collect() });
         }
     }
     swings

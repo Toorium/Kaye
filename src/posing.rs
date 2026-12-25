@@ -353,7 +353,7 @@ pub fn bake(scene: &mut Scene, animation: &mut Animation, indices: &[usize]) {
         let left = (0..scene.modifiers.len()).filter(|i| !indices.contains(i) && kind(&scene.modifiers[*i].kind));
         left.flat_map(|i| modifiers::driven_bones(scene, i)).collect()
     };
-    let swinging = staying(|k| matches!(k, ModifierKind::Spring(_)));
+    let swinging = staying(modifiers::swings);
     let shaking = staying(modifiers::trembles);
     let kinds: Vec<(BoneId, u8)> = indices.iter().map(|i| (scene.modifiers[*i].bone, scene.modifiers[*i].kind.index())).collect();
     // Each bone over its own rig's animation, which needn't end where the one showing does.

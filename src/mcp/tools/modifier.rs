@@ -13,7 +13,7 @@ use crate::plugins::Workspace;
 use crate::posing;
 use crate::scene::{BoneId, BoneKind, BoneLink, RigId, Scene};
 
-const KINDS: [(&str, u8); 19] = [
+const KINDS: [(&str, u8); 20] = [
     ("ik", 0),
     ("unparent", 1),
     ("look_at", 2),
@@ -27,6 +27,7 @@ const KINDS: [(&str, u8); 19] = [
     ("orbit", movers::ORBIT),
     ("follow_path", movers::PATH),
     ("lag", movers::LAG),
+    ("smart_bone", movers::SMART),
     ("dolly_zoom", movers::DOLLY_ZOOM),
     ("focus_on", movers::FOCUS_ON),
     ("limit_position", movers::LIMIT_POSITION),
@@ -50,6 +51,7 @@ fn takes(kind: u8) -> &'static [&'static str] {
         movers::ORBIT => &["influence", "target", "distance", "height", "start", "speed", "face"],
         movers::PATH => &["influence", "along", "points", "face", "closed"],
         movers::LAG => &["influence", "lag"],
+        movers::SMART => &["influence", "target", "stiffness", "damping", "inertia", "gravity", "wind", "wind_direction", "gusts", "collides", "thickness", "hold"],
         movers::DOLLY_ZOOM => &["influence", "target", "width"],
         movers::FOCUS_ON => &["influence", "target"],
         movers::LIMIT_POSITION => &["influence", "x", "y", "z"],
@@ -63,7 +65,7 @@ fn takes(kind: u8) -> &'static [&'static str] {
 const SETTINGS: [&str; 26] = [
     "enabled", "influence", "mode", "chain", "end", "match_rotation", "pole", "twist", "lean", "bend_limit", "target_follows", "pole_follows", "snap_target", "position", "rotation", "follow", "hold_here", "source", "amount", "x", "y", "z", "gravity", "affects_body", "objects", "stiffness",
 ];
-const MORE_SETTINGS: [&str; 29] = ["target", "lag", "distance", "height", "start", "face", "along", "points", "closed", "width", "min", "max", "gap", "move_by", "turn_by", "influence", "damping", "top", "top_follows", "planted", "move", "turn", "speed", "roughness", "seed", "collides_with", "push", "push_direction", "push_lift"];
+const MORE_SETTINGS: [&str; 36] = ["inertia", "wind", "wind_direction", "gusts", "collides", "thickness", "hold", "target", "lag", "distance", "height", "start", "face", "along", "points", "closed", "width", "min", "max", "gap", "move_by", "turn_by", "influence", "damping", "top", "top_follows", "planted", "move", "turn", "speed", "roughness", "seed", "collides_with", "push", "push_direction", "push_lift"];
 
 fn kind_names() -> String {
     list(KINDS.iter().map(|(name, _)| *name))
@@ -84,6 +86,7 @@ fn kind_of(name: &str) -> Result<u8, String> {
         "orbit" => movers::ORBIT,
         "followpath" | "path" => movers::PATH,
         "lag" => movers::LAG,
+        "smartbone" | "hair" | "dampedtrack" => movers::SMART,
         "dollyzoom" => movers::DOLLY_ZOOM,
         "focuson" | "focus" => movers::FOCUS_ON,
         "limitposition" => movers::LIMIT_POSITION,
@@ -115,6 +118,14 @@ fn label(kind: u8) -> &'static str {
     }
 }
 
+fn with_smart(ws: &mut Workspace, index: usize, change: impl FnOnce(&mut movers::SmartBone)) {
+    with(ws, index, |k| {
+        if let ModifierKind::Mover(movers::Mover { does: Does::Smart(smart), .. }) = k {
+            change(smart);
+        }
+    });
+}
+
 pub(super) fn specs() -> Vec<Spec> {
     let rig = json!({ "type": "string", "description": super::RIG });
     let bone = json!({ "type": "string", "description": "The bone the modifier is on, as list_bones gives it. A target stands for the bone it drives, except with shake and the kinds after it, which can go on a target, a camera or a shape too. For those two, name it as the rig and leave bone out. look_at, copy_bone and limit_rotation go on cameras and shapes as well." });
@@ -132,7 +143,7 @@ pub(super) fn specs() -> Vec<Spec> {
         "push_lift": { "type": "number", "description": "ragdoll: how far up from level the push goes, in degrees from -90 to 90." },
     });
     let movers = json!({
-        "target": { "type": "string", "description": "follow, orbit, dolly_zoom, focus_on and limit_distance: what to go by. A bone of the same rig, a camera's or shape's name, or \"Rig/Bone\" for another rig's, or \"none\"." },
+        "target": { "type": "string", "description": "follow, orbit, dolly_zoom, focus_on and limit_distance: what to go by. smart_bone: what its strands point at. A bone of the same rig, a camera's or shape's name, or \"Rig/Bone\" for another rig's, or \"none\"." },
         "lag": { "type": "number", "description": "follow and lag: how far behind it runs, in seconds from 0 to 1. lag smooths a camera's or shape's own movement." },
         "distance": { "type": "number", "description": "orbit: how far from the target, in studs." },
         "height": { "type": "number", "description": "orbit: how far up it looks down from, in degrees from -89 to 89." },
@@ -147,6 +158,15 @@ pub(super) fn specs() -> Vec<Spec> {
         "gap": { "type": "number", "description": "floor: how far above the ground it stops, in studs from 0 to 10." },
         "move_by": { "type": "array", "items": { "type": "number" }, "description": "wave: how far it moves each way as [x, y, z], in studs." },
         "turn_by": { "type": "array", "items": { "type": "number" }, "description": "wave: how far it turns each way as [x, y, z], in degrees." },
+    });
+    let smart = json!({
+        "inertia": { "type": "number", "description": "smart_bone: how much of the body's movement it lags behind, from 0 (goes along with it) to 1." },
+        "wind": { "type": "number", "description": "smart_bone: how hard wind blows on it, in studs per second squared from 0 to 200. 30 is a breeze on hair." },
+        "wind_direction": { "type": "number", "description": "smart_bone: which way the wind blows, in degrees from -180 to 180. 0 is the way the rig faces, 90 its right and 180 back." },
+        "gusts": { "type": "number", "description": "smart_bone: how much the wind comes and goes, from 0 (steady) to 1." },
+        "collides": { "type": "boolean", "description": "smart_bone: keeps it out of the rest of the rig and the floor." },
+        "thickness": { "type": "number", "description": "smart_bone: how far from those its middle stays, in studs from 0 to 1." },
+        "hold": { "type": "boolean", "description": "smart_bone: the bone itself stays as it's posed and only what's below it swings. On from the start where several strands hang from it, as from a head." },
     });
     let settings = |rig: &Value, bone: &Value, kind: &Value| {
         let mut all = json!({
@@ -178,11 +198,11 @@ pub(super) fn specs() -> Vec<Spec> {
             "x": { "description": "limit_rotation: [min, max] in degrees for turns about X, or false to leave X free. limit_position: the same in studs." },
             "y": { "description": "limit_rotation: [min, max] in degrees for turns about Y, or false." },
             "z": { "description": "limit_rotation: [min, max] in degrees for turns about Z, or false." },
-            "gravity": { "type": "number", "description": "ragdoll and spring: in studs per second squared, from 0 to 500. Roblox's is 196.2." },
+            "gravity": { "type": "number", "description": "ragdoll, spring and smart_bone: in studs per second squared, from 0 to 500. Roblox's is 196.2." },
             "affects_body": { "type": "boolean", "description": "ragdoll: the whole rig falls, and not only this limb." },
             "objects": { "type": "array", "items": { "type": "string" }, "description": "ragdoll: up to 8 rigs and shapes for it to land on, in place of the ones it had. Naming any sets collides_with to chosen." },
-            "stiffness": { "type": "number", "description": "spring: how hard it's pulled back to its keys, from 0 (loose) to 1. ragdoll: how hard its joints hold on to what the keys say, from 0 (limp) to 1." },
-            "damping": { "type": "number", "description": "spring: how soon it settles, from 0 (swings on) to 1." },
+            "stiffness": { "type": "number", "description": "spring and smart_bone: how hard it's pulled back to its keys, from 0 (loose) to 1. ragdoll: how hard its joints hold on to what the keys say, from 0 (limp) to 1." },
+            "damping": { "type": "number", "description": "spring and smart_bone: how soon it settles, from 0 (swings on) to 1." },
             "frame": { "type": "integer", "description": super::FRAME },
             "key": { "type": "boolean", "description": "Whether to key an influence or a switch of mode on the frame. True unless set to false." },
         });
@@ -192,13 +212,16 @@ pub(super) fn specs() -> Vec<Spec> {
         if let (Value::Object(all), Value::Object(movers)) = (&mut all, movers.clone()) {
             all.extend(movers);
         }
+        if let (Value::Object(all), Value::Object(smart)) = (&mut all, smart.clone()) {
+            all.extend(smart);
+        }
         all
     };
     vec![
         Spec {
             name: "add_modifier",
             title: "Add modifier",
-            description: "Add a modifier to a bone, as the Modifiers tab does, and set anything it takes right away. ik has a foot or hand stay on a target named after it, such as \"LeftWrist IK\", while the body moves, and gives the hip or shoulder a control such as \"LeftShoulder Top\": pose and key either with set_pose. Any part of the limb will do for it. unparent frees a bone from its parent, look_at keeps it aimed at a target, copy_bone copies another bone, limit_rotation keeps turns in a range, inherit_rotation keeps a head looking the same way, ragdoll hands a limb or the body to gravity, spring has a bone and the chain below it swing behind, for hair and capes, and shake trembles a limb, an IK target, a camera or a shape, as strongly as its keyed influence says. For a camera, a shape or a limb: follow goes along with anything in the scene, orbit circles it, follow_path goes along a curve, limit_position, limit_distance and floor hold it back, and wave sways it. lag smooths out a camera or shape, dolly_zoom keeps a camera's subject the same size as it moves, and focus_on keeps its Depth of Field sharp on something.",
+            description: "Add a modifier to a bone, as the Modifiers tab does, and set anything it takes right away. ik has a foot or hand stay on a target named after it, such as \"LeftWrist IK\", while the body moves, and gives the hip or shoulder a control such as \"LeftShoulder Top\": pose and key either with set_pose. Any part of the limb will do for it. unparent frees a bone from its parent, look_at keeps it aimed at a target, copy_bone copies another bone, limit_rotation keeps turns in a range, inherit_rotation keeps a head looking the same way, ragdoll hands a limb or the body to gravity, spring has a bone and the chain below it swing behind, for hair and capes, smart_bone does that for everything below a bone, forks and all, so one on a head swings all its hair, with wind, something to point at, and the body to stay out of, and shake trembles a limb, an IK target, a camera or a shape, as strongly as its keyed influence says. For a camera, a shape or a limb: follow goes along with anything in the scene, orbit circles it, follow_path goes along a curve, limit_position, limit_distance and floor hold it back, and wave sways it. lag smooths out a camera or shape, dolly_zoom keeps a camera's subject the same size as it moves, and focus_on keeps its Depth of Field sharp on something.",
             kind: Kind::Change,
             schema: schema(settings(&rig, &bone, &kind), &["kind"]),
         },
@@ -986,6 +1009,29 @@ fn apply(ws: &mut Workspace, mut index: usize, args: &Args) -> Result<Vec<String
                 movers::set_target(&mut ws.scene, index, target);
                 said.push(format!("{} its position and {} its rotation", if position != Some(false) { "following" } else { "leaving" }, if rotation != Some(false) { "following" } else { "leaving" }));
             }
+            for (key, least, most) in [("stiffness", 0.0, 1.0), ("damping", 0.0, 1.0), ("inertia", 0.0, 1.0), ("gravity", 0.0, 500.0), ("wind", 0.0, 200.0), ("wind_direction", -180.0, 180.0), ("gusts", 0.0, 1.0), ("thickness", 0.0, 1.0)] {
+                if let Some(value) = within(args, key, least, most)? {
+                    with_smart(ws, index, |s| {
+                        *match key {
+                            "stiffness" => &mut s.stiffness,
+                            "damping" => &mut s.damping,
+                            "inertia" => &mut s.inertia,
+                            "gravity" => &mut s.gravity,
+                            "wind" => &mut s.wind,
+                            "wind_direction" => &mut s.wind_direction,
+                            "gusts" => &mut s.gusts,
+                            _ => &mut s.thickness,
+                        } = value;
+                    });
+                    said.push(format!("{key} {}", round(value)));
+                }
+            }
+            for (key, on) in [("collides", flag(args, "collides")?), ("hold", flag(args, "hold")?)] {
+                if let Some(on) = on {
+                    with_smart(ws, index, |s| if key == "hold" { s.hold = on } else { s.collides = on });
+                    said.push(format!("{key} {}", if on { "on" } else { "off" }));
+                }
+            }
             for (key, on) in [("face", flag(args, "face")?), ("closed", flag(args, "closed")?)] {
                 if let Some(on) = on {
                     with(ws, index, |k| {
@@ -1152,6 +1198,7 @@ fn describe(scene: &Scene, index: usize) -> Value {
                 Does::LimitDistance { min, max } => json!({ "min": round(min), "max": round(max) }),
                 Does::Floor { gap } => json!({ "gap": round(gap) }),
                 Does::Lag { seconds } => json!({ "lag": round(seconds) }),
+                Does::Smart(s) => json!({ "stiffness": round(s.stiffness), "damping": round(s.damping), "inertia": round(s.inertia), "gravity": round(s.gravity), "wind": round(s.wind), "wind_direction": round(s.wind_direction), "gusts": round(s.gusts), "collides": s.collides, "thickness": round(s.thickness), "hold": s.hold }),
                 Does::Wave { movement, turn, speed, start } => json!({ "move_by": super::point(movement), "turn_by": super::point(turn), "speed": round(speed), "start": round(start) }),
             };
             if movers::needs_target(mover.does.index()) {

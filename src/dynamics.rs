@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use crate::animation::{Animation, FrameNumber};
 use crate::math::Xf;
-use crate::modifiers::{self, Modifier, ModifierKind, RAGDOLL_KIND, SPRING_KIND};
+use crate::modifiers::{self, Modifier, ModifierKind, RAGDOLL_KIND};
 use crate::movers::{self, Does, Mover};
 use crate::ragdoll::Ragdolls;
 use crate::scene::{BoneId, BoneLink, Drive, Scene};
@@ -139,7 +139,7 @@ pub(crate) fn apply(scene: &mut Scene) {
     }
     let baked = scene.dynamics.baked.clone().filter(|_| scene.dynamics.live.is_none());
     for swing in baked.iter().flat_map(|b| &b.swings) {
-        let amount = strength(scene, swing.owner, SPRING_KIND);
+        let amount = strength(scene, swing.owner, swing.kind);
         let turn = swing.at(scene.dynamics.frame);
         if let Some(bone) = scene.bones.get_mut(swing.bone).filter(|_| amount > 0.0) {
             bone.swing = Quat::IDENTITY.slerp(turn, amount);
@@ -153,7 +153,7 @@ pub(crate) fn apply(scene: &mut Scene) {
 }
 
 fn is_dynamic(modifier: &Modifier) -> bool {
-    matches!(modifier.kind, ModifierKind::Ragdoll(_) | ModifierKind::Spring(_)) || lag_of(modifier).is_some()
+    matches!(modifier.kind, ModifierKind::Ragdoll(_)) || modifiers::swings(&modifier.kind) || lag_of(modifier).is_some()
 }
 
 /// How long a modifier takes to catch up, in seconds, for one that has to.

@@ -2099,8 +2099,8 @@ fn slide(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclus
 
 fn mover_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, mover: Mover) {
     let kind = mover.does.index();
-    if movers::needs_target(kind) {
-        prop_row(ui, "Target", |ui| {
+    if movers::needs_target(kind) || kind == movers::SMART {
+        prop_row(ui, if kind == movers::SMART { "Point At" } else { "Target" }, |ui| {
             if let Some(target) = target_combo(app, ui, bone, mover.target, "None") {
                 app.edit_rig(&format!("Change {}", movers::label(kind)), |scene, _| movers::set_target(scene, index, target));
             }
@@ -2188,6 +2188,22 @@ fn mover_properties(app: &mut KayeApp, ui: &mut Ui, index: usize, bone: BoneId, 
             }
         }
         Does::Floor { gap } => changed |= slide(ui, "Gap", gap, 0.0..=10.0, ""),
+        Does::Smart(smart) => {
+            changed |= slide(ui, "Stiffness", &mut smart.stiffness, 0.0..=1.0, "");
+            changed |= slide(ui, "Damping", &mut smart.damping, 0.0..=1.0, "");
+            changed |= slide(ui, "Inertia", &mut smart.inertia, 0.0..=1.0, "");
+            changed |= slide(ui, "Gravity", &mut smart.gravity, 0.0..=500.0, "");
+            changed |= slide(ui, "Wind", &mut smart.wind, 0.0..=200.0, "");
+            if smart.wind > 0.0 {
+                changed |= slide(ui, "Direction", &mut smart.wind_direction, -180.0..=180.0, "\u{b0}");
+                changed |= slide(ui, "Gusts", &mut smart.gusts, 0.0..=1.0, "");
+            }
+            if smart.collides {
+                changed |= slide(ui, "Thickness", &mut smart.thickness, 0.0..=1.0, "");
+            }
+            prop_row(ui, "", |ui| changed |= ui.checkbox(&mut smart.collides, "Stay Out of Body").changed());
+            prop_row(ui, "", |ui| changed |= ui.checkbox(&mut smart.hold, "Hold This Bone").changed());
+        }
         Does::Lag { seconds } => changed |= slide(ui, "Lag", seconds, 0.0..=1.0, " s"),
         Does::Wave { movement, turn, speed, start } => {
             for (i, name) in ["Move X", "Move Y", "Move Z"].into_iter().enumerate() {

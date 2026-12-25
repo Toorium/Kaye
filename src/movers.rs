@@ -1,5 +1,6 @@
 //! Modifiers that place a camera, a shape or a bone by something else in the scene: Follow,
 //! Orbit, Dolly Zoom, Focus On, Follow Path, Limit Position, Limit Distance, Floor and Wave.
+//! Smart Bone is set up here too, and `spring.rs` works it out.
 //! Like the rig logic, this has no interface code.
 //!
 //! They share one `Mover`, which has a hidden control for how strongly it acts, since a
@@ -88,6 +89,8 @@ pub enum Does {
     },
     /// Trails behind its own movement, which smooths it out. A Spring for what has no limbs.
     Lag { seconds: f32 },
+    /// Hair, tails and cloth: everything below the bone swings, through forks and all.
+    Smart(SmartBone),
     /// Moves and turns it back and forth, for breathing and floating.
     Wave {
         /// How far each way, in studs.
@@ -101,6 +104,37 @@ pub enum Does {
     },
 }
 
+/// What a Smart Bone goes by. A target, when it has one, is what its strands point at.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SmartBone {
+    /// How hard it's pulled back to its keys, as a Spring's is.
+    pub stiffness: f32,
+    pub damping: f32,
+    /// In studs per second squared.
+    pub gravity: f32,
+    /// How much of the body's movement it lags behind, from going along with it at 0 to all of
+    /// it at 1.
+    pub inertia: f32,
+    /// How hard wind blows on it, in studs per second squared.
+    pub wind: f32,
+    /// The way the wind blows, in degrees around from where the rig faces, as Ragdoll's Push has.
+    pub wind_direction: f32,
+    /// How much the wind comes and goes, from steady at 0 to dying right down at 1.
+    pub gusts: f32,
+    /// Keeps it out of the rest of the rig and the floor.
+    pub collides: bool,
+    /// How far from them its middle stays, in studs.
+    pub thickness: f32,
+    /// The bone itself stays as it's posed, and only what's below it swings.
+    pub hold: bool,
+}
+
+impl Default for SmartBone {
+    fn default() -> Self {
+        Self { stiffness: 0.4, damping: 0.3, gravity: 0.0, inertia: 1.0, wind: 0.0, wind_direction: 180.0, gusts: 0.5, collides: true, thickness: 0.1, hold: false }
+    }
+}
+
 pub const FOLLOW: u8 = 9;
 pub const ORBIT: u8 = 10;
 pub const DOLLY_ZOOM: u8 = 11;
@@ -111,8 +145,9 @@ pub const LIMIT_DISTANCE: u8 = 15;
 pub const FLOOR: u8 = 16;
 pub const WAVE: u8 = 17;
 pub const LAG: u8 = 18;
+pub const SMART: u8 = 19;
 /// Every kind, in the order menus have them.
-pub const KINDS: [u8; 10] = [FOLLOW, ORBIT, PATH, LAG, DOLLY_ZOOM, FOCUS_ON, LIMIT_POSITION, LIMIT_DISTANCE, FLOOR, WAVE];
+pub const KINDS: [u8; 11] = [SMART, FOLLOW, ORBIT, PATH, LAG, DOLLY_ZOOM, FOCUS_ON, LIMIT_POSITION, LIMIT_DISTANCE, FLOOR, WAVE];
 
 pub fn label(kind: u8) -> &'static str {
     match kind {
@@ -125,6 +160,7 @@ pub fn label(kind: u8) -> &'static str {
         LIMIT_DISTANCE => "Limit Distance",
         FLOOR => "Floor",
         LAG => "Lag",
+        SMART => "Smart Bone",
         _ => "Wave",
     }
 }
@@ -136,6 +172,7 @@ pub fn fits(kind: u8, on: BoneKind) -> bool {
         DOLLY_ZOOM | FOCUS_ON => on == BoneKind::Camera,
         // A Spring does this for a limb.
         LAG => !on.is_joint(),
+        SMART => on.is_joint(),
         _ => true,
     }
 }
@@ -157,6 +194,7 @@ impl Does {
             Does::LimitDistance { .. } => LIMIT_DISTANCE,
             Does::Floor { .. } => FLOOR,
             Does::Lag { .. } => LAG,
+            Does::Smart(_) => SMART,
             Does::Wave { .. } => WAVE,
         }
     }
@@ -169,7 +207,7 @@ impl Does {
     /// Whether it's worked out somewhere other than along with the rest: as things are placed,
     /// or as a camera is looked through.
     pub fn stands_aside(&self) -> bool {
-        matches!(self, Does::Follow { .. } | Does::DollyZoom { .. } | Does::FocusOn)
+        matches!(self, Does::Follow { .. } | Does::DollyZoom { .. } | Does::FocusOn | Does::Smart(_))
     }
 
     /// Takes on whatever differs between `was` and `now`, for changing several at once.
@@ -210,6 +248,18 @@ impl Does {
             }
             (Does::Floor { gap }, Does::Floor { gap: a }, Does::Floor { gap: b }) => take(gap, a, b),
             (Does::Lag { seconds }, Does::Lag { seconds: a }, Does::Lag { seconds: b }) => take(seconds, a, b),
+            (Does::Smart(mine), Does::Smart(a), Does::Smart(b)) => {
+                take(&mut mine.stiffness, &a.stiffness, &b.stiffness);
+                take(&mut mine.damping, &a.damping, &b.damping);
+                take(&mut mine.gravity, &a.gravity, &b.gravity);
+                take(&mut mine.inertia, &a.inertia, &b.inertia);
+                take(&mut mine.wind, &a.wind, &b.wind);
+                take(&mut mine.wind_direction, &a.wind_direction, &b.wind_direction);
+                take(&mut mine.gusts, &a.gusts, &b.gusts);
+                take(&mut mine.collides, &a.collides, &b.collides);
+                take(&mut mine.thickness, &a.thickness, &b.thickness);
+                take(&mut mine.hold, &a.hold, &b.hold);
+            }
             (Does::Wave { movement, turn, speed, start }, Does::Wave { movement: m, turn: t, speed: v, start: s }, Does::Wave { movement: m2, turn: t2, speed: v2, start: s2 }) => {
                 for i in 0..3 {
                     take(&mut movement[i], &m[i], &m2[i]);
@@ -258,6 +308,7 @@ impl Mover {
             Does::LimitDistance { min, max } => (*min, *max) = (*min * by, *max * by),
             Does::Floor { gap } => *gap *= by,
             Does::Wave { movement, .. } => *movement *= by,
+            Does::Smart(smart) => smart.thickness *= by,
             Does::FocusOn | Does::Path { .. } | Does::Lag { .. } => {}
         }
     }
@@ -411,7 +462,7 @@ pub(crate) fn wanted(scene: &Scene, bone: BoneId, mover: &Mover) -> Option<Xf> {
             Some(Xf::new(now.rot, now.pos + Vec3::Y * under.max(0.0)))
         }
         Does::Lag { .. } => scene.dynamics.late(bone, LAG),
-        Does::Follow { .. } | Does::DollyZoom { .. } | Does::FocusOn | Does::Wave { .. } => None,
+        Does::Follow { .. } | Does::DollyZoom { .. } | Does::FocusOn | Does::Wave { .. } | Does::Smart(_) => None,
     }
 }
 
@@ -554,6 +605,8 @@ pub fn add(scene: &mut Scene, bone: BoneId, kind: u8) -> BoneId {
             LIMIT_DISTANCE => Does::LimitDistance { min: 0.0, max: 10.0 },
             FLOOR => Does::Floor { gap: 0.0 },
             LAG => Does::Lag { seconds: 0.2 },
+            // Where strands fork is what carries them, like a head its hair.
+            SMART => Does::Smart(SmartBone { hold: crate::spring::forks_at(scene, bone), ..Default::default() }),
             _ if is_joint => Does::Wave { movement: Vec3::ZERO, turn: Vec3::X * 3.0, speed: 0.5, start: 0.0 },
             _ => Does::Wave { movement: Vec3::Y * 0.25, turn: Vec3::ZERO, speed: 0.5, start: 0.0 },
         };

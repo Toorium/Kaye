@@ -41,7 +41,6 @@ use crate::math::Xf;
 use crate::movers::{self, Does, Mover};
 use crate::posing::mirrored_name;
 use crate::scene::{Bone, BoneId, BoneKind, BoneLink, Drive, FolderId, PartId, Placement, RigId, Scene};
-use crate::spring::spring_bones;
 
 const FABRIK_PASSES: usize = 24;
 const FABRIK_TOLERANCE: f32 = 1e-3;
@@ -1314,14 +1313,19 @@ pub fn snap_target(scene: &mut Scene, index: usize) {
     scene.set_bone_frame(ik.target, frame);
 }
 
+/// Whether it has its bones swing on top of their keys, as Spring and Smart Bone do.
+pub fn swings(kind: &ModifierKind) -> bool {
+    matches!(kind, ModifierKind::Spring(_) | ModifierKind::Mover(Mover { does: Does::Smart(_), .. }))
+}
+
 /// Every bone a modifier's result lands on, chain and all.
 pub fn driven_bones(scene: &Scene, index: usize) -> Vec<BoneId> {
     let modifier = scene.modifiers[index];
     if let ModifierKind::Ragdoll(ragdoll) = modifier.kind {
         return dynamics::ragdoll_bones(scene, modifier.bone, ragdoll.affects_body);
     }
-    if let ModifierKind::Spring(_) = modifier.kind {
-        return spring_bones(scene, modifier.bone);
+    if swings(&modifier.kind) {
+        return crate::spring::swung_by(scene, &modifier);
     }
     if let ModifierKind::Mover(Mover { does: Does::FocusOn, .. }) = modifier.kind {
         return crate::camera_effects::find(scene, modifier.bone, crate::camera_effects::CameraEffect::DepthOfField).into_iter().collect();
@@ -1755,7 +1759,7 @@ fn steps(scene: &Scene, order: Vec<usize>) -> Vec<Option<usize>> {
     if !(0..scene.modifiers.len()).any(newer) {
         return steps;
     }
-    let physics = |i: &usize| matches!(scene.modifiers[*i].kind, ModifierKind::Ragdoll(_) | ModifierKind::Spring(_));
+    let physics = |i: &usize| matches!(scene.modifiers[*i].kind, ModifierKind::Ragdoll(_)) || swings(&scene.modifiers[*i].kind);
     let drives: Vec<Vec<BoneId>> = steps
         .iter()
         .map(|step| match step {
