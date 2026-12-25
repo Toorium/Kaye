@@ -12,6 +12,7 @@ mod home;
 mod icons;
 mod kept;
 mod loading;
+mod objects;
 mod paths;
 pub mod preferences;
 mod publish_popup;
@@ -892,13 +893,22 @@ impl KayeApp {
     /// drives.
     pub fn modifier_bone(&self) -> Option<BoneId> {
         let bone = self.selection_bone().filter(|b| !self.scene.bones[*b].kind.is_lighting())?;
-        Some(modifiers::owner_of(&self.scene, bone))
+        Some(modifiers::owner_of(&self.scene, bone)).filter(|b| self.takes_modifiers(*b))
+    }
+
+    /// Whether modifiers can go on it. What's in a part or an Attachment only goes along with it.
+    fn takes_modifiers(&self, bone: BoneId) -> bool {
+        !matches!(self.scene.bones[bone].kind, BoneKind::Instance(_)) || crate::instances::holder(&self.scene, bone).is_none()
     }
 
     /// What a Shake added now would go on. Like a move by hand, one for a foot under IK goes on
     /// its target, so the whole leg shakes.
     pub fn shakes_on(&self) -> Option<BoneId> {
         let bone = self.selection_bone().filter(|b| !self.scene.bones[*b].kind.is_lighting())?;
+        let bone = crate::instances::owner(&self.scene, bone).unwrap_or(bone);
+        if !self.takes_modifiers(bone) {
+            return None;
+        }
         let is_hidden = self.scene.bones[bone].kind.is_hidden();
         Some(modifiers::control_of(&self.scene, if is_hidden { modifiers::owner_of(&self.scene, bone) } else { bone }))
     }
@@ -1125,7 +1135,12 @@ impl KayeApp {
         self.commit_open_edits();
         self.stop_placing_point();
         let bone = modifiers::control_of(&self.scene, bone);
-        let selected = self.controlled_bones();
+        // What's in something goes where that goes.
+        if crate::instances::is_fixed(&self.scene, bone) {
+            return;
+        }
+        let mut selected = self.controlled_bones();
+        selected.retain(|b| !crate::instances::is_fixed(&self.scene, *b));
         let weights = self.drag_weights(modal);
         let session = Session::new(&self.scene, bone, op, lock, modal, mouse).with_extras(&self.scene, &selected).with_weights(weights);
         self.session = Some(match self.view.pivot {
@@ -2327,7 +2342,7 @@ impl KayeApp {
 
     /// Where something `size` big lands: on the floor beside what's there, seen from
     /// where the view is, so it doesn't land inside a rig.
-    fn spawn_spot(&self, size: glam::Vec3) -> Xf {
+    pub(crate) fn spawn_spot(&self, size: glam::Vec3) -> Xf {
         let center = self.camera.target;
         let side = (self.camera.right() * glam::Vec3::new(1.0, 0.0, 1.0)).try_normalize().unwrap_or(glam::Vec3::X);
         let reach = size.x.max(size.z) * 0.5 + SHAPE_SIZE * 0.5;
@@ -3303,6 +3318,7 @@ impl KayeApp {
         let poses = self
             .controlled_bones()
             .into_iter()
+            .filter(|b| !matches!(self.scene.bones[*b].kind, BoneKind::Setting(_)))
             .map(|b| {
                 let pose = self.scene.bones[b].pose;
                 let after = Xf::new(
@@ -3562,8 +3578,16 @@ impl KayeApp {
         match self.selection {
             // Lighting itself stands for all of its settings.
             Selection::Bone(b) if self.scene.bones[b].kind == BoneKind::Lighting => crate::lighting::controls(&self.scene).into_iter().map(|(b, _)| b).collect(),
+            Selection::Bone(b) if matches!(self.scene.bones[b].kind, BoneKind::Instance(_)) => {
+                let mut all: Vec<BoneId> = self.selected_bones().into_iter().flat_map(|b| self.instance_keys(b)).collect();
+                all.extend(self.controlled_bones().into_iter().filter(|b| !matches!(self.scene.bones[*b].kind, BoneKind::Instance(_))));
+                all.sort_unstable();
+                all.dedup();
+                all
+            }
             Selection::Bone(_) => self.controlled_bones(),
-            Selection::Rig(r) => self.scene.live_bones(r),
+            // When effects play is keyed on its own, not with the pose.
+            Selection::Rig(r) => self.scene.live_bones(r).into_iter().filter(|b| self.animation.tracks.contains_key(b) || !matches!(self.scene.bones[*b].kind, BoneKind::Instance(_) | BoneKind::Setting(_))).filter(|b| crate::instances::owner(&self.scene, *b).is_none()).collect(),
             _ => Vec::new(),
         }
     }
@@ -3571,6 +3595,14 @@ impl KayeApp {
     pub fn insert_key(&mut self) {
         self.pause();
         let frame = self.whole_frame();
+        // A light's settings need controls to keep keys on, which start as it already is.
+        for bone in self.selected_bones() {
+            if let Some(kind) = crate::instances::kind_of(&self.scene, bone).filter(|k| k.is_light()) {
+                for prop in kind.props() {
+                    crate::instances::add_control(&mut self.scene, bone, *prop);
+                }
+            }
+        }
         let bones = self.key_targets();
         let shown = |id: &BoneId| {
             let b = &self.scene.bones[*id];

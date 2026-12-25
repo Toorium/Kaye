@@ -11,7 +11,8 @@ use rbx_dom_weak::types::Variant;
 use rbx_dom_weak::{Instance, WeakDom};
 use serde::{Deserialize, Serialize};
 
-use crate::import::{bool_prop, enum_prop, float_prop};
+
+use crate::import::{bool_prop, float_prop};
 use crate::math::Xf;
 use crate::scene::Face;
 
@@ -317,6 +318,9 @@ fn hours(service: &Instance) -> Option<f32> {
     Some(hour + minute / 60.0 + second / 3600.0)
 }
 
+/// How far a light reaches at most, as Roblox has it.
+pub const MOST_RANGE: f32 = 120.0;
+
 /// Which way a light in a part shines.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Beam {
@@ -328,7 +332,8 @@ pub enum Beam {
     Surface(Face),
 }
 
-/// A PointLight, SpotLight or SurfaceLight in a part.
+/// A PointLight, SpotLight or SurfaceLight, as it is on one frame. Projects from before lights
+/// were objects keep them this way, see `instances::upgrade_lights`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Light {
     pub beam: Beam,
@@ -357,42 +362,6 @@ pub struct Placed {
 }
 
 impl Light {
-    /// The lights straight inside a part, or in its Attachments, that are switched on.
-    pub fn of_part(dom: &WeakDom, part: &Instance) -> Vec<Light> {
-        let mut found = Vec::new();
-        for child in part.children().iter().filter_map(|c| dom.get_by_ref(*c)) {
-            if child.class == "Attachment" {
-                let at = crate::import::cframe_prop(child, "CFrame").unwrap_or(Xf::IDENTITY);
-                let inside = child.children().iter().filter_map(|c| dom.get_by_ref(*c));
-                found.extend(inside.filter_map(Light::read).map(|light| Light { at: Some(at), ..light }));
-            } else {
-                found.extend(Light::read(child));
-            }
-        }
-        found
-    }
-
-    fn read(inst: &Instance) -> Option<Light> {
-        let face = || Face::from_roblox(enum_prop(inst, "Face").unwrap_or(5));
-        let beam = match inst.class.as_str() {
-            "PointLight" => Beam::Point,
-            "SpotLight" => Beam::Spot(face()),
-            "SurfaceLight" => Beam::Surface(face()),
-            _ => return None,
-        };
-        if bool_prop(inst, "Enabled") == Some(false) {
-            return None;
-        }
-        let number = |name: &str, or: f32| float_prop(inst, name).filter(|v| v.is_finite()).unwrap_or(or);
-        let color = match inst.properties.get(&ustr::ustr("Color")) {
-            Some(Variant::Color3(c)) => [c.r, c.g, c.b],
-            Some(Variant::Color3uint8(c)) => [c.r, c.g, c.b].map(|v| v as f32 / 255.0),
-            _ => [1.0; 3],
-        };
-        let range = number("Range", if beam == Beam::Point { 8.0 } else { 16.0 }).clamp(0.0, 60.0);
-        Some(Light { beam, color, brightness: number("Brightness", 1.0).max(0.0), range, angle: number("Angle", 90.0).clamp(0.0, 180.0), at: None })
-    }
-
     pub fn placed(&self, world: Xf, size: Vec3) -> Placed {
         let world = world * self.at.unwrap_or(Xf::IDENTITY);
         let (pos, dir, spread) = match self.beam {

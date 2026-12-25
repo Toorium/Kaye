@@ -20,6 +20,7 @@ pub mod export;
 pub mod gizmo;
 pub mod history;
 pub mod import;
+pub mod instances;
 pub mod library;
 pub mod lighting;
 #[cfg(target_os = "macos")]

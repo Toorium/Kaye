@@ -174,6 +174,10 @@ impl RigCopy {
                 link: places.link(id, was.link),
                 part: was.part.and_then(|p| places.parts.get(&p).copied()),
                 on: was.on.and_then(|p| places.parts.get(&p).copied()),
+                object: was.object.as_ref().map(|o| {
+                    let ends = o.ends.map(|e| e.and_then(|e| places.bones.get(&e).copied()));
+                    if ends == o.ends { o.clone() } else { std::sync::Arc::new(crate::instances::Object { ends, ..(**o).clone() }) }
+                }),
                 ..was.clone()
             });
         }

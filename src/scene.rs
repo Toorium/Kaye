@@ -5,7 +5,7 @@
 //! that `Transform`, the only thing an animation changes. It is what keyframes
 //! store. Modifiers run on top of it, see `modifiers.rs`.
 //!
-//! Cameras, IK targets and spawned shapes are bones too, with no joint. Being bones
+//! Cameras, IK targets, spawned shapes, lights and effects are bones too, with no joint. Being bones
 //! means selecting, moving, keying, undo and the Graph tab all work on them with no
 //! extra code. Anything that means a real joint checks `BoneKind::is_joint`.
 
@@ -99,7 +99,7 @@ pub struct Part {
     /// Decals and Textures stuck on its faces.
     #[serde(default)]
     pub decals: Vec<Decal>,
-    /// Lights inside it, which only Accustomed shows.
+    /// Lights inside it, in a project from before they were objects. See `instances.rs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lights: Vec<crate::accustomed::Light>,
     /// Its texture is a SurfaceAppearance's, which Roblox shows instead of any shirt or pants.
@@ -134,6 +134,19 @@ impl Face {
 
     pub fn roblox_value(self) -> u32 {
         self as u32
+    }
+
+    pub const ALL: [Face; 6] = [Face::Front, Face::Back, Face::Left, Face::Right, Face::Top, Face::Bottom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Face::Front => "Front",
+            Face::Back => "Back",
+            Face::Left => "Left",
+            Face::Right => "Right",
+            Face::Top => "Top",
+            Face::Bottom => "Bottom",
+        }
     }
 
     /// The way out of this face, and which ways a picture's right and down run on it,
@@ -280,6 +293,8 @@ pub enum BoneKind {
     Setting(crate::props::Prop),
     /// A shape spawned in Kaye. The bone moves it, and `Bone::part` is what it moves.
     Shape,
+    /// A Roblox Attachment, light or effect, with the rest of it in `Bone::object`.
+    Instance(crate::instances::Kind),
 }
 
 impl BoneKind {
@@ -300,16 +315,23 @@ impl BoneKind {
             BoneKind::Lighting | BoneKind::LightSetting(_) => "Lighting",
             BoneKind::Setting(prop) => prop.label(),
             BoneKind::Shape => "Shape",
+            BoneKind::Instance(kind) => kind.label(),
         }
     }
 
     /// A real joint in the rig, as opposed to something Kaye added around it.
     pub fn is_joint(self) -> bool {
-        !self.is_control() && !matches!(self, BoneKind::Camera | BoneKind::Shape)
+        !self.is_control() && !matches!(self, BoneKind::Camera | BoneKind::Shape | BoneKind::Instance(_))
     }
 
     pub fn is_control(self) -> bool {
         matches!(self, BoneKind::IkTarget | BoneKind::IkPole | BoneKind::IkTop | BoneKind::LookTarget) || self.is_hidden()
+    }
+
+    /// Whether each animation has its own of it with Separate Modifiers on. Settings of things
+    /// belong to the thing, so those stay whichever animation is playing.
+    pub fn comes_with_a_modifier(self) -> bool {
+        self.is_control() && !matches!(self, BoneKind::Setting(_) | BoneKind::Effect(_)) && !self.is_lighting()
     }
 
     pub fn is_lighting(self) -> bool {
@@ -387,7 +409,7 @@ pub struct Bone {
     /// The part this bone carries around, for a spawned shape.
     #[serde(default)]
     pub part: Option<PartId>,
-    /// The part a setting is of.
+    /// The part a setting is of, or that a light, an effect or an Attachment is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<PartId>,
     /// The joint instance it came from, as its place among everything in the rig's model in
@@ -398,6 +420,9 @@ pub struct Bone {
     /// along with the limb. Only drags use it, so it changes no key or export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pivot: Option<Vec3>,
+    /// What a light, an effect or an Attachment holds. Shared, so copying a scene doesn't copy it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<Arc<crate::instances::Object>>,
 }
 
 impl Bone {
@@ -425,6 +450,7 @@ impl Bone {
             on: None,
             source: None,
             pivot: None,
+            object: None,
         }
     }
 
@@ -480,6 +506,8 @@ pub enum RigKind {
     Shape,
     /// Holds Lighting's settings. There's one at most, and it can't be deleted or copied.
     Lighting,
+    /// Holds one light, effect or Attachment that's in nothing else, with whatever is in that.
+    Object,
 }
 
 impl RigKind {
@@ -494,12 +522,13 @@ impl RigKind {
             RigKind::Camera => "Camera",
             RigKind::Shape => "Shape",
             RigKind::Lighting => "Lighting",
+            RigKind::Object => "Object",
         }
     }
 
     /// One object, not a rig with bones in it.
     pub fn is_single(self) -> bool {
-        matches!(self, RigKind::Camera | RigKind::Shape | RigKind::Lighting)
+        matches!(self, RigKind::Camera | RigKind::Shape | RigKind::Lighting | RigKind::Object)
     }
 }
 
@@ -646,6 +675,8 @@ pub struct RigState {
     /// is and where it is in the model,
     bone_kinds: Vec<(BoneKind, Option<usize>)>,
     bone_pivots: Vec<Option<Vec3>>,
+    /// what a light or an effect is, and the part it's in,
+    objects: Vec<(Option<Arc<crate::instances::Object>>, Option<PartId>)>,
     skinned_order: Vec<BoneId>,
     /// each rig's file, its model and its clothes,
     rig_files: Vec<(String, Option<Arc<Vec<u8>>>, Option<String>, Option<String>)>,
@@ -845,10 +876,18 @@ impl Scene {
             };
             self.place_bone(id, parent * local);
         }
-        // Controls that follow a bone need it placed first.
+        // Controls that follow a bone need it placed first, and so does what's in a part.
         for &id in &order.free {
-            if let BoneLink::Free { rest, follow: Some(bone) } = self.bones[id].link {
-                self.place_bone(id, self.bones[bone].frame * rest);
+            let b = &mut self.bones[id];
+            // Roblox gives a light or an effect that's in something no place of its own.
+            if matches!(b.kind, BoneKind::Instance(kind) if kind != crate::instances::Kind::Attachment && self.rigs[b.rig].bones.first() != Some(&id)) {
+                b.solved = Xf::IDENTITY;
+            }
+            match (b.link, b.on) {
+                (BoneLink::Free { rest, follow: Some(bone) }, _) => self.place_bone(id, self.bones[bone].frame * rest),
+                // What's in a part goes with it.
+                (BoneLink::Free { rest, follow: None }, Some(part)) if matches!(b.kind, BoneKind::Instance(_)) => self.place_bone(id, self.parts[part].world * rest),
+                _ => {}
             }
         }
         if self.follows {
@@ -1169,6 +1208,7 @@ impl Scene {
             rig_lists: self.rigs.iter().map(|r| (r.parts.clone(), r.bones.clone(), r.kind, r.prepared, r.rigged)).collect(),
             bone_kinds: self.bones.iter().map(|b| (b.kind, b.source)).collect(),
             bone_pivots: self.bones.iter().map(|b| b.pivot).collect(),
+            objects: self.bones.iter().map(|b| (b.object.clone(), b.on)).collect(),
             skinned_order: self.skinned_order.clone(),
             rig_files: self.rigs.iter().map(|r| (r.source_file.clone(), r.model.clone(), r.shirt.clone(), r.pants.clone())).collect(),
             attachments: self.attachments.clone(),
@@ -1237,6 +1277,9 @@ impl Scene {
         }
         for (id, bone) in self.bones.iter_mut().enumerate() {
             bone.pivot = state.bone_pivots.get(id).copied().flatten();
+        }
+        for (bone, (object, on)) in self.bones.iter_mut().zip(&state.objects) {
+            (bone.object, bone.on) = (object.clone(), *on);
         }
         for (bone, (kind, source)) in self.bones.iter_mut().zip(&state.bone_kinds) {
             (bone.kind, bone.source) = (*kind, *source);
@@ -1351,6 +1394,11 @@ impl Scene {
             b.parent = b.parent.map(|x| x + bo);
             b.children.iter_mut().for_each(|c| *c += bo);
             b.on = b.on.map(|x| x + po);
+            b.part = b.part.map(|x| x + po);
+            if let Some(object) = b.object.as_mut().filter(|o| o.ends.iter().any(Option::is_some)) {
+                let object = Arc::make_mut(object);
+                object.ends = object.ends.map(|e| e.map(|x| x + bo));
+            }
             match &mut b.link {
                 BoneLink::Joint { part0, part1, .. } => {
                     *part0 += po;
@@ -1364,7 +1412,7 @@ impl Scene {
                     *parent_part = parent_part.map(|x| x + po);
                     *parent_bone = parent_bone.map(|x| x + bo);
                 }
-                BoneLink::Free { .. } => {}
+                BoneLink::Free { follow, .. } => *follow = follow.map(|x| x + bo),
             }
         }
         let fo = self.folders.len();
@@ -1394,6 +1442,7 @@ impl Scene {
             .extend(other.part_order.into_iter().map(|x| x + po));
         self.skinned_order
             .extend(other.skinned_order.into_iter().map(|x| x + bo));
+        self.free_order.extend(other.free_order.into_iter().map(|x| x + bo));
     }
 
     /// Works out where each drawn bone ends. Runs once, on the rest pose.

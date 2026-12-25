@@ -6,63 +6,226 @@
 //! names it in `Bone::on`, and one belonging to an object follows that object's bone.
 
 use glam::Vec3;
+use rbx_dom_weak::Instance;
+use rbx_types::{Color3, NumberRange, Variant, Vector2, Vector3};
 use serde::{Deserialize, Serialize};
+use ustr::ustr;
 
 use crate::math::Xf;
 use crate::scene::{BoneId, BoneKind, BoneLink, PartId, RigId, Scene};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Prop {
     Transparency,
+    // Lights and effects.
+    Enabled,
+    Brightness,
+    Color,
+    // Lights.
+    Range,
+    Angle,
+    Shadows,
+    // Effects.
+    LightEmission,
+    LightInfluence,
+    ZOffset,
+    TextureLength,
+    TextureSpeed,
+    TimeScale,
+    // Particle emitters.
+    /// How many particles come out at once, on the very frame its key is on.
+    Emit,
+    Rate,
+    Lifetime,
+    Speed,
+    SpreadAngle,
+    Acceleration,
+    Drag,
+    Rotation,
+    RotSpeed,
+    VelocityInheritance,
+    // Beams.
+    Width0,
+    Width1,
+    CurveSize0,
+    CurveSize1,
+    // Trails, where Lifetime is a single number.
+    TrailLifetime,
+    MinLength,
+    MaxLength,
 }
 
 /// What a setting's numbers are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Holds {
+    /// One number. Without a top it's typed or dragged, as a slider needs one.
     Number { min: f32, max: f32, suffix: &'static str },
+    /// The least and the most of a Roblox NumberRange, or the two of a Vector2.
+    Pair { min: f32, max: f32, suffix: &'static str },
+    Vector,
+    Color,
+    Switch,
+    /// A whole number of things.
+    Count,
 }
+
+const NO_END: f32 = f32::INFINITY;
 
 impl Prop {
     pub fn label(self) -> &'static str {
         match self {
             Prop::Transparency => "Transparency",
+            Prop::Enabled => "Enabled",
+            Prop::Brightness => "Brightness",
+            Prop::Color => "Color",
+            Prop::Range => "Range",
+            Prop::Angle => "Angle",
+            Prop::Shadows => "Shadows",
+            Prop::LightEmission => "Light Emission",
+            Prop::LightInfluence => "Light Influence",
+            Prop::ZOffset => "Z Offset",
+            Prop::TextureLength => "Texture Length",
+            Prop::TextureSpeed => "Texture Speed",
+            Prop::TimeScale => "Time Scale",
+            Prop::Emit => "Burst",
+            Prop::Rate => "Rate",
+            Prop::Lifetime | Prop::TrailLifetime => "Lifetime",
+            Prop::Speed => "Speed",
+            Prop::SpreadAngle => "Spread Angle",
+            Prop::Acceleration => "Acceleration",
+            Prop::Drag => "Drag",
+            Prop::Rotation => "Rotation",
+            Prop::RotSpeed => "Rotation Speed",
+            Prop::VelocityInheritance => "Inherit Velocity",
+            Prop::Width0 => "Width 0",
+            Prop::Width1 => "Width 1",
+            Prop::CurveSize0 => "Curve Size 0",
+            Prop::CurveSize1 => "Curve Size 1",
+            Prop::MinLength => "Min Length",
+            Prop::MaxLength => "Max Length",
+        }
+    }
+
+    /// What Roblox calls it.
+    pub fn roblox(self) -> &'static str {
+        match self {
+            Prop::LightEmission => "LightEmission",
+            Prop::LightInfluence => "LightInfluence",
+            Prop::ZOffset => "ZOffset",
+            Prop::TextureLength => "TextureLength",
+            Prop::TextureSpeed => "TextureSpeed",
+            Prop::TimeScale => "TimeScale",
+            Prop::Emit => "EmitCount",
+            Prop::SpreadAngle => "SpreadAngle",
+            Prop::RotSpeed => "RotSpeed",
+            Prop::VelocityInheritance => "VelocityInheritance",
+            Prop::Width0 => "Width0",
+            Prop::Width1 => "Width1",
+            Prop::CurveSize0 => "CurveSize0",
+            Prop::CurveSize1 => "CurveSize1",
+            Prop::MinLength => "MinLength",
+            Prop::MaxLength => "MaxLength",
+            _ => self.label(),
         }
     }
 
     pub fn holds(self) -> Holds {
+        let from = |min, max, suffix| Holds::Number { min, max, suffix };
         match self {
-            Prop::Transparency => Holds::Number { min: 0.0, max: 1.0, suffix: "" },
+            Prop::Transparency | Prop::LightInfluence | Prop::LightEmission => from(0.0, 1.0, ""),
+            Prop::TimeScale | Prop::VelocityInheritance => from(0.0, 1.0, ""),
+            Prop::Angle => from(0.0, 180.0, "\u{b0}"),
+            Prop::Range => from(0.0, crate::accustomed::MOST_RANGE, ""),
+            Prop::Brightness | Prop::Rate | Prop::TextureLength | Prop::Width0 | Prop::Width1 | Prop::MinLength | Prop::MaxLength => from(0.0, NO_END, ""),
+            Prop::TrailLifetime => from(0.01, 20.0, " s"),
+            Prop::ZOffset | Prop::TextureSpeed | Prop::Drag | Prop::CurveSize0 | Prop::CurveSize1 => from(-NO_END, NO_END, ""),
+            Prop::Lifetime => Holds::Pair { min: 0.0, max: 20.0, suffix: " s" },
+            Prop::Speed => Holds::Pair { min: -NO_END, max: NO_END, suffix: "" },
+            Prop::Rotation | Prop::RotSpeed => Holds::Pair { min: -NO_END, max: NO_END, suffix: "\u{b0}" },
+            Prop::SpreadAngle => Holds::Pair { min: -180.0, max: 180.0, suffix: "\u{b0}" },
+            Prop::Acceleration => Holds::Vector,
+            Prop::Color => Holds::Color,
+            Prop::Enabled | Prop::Shadows => Holds::Switch,
+            Prop::Emit => Holds::Count,
         }
     }
 
     /// How many numbers it is.
     pub fn width(self) -> usize {
         match self.holds() {
-            Holds::Number { .. } => 1,
+            Holds::Number { .. } | Holds::Switch | Holds::Count => 1,
+            Holds::Pair { .. } => 2,
+            Holds::Vector | Holds::Color => 3,
         }
     }
 
     pub fn channel_name(self, channel: usize) -> &'static str {
-        match self.holds() {
-            Holds::Number { .. } if channel == 0 => self.label(),
-            Holds::Number { .. } => "",
-        }
+        let names: &[&'static str] = match self.holds() {
+            Holds::Number { .. } | Holds::Switch | Holds::Count => return if channel == 0 { self.label() } else { "" },
+            Holds::Pair { .. } if self == Prop::SpreadAngle => &["X", "Y"],
+            Holds::Pair { .. } => &["Min", "Max"],
+            Holds::Vector => &["X", "Y", "Z"],
+            Holds::Color => &["Red", "Green", "Blue"],
+        };
+        names.get(channel).copied().unwrap_or("")
     }
 
     /// Whether it's in studs, so it grows with what it's on.
     pub fn is_length(self) -> bool {
-        match self {
-            Prop::Transparency => false,
-        }
+        use Prop::*;
+        matches!(self, Range | Speed | Acceleration | Width0 | Width1 | CurveSize0 | CurveSize1 | MinLength | MaxLength | ZOffset)
+    }
+
+    /// Whether it holds from each key to the next, since there's nothing between on and off.
+    pub fn steps(self) -> bool {
+        matches!(self.holds(), Holds::Switch | Holds::Count)
     }
 
     /// Kept to what Roblox takes, since a curve can swing past its keys.
     pub fn within(self, numbers: Vec3) -> Vec3 {
         match self.holds() {
             Holds::Number { min, max, .. } => Vec3::X * numbers.x.clamp(min, max),
+            Holds::Pair { min, max, .. } => Vec3::new(numbers.x.clamp(min, max), numbers.y.clamp(min, max), 0.0),
+            Holds::Vector => numbers,
+            Holds::Color => numbers.clamp(Vec3::ZERO, Vec3::ONE),
+            Holds::Switch => Vec3::X * if numbers.x > 0.5 { 1.0 } else { 0.0 },
+            Holds::Count => Vec3::X * numbers.x.round().clamp(0.0, MOST_AT_ONCE),
+        }
+    }
+
+    /// Reads it off a Roblox instance.
+    pub fn read(self, inst: &Instance) -> Option<Vec3> {
+        let numbers = match inst.properties.get(&ustr(self.roblox()))? {
+            Variant::Float32(v) => Vec3::X * *v,
+            Variant::Float64(v) => Vec3::X * *v as f32,
+            Variant::Bool(on) => Vec3::X * if *on { 1.0 } else { 0.0 },
+            Variant::NumberRange(r) => Vec3::new(r.min, r.max, 0.0),
+            Variant::Vector2(v) => Vec3::new(v.x, v.y, 0.0),
+            Variant::Vector3(v) => Vec3::new(v.x, v.y, v.z),
+            Variant::Color3(c) => Vec3::new(c.r, c.g, c.b),
+            Variant::Color3uint8(c) => Vec3::new(c.r as f32, c.g as f32, c.b as f32) / 255.0,
+            _ => return None,
+        };
+        numbers.is_finite().then(|| self.within(numbers))
+    }
+
+    /// The Roblox value for these numbers.
+    pub fn write(self, numbers: Vec3) -> Variant {
+        let n = self.within(numbers);
+        match self.holds() {
+            Holds::Number { .. } => Variant::Float32(n.x),
+            Holds::Pair { .. } if self == Prop::SpreadAngle => Variant::Vector2(Vector2::new(n.x, n.y)),
+            Holds::Pair { .. } => Variant::NumberRange(NumberRange::new(n.x.min(n.y), n.x.max(n.y))),
+            Holds::Vector => Variant::Vector3(Vector3::new(n.x, n.y, n.z)),
+            Holds::Color => Variant::Color3(Color3::new(n.x, n.y, n.z)),
+            Holds::Switch => Variant::Bool(n.x > 0.5),
+            Holds::Count => Variant::Float64(f64::from(n.x)),
         }
     }
 }
+
+/// The most particles one burst can have, as many as an emitter ever shows.
+const MOST_AT_ONCE: f32 = 1000.0;
 
 /// What a transparency is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

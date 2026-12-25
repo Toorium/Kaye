@@ -153,8 +153,13 @@ pub fn replace(scene: &mut Scene, animation: &mut Animation, rig: RigId, mut fil
                 let local = if parent_part.is_none() && parent_bone.is_none() { place * local } else { local };
                 BoneLink::Skinned { parent_part: parent_part.map(part_of), parent_bone: parent_bone.map(bone_of), local }
             }
-            free @ BoneLink::Free { .. } => free,
+            BoneLink::Free { rest, follow } => BoneLink::Free { rest, follow: follow.map(bone_of) },
         };
+        bone.on = bone.on.map(part_of);
+        if let Some(object) = bone.object.as_mut().filter(|o| o.ends.iter().any(Option::is_some)) {
+            let object = std::sync::Arc::make_mut(object);
+            object.ends = object.ends.map(|e| e.map(bone_of));
+        }
         added.push((bone_of(*new), bone));
     }
     // New ones go on the end in the order their ids were given.
@@ -171,6 +176,8 @@ pub fn replace(scene: &mut Scene, animation: &mut Animation, rig: RigId, mut fil
     scene.part_order.extend(file.part_order.iter().filter_map(|p| part_ids[*p]));
     scene.skinned_order.retain(|b| !old_bones.contains(b));
     scene.skinned_order.extend(file.skinned_order.iter().filter_map(|b| bone_ids[*b]));
+    let placed: std::collections::HashSet<BoneId> = scene.free_order.iter().copied().collect();
+    scene.free_order.extend(file.free_order.iter().filter_map(|b| bone_ids[*b]).filter(|b| !placed.contains(b)));
     for mut attachment in std::mem::take(&mut file.attachments) {
         if let Some(part) = part_ids[attachment.part] {
             attachment.part = part;

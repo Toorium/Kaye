@@ -13,6 +13,7 @@ use rbx_dom_weak::{Instance, WeakDom};
 use rbx_types::{Ref, Variant};
 use ustr::ustr;
 
+use crate::instances::{self, Holder};
 use crate::materials::Material;
 use crate::math::Xf;
 use crate::scene::*;
@@ -98,8 +99,10 @@ pub fn import_dom(dom: &WeakDom, file_name: &str) -> Result<Imported, String> {
             collect_sequence(dom, r, None, &mut out);
         }
     }
-    if out.scene.parts.is_empty() && out.sequences.is_empty() {
-        return Err("The file opened, but it has no parts or rigs in it.".into());
+    let loose: Vec<Ref> = descendants(dom, dom.root().children()).into_iter().filter(|r| !in_a_rig.contains(r)).collect();
+    let loose = instances::adopt_loose(&mut out.scene, dom, &loose);
+    if out.scene.parts.is_empty() && out.sequences.is_empty() && !loose {
+        return Err("The file opened, but it has no parts, rigs or effects in it.".into());
     }
     out.scene.evaluate();
     out.scene.compute_tails();
@@ -189,7 +192,7 @@ fn vec3_prop(inst: &Instance, name: &str) -> Option<Vec3> {
     }
 }
 
-fn ref_prop(inst: &Instance, name: &str) -> Option<Ref> {
+pub(crate) fn ref_prop(inst: &Instance, name: &str) -> Option<Ref> {
     match prop(inst, name)? {
         Variant::Ref(r) if r.is_some() => Some(*r),
         _ => None,
@@ -409,7 +412,7 @@ fn build_rig(dom: &WeakDom, group: &Group, file_name: &str) -> (Scene, Vec<Strin
             // be impossible to click here.
             locked: false,
             decals,
-            lights: crate::accustomed::Light::of_part(dom, inst),
+            lights: Vec::new(),
             surface_appearance,
             file_parent: None,
             faded: None,
@@ -511,6 +514,10 @@ fn build_rig(dom: &WeakDom, group: &Group, file_name: &str) -> (Scene, Vec<Strin
         scale: 1.0,
     });
     crate::rigging::prepare(&mut scene, 0);
+    let bones = refs.iter().filter(|r| dom.get_by_ref(**r).is_some_and(|i| i.class == "Bone"));
+    let bones: HashMap<Ref, BoneId> = bones.copied().zip((0..scene.bones.len()).filter(|b| scene.bones[*b].kind == BoneKind::Skinned)).collect();
+    let into = |r: Ref| part_ids.get(&r).map(|p| Holder::Part(*p)).or_else(|| bones.get(&r).map(|b| Holder::Bone(*b)));
+    instances::adopt(&mut scene, 0, dom, &refs, into);
     (scene, warnings)
 }
 

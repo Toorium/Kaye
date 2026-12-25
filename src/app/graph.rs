@@ -147,6 +147,7 @@ pub(super) fn channel_color(channel: usize) -> Color32 {
 fn value_name(app: &KayeApp, bone: BoneId) -> Option<&'static str> {
     match app.scene.bones[bone].kind {
         BoneKind::Camera => Some("Field of View"),
+        BoneKind::Instance(_) => None,
         BoneKind::IkTarget | BoneKind::LookTarget | BoneKind::Shake | BoneKind::Dial => Some("Influence"),
         BoneKind::Effect(effect) => effect.settings().iter().find(|s| s.channel == VALUE_CHANNEL).map(|s| s.name),
         _ => app.scene.modifiers.iter().any(|m| m.influence_bone() == Some(bone)).then_some("Influence"),

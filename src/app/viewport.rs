@@ -297,6 +297,9 @@ fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Fr
         paint_ik_controls(app, &painter, rect);
     }
     paint_attachments(app, &painter, rect);
+    if app.mode == Mode::Animation {
+        super::objects::paint(app, &painter, rect);
+    }
     super::skinning::paint_over(app, &painter, rect);
     paint_camera_frame(app, &painter, rect);
     paint_point(app, &painter, rect, mouse);
@@ -440,7 +443,7 @@ fn gizmo_view(app: &KayeApp, rect: Rect) -> Option<GizmoView<'_>> {
             size: app.settings.viewport.gizmo_size,
         });
     }
-    let selected = app.selected_bone().filter(|b| !app.scene.bones[*b].kind.is_hidden())?;
+    let selected = app.selected_bone().filter(|b| !app.scene.bones[*b].kind.is_hidden() && !crate::instances::is_fixed(&app.scene, *b))?;
     // Nothing done by hand can show on a bone that IK fully decides. A bone at the
     // end of a chain hands its handles to its target instead.
     if modifiers::locked_by_ik(&app.scene, selected) {
@@ -754,12 +757,13 @@ fn bones_in_box(app: &KayeApp, rect: Rect, area: Rect) -> Vec<BoneId> {
     let on_screen = |p: Vec3| to_screen(p).is_some_and(|s| area.contains(s));
     if app.view.show_bones {
         return (0..scene.bones.len())
-            .filter(|id| scene.bone_is_visible(*id) && scene.bones[*id].kind != BoneKind::Camera && !modifiers::control_is_idle(scene, *id))
+            .filter(|id| scene.bone_is_visible(*id) && !matches!(scene.bones[*id].kind, BoneKind::Camera | BoneKind::Instance(_)) && !modifiers::control_is_idle(scene, *id))
             .filter(|id| {
                 let bone = &scene.bones[*id];
                 let (head, tail) = (bone.head(), bone.tail());
                 (0..=8).any(|i| on_screen(head.lerp(tail, i as f32 / 8.0)))
             })
+            .chain(super::objects::placed_icons(app, rect).into_iter().filter(|(_, _, at)| area.contains(*at)).map(|(id, ..)| id))
             .collect();
     }
     let mut bones: Vec<BoneId> = (0..scene.parts.len())
@@ -782,12 +786,17 @@ pub fn pick(app: &KayeApp, rect: Rect, mouse: Pos2) -> Selection {
             return Selection::Rig(rig);
         }
     }
+    if let Some(id) = super::objects::pick(app, rect, mouse) {
+        return Selection::Bone(id);
+    }
     for id in 0..scene.bones.len() {
         let kind = scene.bones[id].kind;
         let shown = match kind {
             BoneKind::Camera => app.camera.through.is_none() || app.active_camera() != Some(id),
             // Clicked on its part, like anything else solid.
             BoneKind::Shape => false,
+            // By its icon.
+            BoneKind::Instance(_) => false,
             // Hidden while its IK is off, so a click can't land on something unseen.
             _ => app.view.show_bones && !modifiers::control_is_idle(scene, id),
         };
@@ -1935,15 +1944,12 @@ fn accustomed_style(app: &KayeApp) -> SceneStyle {
     }
 }
 
-/// Every light in a part that shows, for Accustomed.
+/// Every light that shows, for Accustomed.
 fn part_lights(app: &KayeApp, around: Vec3) -> Vec<crate::accustomed::Placed> {
     if app.settings.viewport.shading != Shading::Accustomed {
         return Vec::new();
     }
-    let scene = &app.scene;
-    let shown = scene.parts.iter().enumerate().filter(|(id, p)| !p.lights.is_empty() && scene.part_is_visible(*id));
-    let lights: Vec<_> = shown.flat_map(|(_, p)| p.lights.iter().map(|l| l.placed(p.world, p.size))).collect();
-    crate::accustomed::nearest(lights, around)
+    crate::accustomed::nearest(crate::instances::lights(&app.scene), around)
 }
 
 /// About where what a view shows is.
@@ -2245,7 +2251,8 @@ pub fn bone_menu(app: &mut KayeApp, ui: &mut Ui) {
     if let Some(camera) = selected.filter(|b| app.scene.bones[*b].kind == BoneKind::Camera) {
         camera_menu(app, ui, camera);
     }
-    if let Some(shape) = selected.filter(|b| app.scene.bones[*b].kind == BoneKind::Shape) {
+    super::objects::menu(app, ui);
+    if let Some(shape) = selected.filter(|b| matches!(app.scene.bones[*b].kind, BoneKind::Shape | BoneKind::Instance(_))) {
         if ui.button("Delete").clicked() {
             app.delete_object(shape);
             ui.close();

@@ -439,7 +439,7 @@ fn limb_above(scene: &Scene, bone: BoneId) -> Vec<BoneId> {
     let mut limb = Vec::new();
     let mut at = scene.bones[bone].parent;
     while let Some(b) = at {
-        if scene.bones[b].children.iter().filter(|c| !scene.bones[**c].removed).count() != 1 {
+        if limb_children(scene, b).len() != 1 {
             break;
         }
         limb.push(b);
@@ -448,20 +448,35 @@ fn limb_above(scene: &Scene, bone: BoneId) -> Vec<BoneId> {
     limb
 }
 
-fn live_children(scene: &Scene, bone: BoneId) -> Vec<BoneId> {
-    scene.bones[bone].children.iter().copied().filter(|c| !scene.bones[*c].removed).collect()
+fn is_called(scene: &Scene, bone: BoneId, words: &[&str]) -> bool {
+    let name = scene.bones[bone].name.to_lowercase();
+    words.iter().any(|word| name.contains(word))
+}
+
+/// What a limb goes on to from this bone. A bone that only shares out a twist, which game
+/// rigs have along their arms and legs, isn't somewhere it goes.
+fn limb_children(scene: &Scene, bone: BoneId) -> Vec<BoneId> {
+    let live = |bone: BoneId| scene.bones[bone].children.iter().copied().filter(|c| !scene.bones[*c].removed);
+    live(bone).filter(|c| !(is_called(scene, *c, &["twist", "roll"]) && live(*c).next().is_none())).collect()
+}
+
+/// The bones a limb's IK bends to begin with. A collarbone only takes the arm along, and one
+/// that bent with it would lift the whole shoulder in place of the elbow.
+fn limb_to_bend(scene: &Scene, tip: BoneId) -> Vec<BoneId> {
+    let mut limb = limb_above(scene, tip);
+    if limb.len() > 2 && limb.last().is_some_and(|b| is_called(scene, *b, &["shoulder", "clavicle", "collar"])) {
+        limb.pop();
+    }
+    limb
 }
 
 /// The end of the limb a bone is part of, which is where its IK goes: the foot for a thigh.
 /// A bone that other limbs hang from, such as the torso, is its own end.
 pub fn limb_tip(scene: &Scene, bone: BoneId) -> BoneId {
     // Toes and fingertips hang past where a leg or arm ends.
-    let ends = |b: BoneId| {
-        let name = scene.bones[b].name.to_lowercase();
-        ["ankle", "foot", "wrist", "hand"].iter().any(|end| name.contains(end))
-    };
+    let ends = |b: BoneId| is_called(scene, b, &["ankle", "foot", "wrist", "hand"]);
     let mut at = bone;
-    while let ([next], false) = (live_children(scene, at).as_slice(), ends(at)) {
+    while let ([next], false) = (limb_children(scene, at).as_slice(), ends(at)) {
         at = *next;
     }
     at
@@ -550,18 +565,50 @@ fn bend_space(scene: &Scene, root: BoneId, ik: &Ik) -> Quat {
     }
 }
 
-/// For limbs built straight, legs bend forward and arms bend back. Which is which
-/// comes from height, so it works on rigs with unfamiliar names. Characters face -Z,
-/// as in Roblox, relative to the part the rig stands on.
-fn default_bend(scene: &Scene, root: BoneId) -> Vec3 {
-    let bone = &scene.bones[root];
-    let rig = &scene.rigs[bone.rig];
-    let standing_on = rig.parts.iter().find(|p| scene.parts[**p].drive == Drive::Root);
-    let turn = standing_on.map_or(Quat::IDENTITY, |p| scene.parts[*p].world.rot);
-    let middle = scene.bounds(Some(bone.rig)).map_or(bone.head().y, |(min, max)| (min.y + max.y) * 0.5);
-    let forward = turn * Vec3::NEG_Z;
-    let world = if bone.head().y < middle { forward } else { -forward };
+/// For limbs built straight, legs bend forward and arms bend back.
+fn default_bend(scene: &Scene, tip: BoneId, end: IkEnd, chain: &[BoneId]) -> Vec3 {
+    let bone = &scene.bones[chain[0]];
+    let forward = facing(scene, bone.rig);
+    let world = if is_leg(scene, tip, end, chain) { forward } else { -forward };
     bone.base.rot.inverse() * world
+}
+
+/// Whether a limb is a leg. Its names say, and on a rig with unfamiliar ones, it's a leg when
+/// it reaches the floor. The top alone can't tell: a person's hips are right at the middle.
+fn is_leg(scene: &Scene, tip: BoneId, end: IkEnd, chain: &[BoneId]) -> bool {
+    let called = |words: &[&str]| chain.iter().chain([&tip]).any(|b| is_called(scene, *b, words));
+    match (called(&["leg", "thigh", "knee", "calf", "shin", "ankle", "foot"]), called(&["arm", "elbow", "wrist", "hand", "front", "fore"])) {
+        (true, false) => return true,
+        (false, true) => return false,
+        _ => {}
+    }
+    let top = scene.bones[chain[0]].head().y;
+    let Some((min, max)) = scene.bounds(Some(scene.bones[tip].rig)) else {
+        return false;
+    };
+    let share = |y: f32| (y - min.y) / (max.y - min.y).max(1e-6);
+    share(top) < 0.5 || (share(top) < 0.6 && share(limb_end(scene, tip, end).y) < 0.25)
+}
+
+/// The way a rig faces. Roblox's face -Z from the part they stand on, but ones from other
+/// programs can be built facing anywhere, and their right side says where.
+fn facing(scene: &Scene, rig: RigId) -> Vec3 {
+    let rot = crate::posing::rig_space(scene, rig).rot;
+    let forward = rot * Vec3::NEG_Z;
+    if !scene.rigs[rig].bones.iter().any(|b| matches!(scene.bones[*b].link, BoneLink::Skinned { .. })) {
+        return forward;
+    }
+    let bones = scene.joints(rig);
+    let is_right = |name: &str| name.to_lowercase().contains("right") || name.ends_with(['R', 'r']) && !name.to_lowercase().contains("left");
+    let mut right = Vec3::ZERO;
+    for bone in bones.iter().filter(|b| is_right(&scene.bones[**b].name)) {
+        let Some(name) = mirrored_name(&scene.bones[*bone].name) else { continue };
+        if let Some(other) = bones.iter().find(|b| scene.bones[**b].name == name) {
+            right += scene.bones[*bone].head() - scene.bones[*other].head();
+        }
+    }
+    let up = rot * Vec3::Y;
+    up.cross(right).try_normalize().unwrap_or(forward)
 }
 
 /// The way a chain is already bent, by posing or by how the rig is built. R15 arms
@@ -609,7 +656,7 @@ pub fn add_ik(scene: &mut Scene, tip: BoneId) -> BoneId {
     if shakes(scene) {
         return steadily(scene, |scene| add_ik(scene, tip));
     }
-    let limb = limb_above(scene, tip);
+    let limb = limb_to_bend(scene, tip);
     let (end, chain) = if limb.is_empty() { (IkEnd::Tip, 1) } else { (IkEnd::Joint, limb.len()) };
     let rest = Xf::new(scene.bones[tip].frame.rot, effector(scene, tip, end));
     let (name, rig) = (format!("{} IK", scene.bones[tip].name), scene.bones[tip].rig);
@@ -637,7 +684,7 @@ pub fn add_ik(scene: &mut Scene, tip: BoneId) -> BoneId {
         ik.bend = match current_bend(scene, tip, &ik, &bones) {
             Some(world) => frame.inverse() * world,
             // How it's built rather than how it's posed, since the body may have turned.
-            None => default_bend(&scene.at_rest(), root),
+            None => default_bend(&scene.at_rest(), tip, end, &bones),
         };
         let mut joints: Vec<Vec3> = bones.iter().map(|b| scene.bones[*b].head()).collect();
         joints.push(limb_end(scene, tip, end));
@@ -1080,7 +1127,7 @@ pub fn setup_of(scene: &Scene, rig: RigId) -> Setup {
         .bones
         .iter()
         .map(|b| (*b, &scene.bones[*b]))
-        .filter(|(_, b)| b.kind.is_control() && !b.removed)
+        .filter(|(_, b)| b.kind.comes_with_a_modifier() && !b.removed)
         .map(|(id, b)| (id, b.link))
         .collect();
     Setup { modifiers, controls }
@@ -1091,12 +1138,12 @@ pub fn setup_of(scene: &Scene, rig: RigId) -> Setup {
 /// bone that's gone.
 pub fn use_setup(scene: &mut Scene, rig: RigId, setup: &Setup) {
     for id in scene.rigs[rig].bones.clone() {
-        if scene.bones[id].kind.is_control() {
+        if scene.bones[id].kind.comes_with_a_modifier() {
             scene.bones[id].removed = true;
         }
     }
     for (id, link) in &setup.controls {
-        if let Some(bone) = scene.bones.get_mut(*id).filter(|b| b.rig == rig && b.kind.is_control()) {
+        if let Some(bone) = scene.bones.get_mut(*id).filter(|b| b.rig == rig && b.kind.comes_with_a_modifier()) {
             bone.removed = false;
             bone.link = *link;
         }
@@ -1143,6 +1190,8 @@ fn bones_below(scene: &Scene, bone: BoneId, into: &mut Vec<BoneId>) {
 pub fn delete_bones(scene: &mut Scene, bones: &[BoneId]) -> Vec<BoneId> {
     let mut gone = Vec::new();
     for &bone in bones {
+        // An effect's rows in the timeline stand for the effect.
+        let bone = crate::instances::owner(scene, bone).filter(|o| crate::instances::kind_of(scene, *o).is_some_and(|k| k.is_effect())).unwrap_or(bone);
         // Lighting stays, as it does in Studio.
         if scene.bones[bone].removed || scene.bones[bone].kind.is_lighting() {
             continue;
@@ -1202,14 +1251,8 @@ pub fn delete_bones(scene: &mut Scene, bones: &[BoneId]) -> Vec<BoneId> {
             _ => {}
         }
     }
-    // A deleted shape's settings go with it.
-    for id in 0..scene.bones.len() {
-        let bone = &scene.bones[id];
-        if !bone.removed && matches!(bone.kind, BoneKind::Setting(_)) && bone.on.is_some_and(|part| scene.part_is_removed(part)) {
-            scene.bones[id].removed = true;
-            gone.push(id);
-        }
-    }
+    // Its settings go with it, and what's in it.
+    crate::instances::sweep(scene, &mut gone);
     // A camera or shape is its one bone, so with that gone, so is its rig.
     let rigs: Vec<RigId> = gone.iter().map(|b| scene.bones[*b].rig).collect();
     for rig in rigs {
@@ -1269,8 +1312,10 @@ pub fn delete_part(scene: &mut Scene, part: PartId) -> Vec<BoneId> {
             crate::rigging::prepare(scene, rig);
             scene.parts[part].removed = true;
             scene.rigs[rig].rigged = true;
+            let mut gone = Vec::new();
+            crate::instances::sweep(scene, &mut gone);
             scene.evaluate();
-            Vec::new()
+            gone
         }
         Drive::Root => {
             let others = scene.rigs[rig].parts.iter().any(|p| *p != part && matches!(scene.parts[*p].drive, Drive::Root) && !scene.part_is_removed(*p));
@@ -1592,7 +1637,7 @@ pub fn owner_of(scene: &Scene, mut bone: BoneId) -> BoneId {
     match scene.bones[bone].kind {
         BoneKind::Effect(_) => return crate::camera_effects::camera_of(scene, bone).unwrap_or(bone),
         BoneKind::LightSetting(_) => return crate::lighting::object(scene).unwrap_or(bone),
-        BoneKind::Setting(_) => return scene.bones[bone].on.and_then(|part| scene.part_owner(part)).unwrap_or(bone),
+        BoneKind::Setting(_) => return crate::instances::owner(scene, bone).or_else(|| scene.part_owner(scene.bones[bone].on?)).unwrap_or(bone),
         _ => {}
     }
     for _ in 0..3 {

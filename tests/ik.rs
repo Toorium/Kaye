@@ -646,3 +646,88 @@ fn an_r6_limb_never_jumps_wherever_its_end_goes() {
         }
     }
 }
+
+/// The knees and elbows of a rig from another program, each with IK that has pulled its end
+/// part of the way to its top. Says how far each went toward `forward`.
+fn folds(s: &Scene, forward: Vec3) -> Vec<(String, f32)> {
+    let mut out = Vec::new();
+    for tip in modifiers::limb_tips(s, 0) {
+        let mut s = s.clone();
+        let target = modifiers::add_ik(&mut s, tip);
+        let chain = modifiers::chain_of(&s, tip, &ik_at(&s, 0));
+        assert_eq!(chain.len(), 2, "{} bends more than its two long bones", s.bones[tip].name);
+        let top = s.bones[chain[0]].head();
+        let end = s.bones[tip].head();
+        s.set_bone_frame(target, Xf::new(s.bones[target].frame.rot, end.lerp(top, 0.35)));
+        let middle = top.lerp(s.bones[tip].head(), 0.5);
+        out.push((s.bones[tip].name.clone(), (s.bones[chain[1]].head() - middle).dot(forward)));
+    }
+    out
+}
+
+/// A person from another program, whose limbs are built nearly straight.
+fn soldier() -> Scene {
+    use kaye::scene::{Bone, BoneLink};
+    let mut s = rig("models/man.glb");
+    s.at_rest.0 = true;
+    for id in kaye::skeleton::bones(&s, 0) {
+        s.bones[id].removed = true;
+        s.rigs[0].bones.retain(|b| *b != id);
+        s.skinned_order.retain(|b| *b != id);
+    }
+    let mut made: Vec<(String, BoneId, Vec3)> = Vec::new();
+    let mut add = |s: &mut Scene, name: &str, parent: Option<&str>, at: Vec3| {
+        let above = parent.map(|p| made.iter().find(|m| m.0 == p).unwrap().clone());
+        let local = Xf::new(Quat::IDENTITY, at - above.as_ref().map_or(Vec3::ZERO, |a| a.2));
+        let parent = above.map(|a| a.1);
+        let id = s.bones.len();
+        let mut bone = Bone::new(name.to_string(), BoneKind::Skinned, BoneLink::Skinned { parent_part: None, parent_bone: parent, local }, parent);
+        bone.rig = 0;
+        s.bones.push(bone);
+        s.rigs[0].bones.push(id);
+        s.skinned_order.push(id);
+        if let Some(parent) = parent {
+            s.bones[parent].children.push(id);
+        }
+        made.push((name.to_string(), id, at));
+    };
+    // The hips are a hair over the middle, which is how people are.
+    let (low, high) = s.bounds(Some(0)).unwrap();
+    let up = |share: f32| low.y + (high.y - low.y) * share;
+    add(&mut s, "Hips", None, Vec3::new(0.0, up(0.53), 0.0));
+    add(&mut s, "Spine", Some("Hips"), Vec3::new(0.0, up(0.7), 0.0));
+    for (side, x) in [("Left", -1.0), ("Right", 1.0)] {
+        for (name, parent, at) in [
+            ("Shoulder", "Spine", Vec3::new(0.1, up(0.8), 0.0)),
+            ("Arm", "Shoulder", Vec3::new(0.5, up(0.8), 0.0)),
+            ("ForeArm", "Arm", Vec3::new(0.8, up(0.66), 0.0)),
+            ("Hand", "ForeArm", Vec3::new(1.1, up(0.52), 0.0)),
+            ("UpLeg", "Hips", Vec3::new(0.3, up(0.51), 0.0)),
+            ("LegTwist", "UpLeg", Vec3::new(0.3, up(0.4), 0.0)),
+            ("Leg", "UpLeg", Vec3::new(0.3, up(0.27), 0.0)),
+            ("Foot", "Leg", Vec3::new(0.3, up(0.05), 0.0)),
+        ] {
+            let parent = if ["Spine", "Hips"].contains(&parent) { parent.to_string() } else { format!("{side}{parent}") };
+            add(&mut s, &format!("{side}{name}"), Some(&parent), at * Vec3::new(x, 1.0, 1.0));
+        }
+    }
+    s.evaluate();
+    s
+}
+
+#[test]
+fn knees_go_forward_and_elbows_back_on_rigs_from_other_programs() {
+    let mut s = soldier();
+    let check = |s: &Scene, forward: Vec3| {
+        let folds = folds(s, forward);
+        assert_eq!(folds.len(), 4);
+        for (name, went) in folds {
+            assert!(if name.contains("Foot") { went > 0.2 } else { went < -0.1 }, "{name} went {went}");
+        }
+    };
+    check(&s, Vec3::NEG_Z);
+    // Built facing the other way, its left is where its right was.
+    let names: Vec<Option<String>> = s.bones.iter().map(|b| posing::mirrored_name(&b.name)).collect();
+    s.bones.iter_mut().zip(names).filter_map(|(b, n)| Some((b, n?))).for_each(|(b, n)| b.name = n);
+    check(&s, Vec3::Z);
+}

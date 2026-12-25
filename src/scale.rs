@@ -77,7 +77,7 @@ fn feet(scene: &Scene, rig: RigId) -> Vec3 {
 
 /// Whether what a bone keeps in its position is a distance.
 fn grows(kind: BoneKind) -> bool {
-    !matches!(kind, BoneKind::Setting(prop) if !prop.is_length())
+    !matches!(kind, BoneKind::Setting(prop) if !prop.is_length()) && !matches!(kind, BoneKind::LightSetting(_))
 }
 
 fn grow(xf: &mut Xf, by: f32) {
@@ -183,6 +183,9 @@ pub fn scale_rig(scene: &mut Scene, animation: &mut Animation, rig: RigId, by: f
         }
         bone.tail_local *= by;
         bone.pivot = bone.pivot.map(|at| at * by);
+        if let Some(object) = &mut bone.object {
+            std::sync::Arc::make_mut(object).grow(by);
+        }
     }
     for attachment in &mut scene.attachments {
         if scene.parts[attachment.part].rig == rig {

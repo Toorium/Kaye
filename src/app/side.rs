@@ -1,6 +1,8 @@
 //! The column down the right side: the Workspace on top, which lists everything in the scene,
 //! and Properties and Modifiers under it, laid out like Roblox Studio.
 
+mod objects;
+
 use egui::{Align2, CentralPanel, DragValue, Frame, Label, Margin, Panel, Rect, RichText, ScrollArea, Sense, Slider, SliderClamping, Stroke, TextEdit, Ui, Vec2, collapsing_header::CollapsingState, vec2};
 use glam::{EulerRot, Quat, Vec3};
 
@@ -106,7 +108,8 @@ fn flatten(app: &KayeApp) -> Vec<Row> {
             rows.push(lighting_row(app));
         }
         for (id, b) in scene.bones.iter().enumerate() {
-            if !b.removed && !b.kind.is_lighting() && b.name.to_lowercase().contains(&filter) {
+            let own_row = crate::instances::owner(scene, id).is_none();
+            if !b.removed && own_row && !b.kind.is_lighting() && b.name.to_lowercase().contains(&filter) {
                 rows.push(Row { depth: 0, kind: RowKind::Bone(id), key: None, expandable: false, rig: Some(b.rig) });
             }
         }
@@ -167,9 +170,10 @@ fn push_rig(app: &KayeApp, rig_id: RigId, depth: usize, rows: &mut Vec<Row>) {
     if rig.kind.is_single() {
         if let Some(&object) = rig.bones.first().filter(|b| !app.scene.bones[**b].removed) {
             let has_root = rig.kind == RigKind::Camera;
+            let inside: Vec<BoneId> = rig.bones.iter().copied().skip(1).filter(|b| is_listed(app, *b) && instance_parent(app, *b) == Some(object)).collect();
             // What its Look At and its path have to move.
             let controls: Vec<BoneId> = rig.bones.iter().copied().filter(|b| app.scene.bones[*b].kind.is_control() && !app.scene.bones[*b].kind.is_hidden() && !app.scene.bones[*b].removed).collect();
-            let key = (has_root || onion || !controls.is_empty()).then_some(RowKey::Bone(object));
+            let key = (has_root || onion || !controls.is_empty() || !inside.is_empty()).then_some(RowKey::Bone(object));
             rows.push(Row { depth, kind: RowKind::Bone(object), key, expandable: key.is_some(), rig: Some(rig_id) });
             if key.is_some_and(|key| !app.collapsed.contains(&key)) {
                 if onion {
@@ -179,6 +183,8 @@ fn push_rig(app: &KayeApp, rig_id: RigId, depth: usize, rows: &mut Vec<Row>) {
                     rows.push(Row { depth: depth + 1, kind: RowKind::Root(rig_id), key: None, expandable: false, rig: Some(rig_id) });
                 }
                 rows.extend(controls.into_iter().map(|b| Row { depth: depth + 1, kind: RowKind::Bone(b), key: None, expandable: false, rig: Some(rig_id) }));
+                let held = held_in(app, rig_id);
+                inside.into_iter().for_each(|b| push_instance(app, b, depth + 1, rig_id, &held, rows));
             }
         }
         return;
@@ -191,13 +197,15 @@ fn push_rig(app: &KayeApp, rig_id: RigId, depth: usize, rows: &mut Vec<Row>) {
     if onion {
         rows.push(Row { depth: depth + 1, kind: RowKind::Onion(rig_id), key: None, expandable: false, rig: Some(rig_id) });
     }
+    let held = held_in(app, rig_id);
     for &b in &rig.bones {
         // A Shake's control is only for its keys, and what shakes says so on its own row.
         let bone = &app.scene.bones[b];
-        if bone.parent.is_none() && !bone.removed && !bone.kind.is_hidden() {
-            push_bone(app, b, depth + 1, rig_id, rows);
+        if bone.parent.is_none() && !bone.removed && !bone.kind.is_hidden() && !matches!(bone.kind, BoneKind::Instance(_)) {
+            push_bone(app, b, depth + 1, rig_id, &held, rows);
         }
     }
+    held.get(&None).into_iter().flatten().for_each(|b| push_instance(app, *b, depth + 1, rig_id, &held, rows));
     // Collapsed by default: the bones are what people are here for.
     let parts_key = RowKey::Parts(rig_id);
     rows.push(Row { depth: depth + 1, kind: RowKind::PartsFolder, key: Some(parts_key), expandable: true, rig: Some(rig_id) });
@@ -208,14 +216,47 @@ fn push_rig(app: &KayeApp, rig_id: RigId, depth: usize, rows: &mut Vec<Row>) {
     }
 }
 
-fn push_bone(app: &KayeApp, bone: BoneId, depth: usize, rig: RigId, rows: &mut Vec<Row>) {
+fn is_listed(app: &KayeApp, bone: BoneId) -> bool {
+    matches!(app.scene.bones[bone].kind, BoneKind::Instance(_)) && !app.scene.bones[bone].removed
+}
+
+/// The row a light, an effect or an Attachment is listed under: what it's in, or the bone that
+/// moves the part it's in.
+fn instance_parent(app: &KayeApp, bone: BoneId) -> Option<BoneId> {
+    match crate::instances::holder(&app.scene, bone)? {
+        crate::instances::Holder::Bone(b) => Some(b),
+        crate::instances::Holder::Part(p) => app.scene.part_owner(p),
+    }
+}
+
+type HeldIn = std::collections::HashMap<Option<BoneId>, Vec<BoneId>>;
+
+fn held_in(app: &KayeApp, rig: RigId) -> HeldIn {
+    let mut held = HeldIn::new();
+    for &b in app.scene.rigs[rig].bones.iter().filter(|b| is_listed(app, **b)) {
+        held.entry(instance_parent(app, b)).or_default().push(b);
+    }
+    held
+}
+
+fn push_instance(app: &KayeApp, bone: BoneId, depth: usize, rig: RigId, held: &HeldIn, rows: &mut Vec<Row>) {
+    let inside = held.get(&Some(bone));
+    let key = inside.map(|_| RowKey::Bone(bone));
+    rows.push(Row { depth, kind: RowKind::Bone(bone), key, expandable: key.is_some(), rig: Some(rig) });
+    if key.is_some_and(|key| !app.collapsed.contains(&key)) {
+        inside.into_iter().flatten().for_each(|b| push_instance(app, *b, depth + 1, rig, held, rows));
+    }
+}
+
+fn push_bone(app: &KayeApp, bone: BoneId, depth: usize, rig: RigId, held: &HeldIn, rows: &mut Vec<Row>) {
     let key = RowKey::Bone(bone);
     let live = |c: &&BoneId| !app.scene.bones[**c].removed;
     let children = &app.scene.bones[bone].children;
-    rows.push(Row { depth, kind: RowKind::Bone(bone), key: Some(key), expandable: children.iter().any(|c| live(&c)), rig: Some(rig) });
+    rows.push(Row { depth, kind: RowKind::Bone(bone), key: Some(key), expandable: children.iter().any(|c| live(&c)) || held.contains_key(&Some(bone)), rig: Some(rig) });
     if !app.collapsed.contains(&key) {
+        held.get(&Some(bone)).into_iter().flatten().for_each(|b| push_instance(app, *b, depth + 1, rig, held, rows));
         for &c in children.iter().filter(live) {
-            push_bone(app, c, depth + 1, rig, rows);
+            push_bone(app, c, depth + 1, rig, held, rows);
         }
     }
 }
@@ -317,6 +358,8 @@ fn item_of(app: &KayeApp, row: &Row) -> Option<Item> {
     match row.kind {
         RowKind::Folder(f) => Some(Item::Folder(f)),
         RowKind::Rig(r) => Some(Item::Rig(r)),
+        // What's in an Attachment stays in it.
+        RowKind::Bone(b) if is_listed(app, b) && crate::instances::holder(&app.scene, b).is_some() => None,
         RowKind::Bone(b) if app.scene.rigs[app.scene.bones[b].rig].kind.is_single() => Some(Item::Rig(app.scene.bones[b].rig)),
         _ => None,
     }
@@ -422,6 +465,7 @@ fn row_visible(app: &KayeApp, row: &Row) -> Option<bool> {
         }
         RowKind::Rig(r) => Some(scene.rigs[r].visible),
         RowKind::Part(p) => Some(scene.parts[p].visible),
+        RowKind::Bone(b) if is_listed(app, b) && crate::instances::holder(scene, b).is_some() => None,
         RowKind::Bone(b) if scene.rigs[scene.bones[b].rig].kind.is_single() => Some(scene.rigs[scene.bones[b].rig].visible),
         RowKind::Onion(r) => scene.rigs[r].onion.map(|o| o.shown),
         _ => None,
@@ -664,7 +708,7 @@ fn row_menu(app: &mut KayeApp, ui: &mut Ui, kind: &RowKind) {
                 ui.close();
             }
             if ui.button("Clear Pose").clicked() {
-                let poses = app.scene.rigs[*r].bones.iter().map(|b| (*b, Xf::IDENTITY)).collect();
+                let poses = app.scene.rigs[*r].bones.iter().filter(|b| !matches!(app.scene.bones[**b].kind, BoneKind::Setting(_) | BoneKind::Instance(_))).map(|b| (*b, Xf::IDENTITY)).collect();
                 app.apply_poses("Clear rig pose", poses);
                 ui.close();
             }
@@ -786,6 +830,8 @@ fn new_items(app: &mut KayeApp, ui: &mut Ui, folder: Option<FolderId>) {
             app.add_baseplate_in(folder);
             ui.close();
         }
+        ui.separator();
+        super::objects::new_items(app, ui, folder, None);
     });
 }
 
@@ -855,7 +901,8 @@ fn properties(app: &mut KayeApp, ui: &mut Ui) {
 fn selected_tab(app: &mut KayeApp, ui: &mut Ui) {
     match app.selection {
         Selection::Bone(b) if app.scene.bones[b].kind.is_lighting() => lighting_properties(app, ui),
-        Selection::Bone(b) => bone_properties(app, ui, b),
+        // A setting's row in the timeline shows everything about what it's of.
+        Selection::Bone(b) => bone_properties(app, ui, crate::instances::owner(&app.scene, b).unwrap_or(b)),
         Selection::Part(p) => part_properties(app, ui, p),
         Selection::Rig(r) => rig_properties(app, ui, r),
         Selection::Folder(f) => folder_properties(app, ui, f),
@@ -1129,6 +1176,7 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
     match bone.kind {
         BoneKind::Effect(effect) => return effect_rows(app, ui, id, effect),
         BoneKind::Setting(prop) => return setting_rows(app, ui, id, prop),
+        BoneKind::Instance(kind) if crate::instances::is_fixed(&app.scene, id) => return objects::instance_section(app, ui, id, kind),
         kind if kind.is_hidden() => return value_row(app, ui, id, "Influence", 0.0..=1.0, ""),
         _ => {}
     }
@@ -1182,6 +1230,7 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
         BoneKind::IkTarget => section(ui, "Inverse Kinematics", |ui| value_row(app, ui, id, "Influence", 0.0..=1.0, "")),
         BoneKind::LookTarget => section(ui, "Look At", |ui| value_row(app, ui, id, "Influence", 0.0..=1.0, "")),
         BoneKind::Shape => shape_section(app, ui, id),
+        BoneKind::Instance(kind) => objects::instance_section(app, ui, id, kind),
         BoneKind::IkPole | BoneKind::IkTop | BoneKind::Shake | BoneKind::Dial | BoneKind::Effect(_) | BoneKind::Setting(_) => {}
         _ => {
             let bone = &app.scene.bones[id];
@@ -1437,9 +1486,7 @@ fn fade_row(app: &mut KayeApp, ui: &mut Ui, what: Fades) {
 
 /// One of the settings in `props.rs`, by what it holds.
 fn setting_rows(app: &mut KayeApp, ui: &mut Ui, control: BoneId, prop: Prop) {
-    match prop.holds() {
-        props::Holds::Number { min, max, suffix } => number_row(app, ui, control, 0, prop.label(), min..=max, suffix),
-    }
+    objects::setting_rows(app, ui, control, prop);
 }
 
 /// What can be changed about a spawned shape.

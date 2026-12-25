@@ -2396,7 +2396,8 @@ impl Animation {
                 }
             };
             let own = (scene.bones[*bone].pose, scene.bones[*bone].value);
-            let track = if held { track.held() } else { track };
+            let steps = matches!(scene.bones[*bone].kind, BoneKind::Setting(prop) if prop.steps());
+            let track = if held || steps { track.held() } else { track };
             if let Some((pose, value)) = track.sample_looped(frame, self.smoothing, own, wrap) {
                 scene.bones[*bone].pose = pose;
                 scene.bones[*bone].value = value;
@@ -2456,7 +2457,7 @@ impl Animation {
     /// only goes from the animation playing, since the others keep modifiers of their own.
     pub fn forget_gone(&mut self, scene: &Scene, bone: BoneId) {
         let b = &scene.bones[bone];
-        if self.separate && b.kind.is_control() && !scene.rigs[b.rig].removed {
+        if self.separate && b.kind.comes_with_a_modifier() && !scene.rigs[b.rig].removed {
             self.tracks.remove(&bone);
         } else {
             self.forget_bone(bone);

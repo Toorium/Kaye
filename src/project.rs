@@ -97,7 +97,7 @@ pub fn with_extension(path: PathBuf) -> PathBuf {
 /// The oldest Kaye that can open this, as the number a project carries. Older ones say it was
 /// saved by a newer version, rather than that it's damaged.
 fn version_of(scene: &Scene, animation: &Animation) -> u32 {
-    let newest = |b: BoneKind| matches!(b, BoneKind::Dial | BoneKind::Effect(_) | BoneKind::Setting(_)) || b.is_lighting();
+    let newest = |b: BoneKind| matches!(b, BoneKind::Dial | BoneKind::Effect(_) | BoneKind::Setting(_) | BoneKind::Instance(_)) || b.is_lighting();
     let all = || scene.modifiers.iter().chain(animation.clips.iter().filter_map(|c| c.setup.as_ref()).flat_map(|s| &s.modifiers));
     let newer = |m: &Modifier| match m.kind {
         ModifierKind::Ik(ik) => ik.smooth || ik.planted || ik.top.is_some(),
@@ -159,6 +159,7 @@ fn parse(bytes: &[u8]) -> Result<Project, String> {
     check(&project).map_err(|what| format!("The project is damaged: {what}"))?;
     project.animation.ensure_clips(&project.scene);
     upgrade_heads(&mut project.scene);
+    crate::instances::upgrade_lights(&mut project.scene);
     upgrade_joints(&mut project.scene);
     (0..project.scene.rigs.len()).for_each(|r| crate::rigging::note_bones(&mut project.scene, r));
     upgrade_locks(&project.scene, &mut project.animation);
@@ -369,6 +370,7 @@ fn check(project: &Project) -> Result<(), String> {
         b.parent.map_or(Ok(()), bone)?;
         b.part.map_or(Ok(()), part)?;
         b.on.map_or(Ok(()), part)?;
+        b.object.iter().flat_map(|o| o.ends.iter().flatten()).try_for_each(|e| bone(*e))?;
         match b.link {
             BoneLink::Joint { part0, part1, .. } => {
                 part(part0)?;

@@ -1,9 +1,8 @@
 //! Accustomed's lighting: Roblox's own settings, its sun, and the lights in parts.
 
 use glam::Vec3;
-use kaye::accustomed::{Beam, Lighting, MOST_LIGHTS, Placed, nearest};
+use kaye::accustomed::{Beam, Light, Lighting, MOST_LIGHTS, Placed, nearest};
 use kaye::import::import_bytes;
-use kaye::math::Xf;
 use kaye::scene::Face;
 use rbx_dom_weak::types::{CFrame, Color3, Matrix3, Variant, Vector3};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
@@ -48,13 +47,20 @@ fn lights_in_parts_come_in_and_shine_the_way_they_face() {
     let mut bytes = Vec::new();
     rbx_binary::to_writer(&mut bytes, &dom, dom.root().children()).unwrap();
     let scene = import_bytes(&bytes, "lamp").unwrap().scene;
-    let lights = &scene.parts[0].lights;
-    assert_eq!(lights.len(), 1, "one that's switched off isn't there");
-    assert_eq!(lights[0].beam, Beam::Surface(Face::Top));
-    let placed = lights[0].placed(Xf::IDENTITY, scene.parts[0].size);
-    assert_eq!((placed.pos, placed.dir, placed.spread), (Vec3::Y, Vec3::Y, 3.0));
-    let saved: kaye::scene::Scene = serde_json::from_value(serde_json::to_value(&scene).unwrap()).unwrap();
-    assert_eq!(saved.parts[0].lights, scene.parts[0].lights);
+    let lights = kaye::instances::lights(&scene);
+    assert_eq!(lights.len(), 1, "one that's switched off doesn't shine");
+    assert_eq!((lights[0].pos, lights[0].dir, lights[0].spread), (Vec3::Y, Vec3::Y, 3.0));
+
+    // A project from before lights were objects has them in the part.
+    let mut old = scene.clone();
+    old.bones.clear();
+    (old.rigs[0].bones, old.free_order) = (Vec::new(), Vec::new());
+    old.rigs[0].model = None;
+    old.parts[0].lights = vec![Light { beam: Beam::Surface(Face::Top), color: [1.0; 3], brightness: 1.0, range: 12.0, angle: 90.0, at: None }];
+    kaye::instances::upgrade_lights(&mut old);
+    old.evaluate();
+    assert!(old.parts[0].lights.is_empty());
+    assert_eq!(kaye::instances::lights(&old), lights);
 }
 
 #[test]

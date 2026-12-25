@@ -529,7 +529,21 @@ fn focused_bones(app: &KayeApp) -> Vec<BoneId> {
     // Lighting's own holds nothing to key.
     // A setting only takes up a row with keys on it, or while what it's of is selected.
     let picked = app.selection_bone();
+    let of_picked = |b: BoneId| picked.is_some_and(|p| p == b || crate::modifiers::owner_of(&app.scene, p) == crate::modifiers::owner_of(&app.scene, b));
+    // An effect standing by itself plays along with whatever's being animated.
+    let focused = app.focused_rig();
+    for (rig, details) in app.scene.rigs.iter().enumerate() {
+        if details.kind == crate::scene::RigKind::Object && !details.removed && Some(rig) != focused {
+            bones.extend(app.scene.live_bones(rig));
+        }
+    }
     bones.retain(|b| match app.scene.bones[*b].kind {
+        crate::scene::BoneKind::Instance(_) => app.animation.tracks.contains_key(b) || (picked == Some(*b) && !crate::instances::is_fixed(&app.scene, *b)),
+        // An effect always has the row that says when it plays.
+        crate::scene::BoneKind::Setting(prop) if crate::instances::owner(&app.scene, *b).is_some() => {
+            let effect = crate::instances::owner(&app.scene, *b).and_then(|o| crate::instances::kind_of(&app.scene, o)).is_some_and(|k| k.is_effect());
+            (effect && prop == crate::props::Prop::Enabled) || app.animation.tracks.contains_key(b) || of_picked(*b)
+        }
         crate::scene::BoneKind::Lighting => false,
         crate::scene::BoneKind::Setting(_) => app.animation.tracks.contains_key(b) || picked.is_some_and(|p| p == *b || p == crate::modifiers::owner_of(&app.scene, *b)),
         _ => true,
@@ -1049,7 +1063,8 @@ fn paint_tracks(app: &mut KayeApp, ui: &Ui, layout: &Layout2, bones: &[BoneId]) 
         if !on_screen {
             continue;
         }
-        let selected = app.is_bone_selected(bone);
+        let effect = crate::instances::owner(&app.scene, bone).filter(|_| app.scene.bones[bone].kind == crate::scene::BoneKind::Setting(crate::props::Prop::Enabled));
+        let selected = app.is_bone_selected(bone) || effect.is_some_and(|e| app.is_bone_selected(e));
         if selected {
             row_painter.rect_filled(row_rect(y), 0.0, theme::selected_row());
         } else if shaded {
@@ -1104,6 +1119,7 @@ fn keys_signature(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[Tra
     }
     for bone in bones {
         s.add(app.animation.tracks.get(bone).map_or(0, |t| t.keys.generation()));
+        s.add(app.scene.bones[*bone].kind == crate::scene::BoneKind::Setting(crate::props::Prop::Enabled) && app.scene.bones[*bone].pose.pos.x > 0.5);
     }
     s.add((app.animation.start, app.animation.end));
     s.add_set(app.timeline.selected.iter());
@@ -1206,6 +1222,9 @@ fn key_shapes(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[TrackRo
             TrackRow::Channel(bone, channel) => (bone, Some(channel)),
             TrackRow::Summary | TrackRow::Reference(_) | TrackRow::Sound { .. } | TrackRow::Markers => continue,
         };
+        if channel.is_none() && app.scene.bones[bone].kind == crate::scene::BoneKind::Setting(crate::props::Prop::Enabled) {
+            on_bars(app, layout, bone, y, shapes);
+        }
         let Some(track) = app.animation.tracks.get(&bone) else {
             continue;
         };
@@ -1242,6 +1261,39 @@ fn key_shapes(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[TrackRo
                 }
             }
         }
+    }
+}
+
+/// Where an effect or a light is switched on, as a bar behind its keys.
+fn on_bars(app: &KayeApp, layout: &Layout2, bone: BoneId, y: f32, shapes: &mut Vec<Shape>) {
+    let (start, end) = (app.animation.start as f32, app.animation.end as f32);
+    let mut bar = |from: f32, to: f32| {
+        let (left, right) = (layout.x(from.max(start)).max(layout.area.left()), layout.x(to.min(end)).min(layout.area.right()));
+        if right > left {
+            shapes.push(Shape::rect_filled(Rect::from_min_max(pos2(left, y - 5.0), pos2(right, y + 5.0)), 2.0, theme::modifier_icon().gamma_multiply(0.35)));
+        }
+    };
+    let on = |key: &Key| key.pose.pos.x > 0.5;
+    let Some(track) = app.animation.tracks.get(&bone).filter(|t| !t.keys.is_empty()) else {
+        if app.scene.bones[bone].pose.pos.x > 0.5 {
+            bar(start, end);
+        }
+        return;
+    };
+    // It's as its first key says until then, and as the last one says after.
+    let mut from = on(&track.keys[0]).then_some(start);
+    for key in track.keys.iter() {
+        match (from, on(key)) {
+            (Some(since), false) => {
+                bar(since, key.frame as f32);
+                from = None;
+            }
+            (None, true) => from = Some(key.frame as f32),
+            _ => {}
+        }
+    }
+    if let Some(since) = from {
+        bar(since, end);
     }
 }
 

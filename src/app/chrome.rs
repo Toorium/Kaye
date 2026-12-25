@@ -13,6 +13,7 @@ use super::{KayeApp, Leave, Selection, Tool};
 use crate::camera::ViewPreset;
 use crate::export::{self, Pack};
 use crate::lighting::LightSetting;
+use crate::instances::Kind;
 use crate::props::Prop;
 use crate::scene::{BoneKind, PartShape, RigId};
 use crate::settings::{Action, Shading};
@@ -73,6 +74,9 @@ pub fn bone_icon(kind: BoneKind) -> (Icon, Color32) {
         BoneKind::LightSetting(LightSetting::ClockTime | LightSetting::Latitude) => (Icon::Sun, theme::lighting_icon()),
         BoneKind::Lighting | BoneKind::LightSetting(_) => (Icon::Lighting, theme::lighting_icon()),
         BoneKind::Setting(Prop::Transparency) => (Icon::Transparency, theme::part_icon()),
+        BoneKind::Setting(Prop::Emit) => (Icon::Emitter, theme::modifier_icon()),
+        BoneKind::Setting(_) => (Icon::Dial, theme::text_dim()),
+        BoneKind::Instance(kind) => (super::objects::icon(kind), super::objects::tint(kind)),
         BoneKind::Dial => (Icon::Dial, theme::modifier_icon()),
         BoneKind::Shake => (Icon::Shake, theme::modifier_icon()),
         BoneKind::Shape => (Icon::Part, theme::part_icon()),
@@ -742,7 +746,7 @@ pub fn toolbar(app: &mut KayeApp, ui: &mut Ui) {
     let groups = if app.mode == Mode::Rigging {
         std::iter::once(drag_tools(app)).chain(rig_mode::tools(app)).collect()
     } else {
-        vec![rig_tools(), drag_tools(app), add_tools(app), import_tools(), modifier_tools(app)]
+        vec![rig_tools(), drag_tools(app), add_tools(app), object_tools(), import_tools(), modifier_tools(app)]
     };
     let counts: Vec<usize> = groups.iter().map(Vec::len).collect();
     let room = ui.available_height();
@@ -878,6 +882,17 @@ fn add_tools(app: &KayeApp) -> Vec<ToolButton> {
     }
     tools.push(ToolButton::new(Icon::Baseplate, Some(theme::part_icon()), true, "Baseplate", |app, _| app.add_baseplate()));
     tools
+}
+
+/// Attachments, lights and effects, which go into whatever's selected.
+fn object_tools() -> Vec<ToolButton> {
+    let add = |kind: Kind| {
+        ToolButton::new(super::objects::icon(kind), Some(super::objects::tint(kind)), true, kind.label(), move |app, _| {
+            let into = app.instance_holder();
+            app.add_instance(kind, app.selected_folder(), into);
+        })
+    };
+    Kind::ALL.map(add).into()
 }
 
 fn import_tools() -> Vec<ToolButton> {
