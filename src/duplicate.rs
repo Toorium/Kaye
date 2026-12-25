@@ -173,6 +173,7 @@ impl RigCopy {
                 children: was.children.iter().filter_map(|c| places.bones.get(c).copied()).collect(),
                 link: places.link(id, was.link),
                 part: was.part.and_then(|p| places.parts.get(&p).copied()),
+                on: was.on.and_then(|p| places.parts.get(&p).copied()),
                 ..was.clone()
             });
         }

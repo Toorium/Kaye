@@ -15,6 +15,7 @@ use crate::math::Xf;
 use crate::modifiers::{self, Collides, CopyBone, Ik, IkEnd, Limit, LookAt, Modifier, ModifierKind, Ragdoll, Shake, Spring, Unparent};
 use crate::movers::{self, Does, Mover};
 use crate::onion::{self, OnionMode};
+use crate::props::{self, Fades, Prop};
 use crate::scene::{BoneId, BoneKind, BoneLink, Drive, FolderId, MAX_FOV, PartId, PartShape, RigId, RigKind};
 use crate::settings::{Action, Shading};
 use crate::templates::Template;
@@ -1127,6 +1128,7 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
     title_row(ui, &bone.name, bone.kind.label(), |_| {});
     match bone.kind {
         BoneKind::Effect(effect) => return effect_rows(app, ui, id, effect),
+        BoneKind::Setting(prop) => return setting_rows(app, ui, id, prop),
         kind if kind.is_hidden() => return value_row(app, ui, id, "Influence", 0.0..=1.0, ""),
         _ => {}
     }
@@ -1180,7 +1182,7 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
         BoneKind::IkTarget => section(ui, "Inverse Kinematics", |ui| value_row(app, ui, id, "Influence", 0.0..=1.0, "")),
         BoneKind::LookTarget => section(ui, "Look At", |ui| value_row(app, ui, id, "Influence", 0.0..=1.0, "")),
         BoneKind::Shape => shape_section(app, ui, id),
-        BoneKind::IkPole | BoneKind::IkTop | BoneKind::Shake | BoneKind::Dial | BoneKind::Effect(_) => {}
+        BoneKind::IkPole | BoneKind::IkTop | BoneKind::Shake | BoneKind::Dial | BoneKind::Effect(_) | BoneKind::Setting(_) => {}
         _ => {
             let bone = &app.scene.bones[id];
             let scene = &app.scene;
@@ -1198,6 +1200,11 @@ fn bone_properties(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
                 }
                 BoneLink::Free { .. } => {}
             });
+            // The limb it moves, which is what anyone clicking an arm means.
+            let limb = app.scene.rigs[app.scene.bones[id].rig].parts.iter().copied().find(|p| app.scene.parts[*p].drive == Drive::Bone(id) && !app.scene.part_is_removed(*p));
+            if let Some(limb) = limb {
+                section(ui, "Part", |ui| fade_row(app, ui, Fades::Part(limb)));
+            }
         }
     }
 }
@@ -1402,6 +1409,39 @@ fn settle_number(app: &mut KayeApp, ui: &Ui, control: BoneId) {
     }
 }
 
+/// How see-through a part or a whole rig is. It only gets a control, and so a place on the
+/// timeline, once it's changed or keyed.
+fn fade_row(app: &mut KayeApp, ui: &mut Ui, what: Fades) {
+    let control = props::fade_of(&app.scene, what);
+    let mark = control.map_or(KeyMark::Still, |c| channel_mark(app, c, 0));
+    let mut value = props::fade(&app.scene, what);
+    let (changed, toggle) = line(ui, Prop::Transparency.label(), Some(mark), |ui| {
+        ui.spacing_mut().slider_width = (ui.available_width() - 50.0).max(30.0);
+        theme::sunken(ui);
+        ui.add(Slider::new(&mut value, 0.0..=1.0).max_decimals(2).clamping(SliderClamping::Edits)).changed()
+    });
+    if changed || toggle {
+        // It starts as things already look, so having one is no change of its own to undo.
+        let control = props::add_fade(&mut app.scene, what);
+        if changed {
+            pose_number(app, control, 0, value);
+        }
+        if toggle {
+            app.toggle_channel_key(control, 0);
+        }
+    }
+    if let Some(control) = control {
+        settle_number(app, ui, control);
+    }
+}
+
+/// One of the settings in `props.rs`, by what it holds.
+fn setting_rows(app: &mut KayeApp, ui: &mut Ui, control: BoneId, prop: Prop) {
+    match prop.holds() {
+        props::Holds::Number { min, max, suffix } => number_row(app, ui, control, 0, prop.label(), min..=max, suffix),
+    }
+}
+
 /// What can be changed about a spawned shape.
 fn shape_section(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
     let Some(part) = app.scene.bones[id].part else {
@@ -1434,15 +1474,7 @@ fn shape_section(app: &mut KayeApp, ui: &mut Ui, id: BoneId) {
                 app.touch_rig("Change material", |scene| scene.parts[part].material = material);
             }
         });
-        prop_row(ui, "Transparency", |ui| {
-            let mut transparency = app.scene.parts[part].transparency;
-            ui.spacing_mut().slider_width = (ui.available_width() - 50.0).max(30.0);
-            theme::sunken(ui);
-            // Fully see-through would make it a helper part, which can't be clicked.
-            if ui.add(Slider::new(&mut transparency, 0.0..=0.95).clamping(SliderClamping::Edits).max_decimals(2)).changed() {
-                app.touch_rig("Change shape", |scene| scene.parts[part].transparency = transparency);
-            }
-        });
+        fade_row(app, ui, Fades::Part(part));
         prop_row(ui, "Locked", |ui| {
             let mut locked = app.scene.parts[part].locked;
             let tip = "A locked shape can't be clicked in the 3D view, so clicks pass through it. Pick it in the Workspace instead.";
@@ -1485,8 +1517,8 @@ fn part_properties(app: &mut KayeApp, ui: &mut Ui, id: PartId) {
             }
         }
     });
-    let part = &app.scene.parts[id];
     section(ui, "Part", |ui| {
+        let part = &app.scene.parts[id];
         info(ui, "Material", part.material.label());
         if !part.decals.is_empty() {
             info(ui, "Decals", &part.decals.len().to_string());
@@ -1496,7 +1528,9 @@ fn part_properties(app: &mut KayeApp, ui: &mut Ui, id: PartId) {
             Drive::Bone(b) => info(ui, "Bone", &app.scene.bones[b].name),
             Drive::Rigid { parent, .. } => info(ui, "Welded to", &app.scene.parts[parent].name),
         }
+        fade_row(app, ui, Fades::Part(id));
     });
+    let part = &app.scene.parts[id];
     let missing = part.mesh_asset.as_deref().and_then(crate::rbxmesh::asset_id).is_some_and(|id| app.assets.is_missing_mesh(id));
     section(ui, "Assets", |ui| {
         let mesh = asset_label(part.mesh_asset.as_deref());
@@ -1563,6 +1597,7 @@ fn rig_properties(app: &mut KayeApp, ui: &mut Ui, id: RigId) {
             app.touch_scale(id, scale);
         }
     });
+    section(ui, "Appearance", |ui| fade_row(app, ui, Fades::Rig(id)));
 }
 
 /// Where the whole rig stands. It's an undo step, and it stays out of the animation.

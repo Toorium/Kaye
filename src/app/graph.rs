@@ -160,8 +160,8 @@ pub(super) fn channel_name(app: &KayeApp, bone: BoneId, channel: usize) -> &'sta
     if let BoneKind::LightSetting(setting) = app.scene.bones[bone].kind {
         return if setting.width() == 1 { setting.label() } else { ["Red", "Green", "Blue"].get(channel).copied().unwrap_or("") };
     }
-    if app.scene.bones[bone].kind == BoneKind::Dial && channel == 0 {
-        return "Along Path";
+    if let BoneKind::Setting(prop) = app.scene.bones[bone].kind {
+        return prop.channel_name(channel);
     }
     match CHANNEL_NAMES.get(channel) {
         Some(name) => name,
@@ -175,6 +175,7 @@ pub(super) fn channels(app: &KayeApp, bone: BoneId) -> Vec<usize> {
     match app.scene.bones[bone].kind {
         BoneKind::Effect(effect) => effect.settings().iter().map(|s| s.channel).collect(),
         BoneKind::LightSetting(setting) => (0..setting.width()).collect(),
+        BoneKind::Setting(prop) => (0..prop.width()).collect(),
         BoneKind::Lighting => Vec::new(),
         BoneKind::Shake | BoneKind::Dial => vec![VALUE_CHANNEL],
         _ => (0..if value_name(app, bone).is_some() { CHANNELS } else { VALUE_CHANNEL }).collect(),

@@ -65,6 +65,7 @@ icons! {
     Dial => "sliders-horizontal",
     Effect => "aperture",
     Sun => "sun",
+    Transparency => "transparency",
     Lighting => "lighting",
     Target => "target",
     Close => "x",

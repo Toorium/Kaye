@@ -106,6 +106,9 @@ pub struct Part {
     /// A plain texture on a body part has the clothes drawn over it.
     #[serde(default)]
     pub surface_appearance: bool,
+    /// How see-through its controls have it on the frame showing, see `props.rs`.
+    #[serde(skip)]
+    pub(crate) faded: Option<f32>,
     /// What held it in the file, noted when its rig was first readied for rigging, so an
     /// export knows which of the file's joints a rigging change replaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,7 +188,12 @@ impl Part {
 
     /// Fully transparent parts such as HumanoidRootPart are helpers, not visuals.
     pub fn is_helper(&self) -> bool {
-        self.transparency >= 0.999
+        self.transparency >= 0.999 && self.see_through() >= 0.999
+    }
+
+    /// How see-through it is on the frame that's showing.
+    pub fn see_through(&self) -> f32 {
+        self.faded.unwrap_or(self.transparency)
     }
 
     /// Whether its faces are flat sides of its box, which is where decals can go.
@@ -268,6 +276,8 @@ pub enum BoneKind {
     Lighting,
     /// One of Lighting's settings, in its position.
     LightSetting(crate::lighting::LightSetting),
+    /// One setting of a part, a rig or an object, in its position. See `props.rs`.
+    Setting(crate::props::Prop),
     /// A shape spawned in Kaye. The bone moves it, and `Bone::part` is what it moves.
     Shape,
 }
@@ -288,6 +298,7 @@ impl BoneKind {
             BoneKind::Dial => "Modifier",
             BoneKind::Effect(_) => "Camera Effect",
             BoneKind::Lighting | BoneKind::LightSetting(_) => "Lighting",
+            BoneKind::Setting(prop) => prop.label(),
             BoneKind::Shape => "Shape",
         }
     }
@@ -307,7 +318,7 @@ impl BoneKind {
 
     /// A control that's only there for its numbers, so there's nothing of it to see or move.
     pub fn is_hidden(self) -> bool {
-        matches!(self, BoneKind::Shake | BoneKind::Dial | BoneKind::Effect(_)) || self.is_lighting()
+        matches!(self, BoneKind::Shake | BoneKind::Dial | BoneKind::Effect(_) | BoneKind::Setting(_)) || self.is_lighting()
     }
 }
 
@@ -376,6 +387,9 @@ pub struct Bone {
     /// The part this bone carries around, for a spawned shape.
     #[serde(default)]
     pub part: Option<PartId>,
+    /// The part a setting is of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<PartId>,
     /// The joint instance it came from, as its place among everything in the rig's model in
     /// order. None for a joint made in Kaye. See `rigging.rs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -408,6 +422,7 @@ impl Bone {
             shake: Xf::IDENTITY,
             rebased: false,
             part: None,
+            on: None,
             source: None,
             pivot: None,
         }
@@ -757,6 +772,7 @@ impl Scene {
             self.place_all();
         }
         modifiers::solve(self);
+        crate::props::fade_parts(self);
     }
 
     /// Works out every world transform from `Bone::solved`.
@@ -1024,6 +1040,7 @@ impl Scene {
             lights: Vec::new(),
             surface_appearance: false,
             file_parent: None,
+            faded: None,
         });
         id
     }
@@ -1262,7 +1279,7 @@ impl Scene {
 
     pub fn part_is_visible(&self, part: PartId) -> bool {
         let p = &self.parts[part];
-        p.visible && self.rigs[p.rig].visible && !p.is_helper() && !self.part_is_removed(part)
+        p.visible && self.rigs[p.rig].visible && !p.is_helper() && p.see_through() < 0.999 && !self.part_is_removed(part)
     }
 
     /// How many parts are still in the scene. A deleted part stays in the list.
@@ -1333,6 +1350,7 @@ impl Scene {
             b.rig += ro;
             b.parent = b.parent.map(|x| x + bo);
             b.children.iter_mut().for_each(|c| *c += bo);
+            b.on = b.on.map(|x| x + po);
             match &mut b.link {
                 BoneLink::Joint { part0, part1, .. } => {
                     *part0 += po;

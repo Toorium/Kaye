@@ -527,7 +527,13 @@ fn track_rows(app: &KayeApp, bones: &[BoneId]) -> Vec<TrackRow> {
 fn focused_bones(app: &KayeApp) -> Vec<BoneId> {
     let mut bones = app.focused_rig().map_or_else(Vec::new, |r| app.scene.live_bones(r));
     // Lighting's own holds nothing to key.
-    bones.retain(|b| app.scene.bones[*b].kind != crate::scene::BoneKind::Lighting);
+    // A setting only takes up a row with keys on it, or while what it's of is selected.
+    let picked = app.selection_bone();
+    bones.retain(|b| match app.scene.bones[*b].kind {
+        crate::scene::BoneKind::Lighting => false,
+        crate::scene::BoneKind::Setting(_) => app.animation.tracks.contains_key(b) || picked.is_some_and(|p| p == *b || p == crate::modifiers::owner_of(&app.scene, *b)),
+        _ => true,
+    });
     bones
 }
 

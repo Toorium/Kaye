@@ -1140,7 +1140,7 @@ fn part_items(app: &KayeApp, part_look: PartLook) -> PartDraws {
             let rgb = if shown { p.color } else { clay };
             // Materials and decals are part of how a file really looks, so they follow Part Colors too.
             let surface = if shown { material_surface(app, p.material, &mut draws) } else { Surface::PLAIN };
-            let transparency = if shown { p.transparency.max(p.material.least_transparency()) } else { p.transparency };
+            let transparency = if shown { p.see_through().max(p.material.least_transparency()) } else { p.see_through() };
             let edge = if plain {
                 plain_edge
             } else if is_parent {
@@ -1290,11 +1290,19 @@ fn add_decals(app: &KayeApp, p: &Part, parts: &mut Vec<DrawItem>, draws: &mut Pa
             mesh: MeshKind::Decal,
             texture: Some(id),
             model: world * local,
-            color: linear_color(decal.color, (1.0 - decal.transparency).clamp(0.0, 1.0)),
+            color: linear_color(decal.color, decal_alpha(p, decal)),
             edge: Vec4::ZERO,
             surface: Surface { finish: Finish::Decal, uv_scale, uv_offset, ..Surface::PLAIN },
         });
     }
+}
+
+/// How solid a decal is. One fades out along with its part when the part is given a transparency
+/// in Kaye, or a face would be left hanging in the air. A part's own in the file leaves it alone, as
+/// in Roblox.
+fn decal_alpha(p: &Part, decal: &crate::scene::Decal) -> f32 {
+    let left = if p.transparency < 0.999 { ((1.0 - p.see_through()) / (1.0 - p.transparency)).clamp(0.0, 1.0) } else { 1.0 };
+    (1.0 - decal.transparency).clamp(0.0, 1.0) * left
 }
 
 /// The picture a decal shows, handed to the renderer, if it has arrived and can be seen.
@@ -1316,7 +1324,7 @@ fn decal_picture(app: &KayeApp, decal: &crate::scene::Decal, draws: &mut PartDra
 fn add_mesh_decals(app: &KayeApp, p: &Part, mesh: MeshKind, model: Mat4, parts: &mut Vec<DrawItem>, draws: &mut PartDraws) {
     for decal in p.shown_decals().filter(|d| d.tiling.is_none()) {
         if let Some(id) = decal_picture(app, decal, draws) {
-            let color = linear_color(decal.color, (1.0 - decal.transparency).clamp(0.0, 1.0));
+            let color = linear_color(decal.color, decal_alpha(p, decal));
             parts.push(DrawItem { mesh, texture: Some(id), model, color, edge: Vec4::ZERO, surface: Surface { finish: Finish::Decal, ..Surface::PLAIN } });
         }
     }
@@ -1374,7 +1382,7 @@ fn add_ghosts(app: &KayeApp, draws: &mut PartDraws) {
             if !scene.part_is_visible(id) {
                 continue;
             }
-            let color = tint.extend(alpha * (1.0 - p.transparency));
+            let color = tint.extend(alpha * (1.0 - p.see_through()));
             if let Some((asset, mesh)) = part_mesh(app, p) {
                 if !draws.meshes.iter().any(|(m, _)| *m == asset) {
                     draws.meshes.push((asset, mesh.clone()));

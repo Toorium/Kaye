@@ -97,7 +97,7 @@ pub fn with_extension(path: PathBuf) -> PathBuf {
 /// The oldest Kaye that can open this, as the number a project carries. Older ones say it was
 /// saved by a newer version, rather than that it's damaged.
 fn version_of(scene: &Scene, animation: &Animation) -> u32 {
-    let newest = |b: BoneKind| matches!(b, BoneKind::Dial | BoneKind::Effect(_)) || b.is_lighting();
+    let newest = |b: BoneKind| matches!(b, BoneKind::Dial | BoneKind::Effect(_) | BoneKind::Setting(_)) || b.is_lighting();
     let all = || scene.modifiers.iter().chain(animation.clips.iter().filter_map(|c| c.setup.as_ref()).flat_map(|s| &s.modifiers));
     let newer = |m: &Modifier| match m.kind {
         ModifierKind::Ik(ik) => ik.smooth || ik.planted || ik.top.is_some(),
@@ -368,6 +368,7 @@ fn check(project: &Project) -> Result<(), String> {
         rig(b.rig)?;
         b.parent.map_or(Ok(()), bone)?;
         b.part.map_or(Ok(()), part)?;
+        b.on.map_or(Ok(()), part)?;
         match b.link {
             BoneLink::Joint { part0, part1, .. } => {
                 part(part0)?;

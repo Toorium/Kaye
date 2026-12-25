@@ -412,6 +412,7 @@ fn build_rig(dom: &WeakDom, group: &Group, file_name: &str) -> (Scene, Vec<Strin
             lights: crate::accustomed::Light::of_part(dom, inst),
             surface_appearance,
             file_parent: None,
+            faded: None,
         });
     }
 

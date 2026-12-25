@@ -20,7 +20,7 @@ const OBJECT: &str = "The name of a rig, shape, camera or folder, as get_scene l
 const SMALLEST: f32 = 0.05;
 const BIGGEST: f32 = 2048.0;
 /// Fully see-through would make a shape a helper part, which can't be clicked.
-const MOST_TRANSPARENT: f32 = 0.95;
+const MOST_TRANSPARENT: f32 = 1.0;
 
 pub(super) fn specs() -> Vec<Spec> {
     let vec3 = |description: &str| json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": description });
@@ -34,7 +34,7 @@ pub(super) fn specs() -> Vec<Spec> {
             "size": vec3("A shape's size in studs, from 0.05 to 2048 on each side."),
             "color": { "description": "A shape's color, as [r, g, b] from 0 to 255 or as \"#rrggbb\"." },
             "material": { "type": "string", "description": "A shape's Roblox material, such as Plastic, Wood, Metal, Neon or Glass." },
-            "transparency": { "type": "number", "description": "How see-through a shape is, from 0 to 0.95." },
+            "transparency": { "type": "number", "description": "How see-through a shape is, from 0 to 1." },
             "locked": { "type": "boolean", "description": "A locked shape can't be clicked in the 3D view, as in Studio." },
             "visible": { "type": "boolean", "description": "Shows or hides it, as its eye in the Workspace does. Hiding a folder hides what's in it." },
             "follows": { "type": "string", "description": "A bone for a shape or camera to move with, such as \"Head\", or \"Rig/Head\" when two rigs have one. \"world\" lets go of it. It stays where it is now." },
@@ -394,6 +394,7 @@ fn change(ws: &mut Workspace, object: Object, c: &Changes) -> Result<Vec<String>
         return Ok(said);
     };
     if let Some(part) = ws.scene.bones[bone].part {
+        let mut fade = None;
         let p = &mut ws.scene.parts[part];
         if let Some(size) = c.size {
             p.size = size;
@@ -408,12 +409,15 @@ fn change(ws: &mut Workspace, object: Object, c: &Changes) -> Result<Vec<String>
             said.push(format!("made of {}", material.label()));
         }
         if let Some(transparency) = c.transparency {
-            p.transparency = transparency;
+            fade = Some(transparency);
             said.push(format!("{} see-through", round(transparency)));
         }
         if let Some(locked) = c.locked {
             p.locked = locked;
             said.push(if locked { "locked" } else { "unlocked" }.to_string());
+        }
+        if let Some(fade) = fade {
+            crate::props::set_fade(&mut ws.scene, crate::props::Fades::Part(part), fade);
         }
     }
     if let Some(follow) = c.follows {
@@ -564,7 +568,7 @@ fn get_object(ws: &mut Workspace, args: &Args) -> Result<String, String> {
                         entry["size"] = point(p.size);
                         entry["color"] = rgb(p.color);
                         entry["material"] = json!(p.material.label());
-                        entry["transparency"] = json!(round(p.transparency));
+                        entry["transparency"] = json!(round(p.see_through()));
                         entry["locked"] = json!(p.locked);
                     }
                     entry["keys"] = keys_of(ws, bone);

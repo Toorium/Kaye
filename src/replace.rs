@@ -5,7 +5,7 @@
 use crate::animation::Animation;
 use crate::math::Xf;
 use crate::modifiers;
-use crate::scene::{BOX_CORNERS, Bone, BoneId, BoneLink, Drive, PartId, RigId, Scene, free_name};
+use crate::scene::{BOX_CORNERS, Bone, BoneId, BoneKind, BoneLink, Drive, PartId, RigId, Scene, free_name};
 
 /// How far apart two rigs' feet have to end up before the new one is lifted or lowered.
 const LEVEL: f32 = 0.02;
@@ -66,7 +66,7 @@ pub fn replace(scene: &mut Scene, animation: &mut Animation, rig: RigId, mut fil
     let Some(from) = from else {
         return Err("There's no rig in that file.".to_string());
     };
-    let (pairs, missing) = shared(scene, rig, &file, from);
+    let (pairs, mut missing) = shared(scene, rig, &file, from);
     if pairs.len() <= missing.len() {
         return Err(format!("{} has different bones, so it can't take over {}'s animation.", file.rigs[from].name, scene.rigs[rig].name));
     }
@@ -109,6 +109,16 @@ pub fn replace(scene: &mut Scene, animation: &mut Animation, rig: RigId, mut fil
     }
     for attachment in scene.attachments.iter_mut().filter(|a| scene.parts[a.part].rig == rig) {
         attachment.removed = true;
+    }
+    // A part that's gone can't be see-through, and one with its name in the new rig takes over.
+    for bone in scene.rigs[rig].bones.clone() {
+        if let Some(on) = scene.bones[bone].on {
+            let name = &scene.parts[on].name;
+            match file.rigs[from].parts.iter().find(|p| file.parts[**p].name == *name) {
+                Some(new) => scene.bones[bone].on = part_ids[*new],
+                None => missing.push(bone),
+            }
+        }
     }
     // Loose, so taking these out leaves the new rig alone.
     for old in &missing {
@@ -182,7 +192,7 @@ pub fn replace(scene: &mut Scene, animation: &mut Animation, rig: RigId, mut fil
 
     scene.meshes.append(&mut file.meshes);
     scene.pictures.append(&mut file.pictures);
-    let names = missing.iter().map(|b| scene.bones[*b].name.clone()).collect();
+    let names = missing.iter().filter(|b| !matches!(scene.bones[**b].kind, BoneKind::Setting(_))).map(|b| scene.bones[*b].name.clone()).collect();
     for gone in modifiers::delete_bones(scene, &missing) {
         animation.forget_gone(scene, gone);
     }

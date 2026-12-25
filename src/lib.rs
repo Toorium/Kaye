@@ -35,6 +35,7 @@ pub mod onion;
 pub mod plugins;
 pub mod posing;
 pub mod project;
+pub mod props;
 pub mod livesync;
 pub mod login;
 pub mod publish;

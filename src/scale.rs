@@ -13,7 +13,7 @@ use ustr::ustr;
 use crate::animation::{Animation, Track};
 use crate::math::Xf;
 use crate::modifiers::{Modifier, ModifierKind};
-use crate::scene::{BOX_CORNERS, BoneId, BoneLink, Drive, MeshFit, Part, PartId, RigId, RigKind, Scene};
+use crate::scene::{BOX_CORNERS, BoneId, BoneKind, BoneLink, Drive, MeshFit, Part, PartId, RigId, RigKind, Scene};
 
 /// How far one change can go, so a slip of the mouse can't lose a rig.
 pub const LEAST: f32 = 0.01;
@@ -75,6 +75,11 @@ fn feet(scene: &Scene, rig: RigId) -> Vec3 {
     Vec3::new(at.x, corners.fold(f32::INFINITY, f32::min), at.z)
 }
 
+/// Whether what a bone keeps in its position is a distance.
+fn grows(kind: BoneKind) -> bool {
+    !matches!(kind, BoneKind::Setting(prop) if !prop.is_length())
+}
+
 fn grow(xf: &mut Xf, by: f32) {
     xf.pos *= by;
 }
@@ -122,6 +127,7 @@ pub fn scale_rig(scene: &mut Scene, animation: &mut Animation, rig: RigId, by: f
     let middle = feet(scene, rig);
     let about = |xf: Xf| Xf::new(xf.rot, middle + (xf.pos - middle) * by);
     let ours: Vec<bool> = scene.bones.iter().map(|b| b.rig == rig).collect();
+    let keys_grow: Vec<bool> = scene.bones.iter().map(|b| b.rig == rig && grows(b.kind)).collect();
     let grown_link = |link: BoneLink| match link {
         BoneLink::Joint { part0, part1, mut c0, mut c1 } => {
             grow(&mut c0, by);
@@ -172,7 +178,9 @@ pub fn scale_rig(scene: &mut Scene, animation: &mut Animation, rig: RigId, by: f
     }
     for bone in scene.bones.iter_mut().filter(|b| b.rig == rig) {
         bone.link = grown_link(bone.link);
-        grow(&mut bone.pose, by);
+        if grows(bone.kind) {
+            grow(&mut bone.pose, by);
+        }
         bone.tail_local *= by;
         bone.pivot = bone.pivot.map(|at| at * by);
     }
@@ -183,11 +191,11 @@ pub fn scale_rig(scene: &mut Scene, animation: &mut Animation, rig: RigId, by: f
     }
     scene.modifiers.iter_mut().for_each(grow_modifier);
 
-    for (_, track) in animation.tracks.iter_mut().filter(|(bone, _)| ours[**bone]) {
+    for (_, track) in animation.tracks.iter_mut().filter(|(bone, _)| keys_grow[**bone]) {
         grow_track(track, by);
     }
     for clip in &mut animation.clips {
-        for (_, track) in clip.tracks.iter_mut().filter(|(bone, _)| ours[**bone]) {
+        for (_, track) in clip.tracks.iter_mut().filter(|(bone, _)| keys_grow[**bone]) {
             grow_track(track, by);
         }
         if let Some(setup) = &mut clip.setup {

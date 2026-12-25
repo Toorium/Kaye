@@ -1202,6 +1202,14 @@ pub fn delete_bones(scene: &mut Scene, bones: &[BoneId]) -> Vec<BoneId> {
             _ => {}
         }
     }
+    // A deleted shape's settings go with it.
+    for id in 0..scene.bones.len() {
+        let bone = &scene.bones[id];
+        if !bone.removed && matches!(bone.kind, BoneKind::Setting(_)) && bone.on.is_some_and(|part| scene.part_is_removed(part)) {
+            scene.bones[id].removed = true;
+            gone.push(id);
+        }
+    }
     // A camera or shape is its one bone, so with that gone, so is its rig.
     let rigs: Vec<RigId> = gone.iter().map(|b| scene.bones[*b].rig).collect();
     for rig in rigs {
@@ -1584,6 +1592,7 @@ pub fn owner_of(scene: &Scene, mut bone: BoneId) -> BoneId {
     match scene.bones[bone].kind {
         BoneKind::Effect(_) => return crate::camera_effects::camera_of(scene, bone).unwrap_or(bone),
         BoneKind::LightSetting(_) => return crate::lighting::object(scene).unwrap_or(bone),
+        BoneKind::Setting(_) => return scene.bones[bone].on.and_then(|part| scene.part_owner(part)).unwrap_or(bone),
         _ => {}
     }
     for _ in 0..3 {

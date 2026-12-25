@@ -13,6 +13,7 @@ use super::{KayeApp, Leave, Selection, Tool};
 use crate::camera::ViewPreset;
 use crate::export::{self, Pack};
 use crate::lighting::LightSetting;
+use crate::props::Prop;
 use crate::scene::{BoneKind, PartShape, RigId};
 use crate::settings::{Action, Shading};
 use crate::templates::Template;
@@ -71,6 +72,7 @@ pub fn bone_icon(kind: BoneKind) -> (Icon, Color32) {
         BoneKind::Effect(_) => (Icon::Effect, theme::camera_icon()),
         BoneKind::LightSetting(LightSetting::ClockTime | LightSetting::Latitude) => (Icon::Sun, theme::lighting_icon()),
         BoneKind::Lighting | BoneKind::LightSetting(_) => (Icon::Lighting, theme::lighting_icon()),
+        BoneKind::Setting(Prop::Transparency) => (Icon::Transparency, theme::part_icon()),
         BoneKind::Dial => (Icon::Dial, theme::modifier_icon()),
         BoneKind::Shake => (Icon::Shake, theme::modifier_icon()),
         BoneKind::Shape => (Icon::Part, theme::part_icon()),
