@@ -434,8 +434,9 @@ fn move_constraint_end(dom: &mut WeakDom, constraint: Ref, slot: &str, old: Ref,
 /// Writes a rig's rigging into its model, read again from `Rig::model`: every part where it
 /// stands at rest, each joint's parts and offsets, joints and attachments added or deleted in
 /// Kaye, and parts deleted. A file's other joint that held a part now held another way, such
-/// as a weld replaced by a new Motor6D, goes too, so the two don't fight.
-pub fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId) -> Result<(), String> {
+/// as a weld replaced by a new Motor6D, goes too, so the two don't fight. Returns where each
+/// Bone ended up.
+pub fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId) -> Result<std::collections::HashMap<BoneId, Ref>, String> {
     use rbx_dom_weak::InstanceBuilder;
     use rbx_dom_weak::types::{Variant, Vector3};
     use ustr::ustr;
@@ -640,5 +641,5 @@ pub fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId) -> Result<(), St
             dom.destroy(r);
         }
     }
-    Ok(())
+    Ok(placed)
 }

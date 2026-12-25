@@ -85,11 +85,16 @@ impl KayeApp {
             let mut into = into;
             if kind.has_ends() {
                 if ends.len() < 2 {
-                    // Between two new ones: side by side for a Beam, one above the other for a Trail.
-                    let apart = if kind == Kind::Beam { Vec3::X * 2.0 } else { Vec3::Y * 0.5 };
                     let beside = match into {
                         Some(Holder::Bone(b)) if instances::kind_of(scene, b).is_some() => instances::holder(scene, b),
                         into => into,
+                    };
+                    // Between two new ones: side by side for a Beam. For a Trail, at the two ends
+                    // of the part, or one above the other, so it's left by all of a sword or an arm.
+                    let apart = match beside {
+                        _ if kind == Kind::Beam => Vec3::X * 2.0,
+                        Some(Holder::Part(part)) => instances::longest_way(scene.parts[part].size) * 0.5,
+                        _ => Vec3::Y * 0.5,
                     };
                     ends = [-1.0, 1.0]
                         .map(|side| {

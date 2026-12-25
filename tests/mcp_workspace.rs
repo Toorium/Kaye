@@ -540,3 +540,22 @@ fn a_mesh_gets_a_skeleton() {
     let turned = said(&mut ws, "set_pose", json!({ "poses": [{ "bone": "LeftUpperArm", "rx": 40 }] }));
     assert!(!turned.is_empty());
 }
+
+#[test]
+fn lights_and_effects_are_read_and_moved() {
+    use kaye::instances::{self, Holder, Kind};
+    use kaye::math::Xf;
+    let mut ws = workspace();
+    let add = |ws: &mut Workspace, kind: Kind, into, name: &str| instances::add(&mut ws.scene, kind, into, name, instances::Object::new(kind), Xf::IDENTITY);
+    add(&mut ws, Kind::PointLight, Some(Holder::Part(0)), "Glow");
+    add(&mut ws, Kind::Emitter, None, "Smoke");
+    ws.scene.evaluate();
+    let rig = ws.scene.rigs[0].name.clone();
+    let glow = json_of(&mut ws, "get_object", json!({ "object": rig }))["lights_and_effects"][0].clone();
+    assert_eq!((glow["name"].as_str(), glow["settings"]["enabled"].as_bool()), (Some("Glow"), Some(true)));
+    said(&mut ws, "set_object", json!({ "object": "Smoke", "position": [1.0, 5.0, 2.0], "key": true }));
+    let smoke = json_of(&mut ws, "get_object", json!({ "object": "Smoke" }));
+    assert_eq!(smoke["lights_and_effects"].as_array().unwrap().len(), 1);
+    assert!(smoke["position"].to_string().contains('5'), "{smoke}");
+    refused(&mut ws, "set_object", json!({ "object": "Smoke", "size": [1.0, 1.0, 1.0] }));
+}

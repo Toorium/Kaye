@@ -555,6 +555,11 @@ fn decal_of(inst: &Instance) -> Option<Decal> {
     })
 }
 
+/// Whether it's one Kaye takes in, for finding the same ones again in a part.
+pub(crate) fn is_shown_decal(inst: &Instance) -> bool {
+    decal_of(inst).is_some()
+}
+
 fn face_on(dom: &WeakDom, part: &Instance) -> Option<String> {
     let decals = part.children().iter().filter_map(|c| dom.get_by_ref(*c)).filter(|c| c.class == "Decal");
     let mut on_front = decals.filter(|d| enum_prop(d, "Face").is_none_or(|face| face == FRONT_FACE));

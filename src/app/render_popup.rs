@@ -99,6 +99,7 @@ struct Job {
     viewport: ViewportSettings,
     lighting: LightingSettings,
     floor_y: f32,
+    lapped: bool,
     /// Physics has to be worked out from the start, which can take a moment.
     preparing: Option<Receiver<Copy>>,
     copy: Option<Copy>,
@@ -182,6 +183,7 @@ impl KayeApp {
         let (mut scene, animation) = (self.scene.clone(), self.animation.clone());
         std::thread::spawn(move || {
             scene.dynamics.set_baked(crate::dynamics::bake(&scene, &animation));
+            scene.dynamics.set_effects(crate::effects::record(&scene, &animation));
             let _ = tx.send(Copy { scene, animation });
         });
         let mut view = self.camera.clone();
@@ -193,6 +195,7 @@ impl KayeApp {
             viewport: crate::settings::ViewportSettings { show_grid: wanted.grid, ..self.settings.viewport.clone() },
             lighting: self.settings.lighting.clone(),
             floor_y: self.view.show_grid_floor_y,
+            lapped: false,
             preparing: Some(rx),
             copy: None,
             drawn: 0,
@@ -218,6 +221,8 @@ impl KayeApp {
 
 /// Swaps the job's copy of everything that's drawn with Kaye's own, and back again.
 fn swap(app: &mut KayeApp, job: &mut Job) {
+    // A video starts with nothing left over, as the animation does in a game.
+    std::mem::swap(&mut app.lapped, &mut job.lapped);
     if let Some(copy) = &mut job.copy {
         std::mem::swap(&mut app.scene, &mut copy.scene);
     }

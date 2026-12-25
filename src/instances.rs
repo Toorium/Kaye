@@ -847,6 +847,27 @@ pub fn upgrade_lights(scene: &mut Scene) {
     }
 }
 
+/// From one end of a box to the other along its longest side, up it when it's no longer that way.
+pub fn longest_way(size: Vec3) -> Vec3 {
+    if size.y >= size.x.max(size.z) {
+        Vec3::Y * size.y
+    } else if size.x >= size.z {
+        Vec3::X * size.x
+    } else {
+        Vec3::Z * size.z
+    }
+}
+
+/// Where one in something is, from what it's in.
+pub(crate) fn local(scene: &Scene, bone: BoneId) -> Xf {
+    let into = match holder(scene, bone) {
+        Some(Holder::Part(part)) => scene.parts[part].world,
+        Some(Holder::Bone(of)) => scene.bones[of].frame,
+        None => return Xf::IDENTITY,
+    };
+    into.inverse() * scene.bones[bone].frame
+}
+
 /// Where each object ended up in a model being written, so their keys can be played on them.
 pub type Written = HashMap<BoneId, Ref>;
 
@@ -855,7 +876,7 @@ fn put(scene: &Scene, bone: BoneId, inst: &mut Instance) {
     let b = &scene.bones[bone];
     inst.name = b.name.clone();
     if b.kind == BoneKind::Instance(Kind::Attachment) {
-        inst.properties.insert(ustr("CFrame"), Variant::CFrame(crate::export::cframe(b.pose)));
+        inst.properties.insert(ustr("CFrame"), Variant::CFrame(crate::export::cframe(local(scene, bone))));
         return;
     }
     let mut now = b.object.as_deref().cloned().unwrap_or_default();
@@ -867,7 +888,8 @@ fn put(scene: &Scene, bone: BoneId, inst: &mut Instance) {
 
 /// Writes a rig's lights, effects and Attachments into its model. `order` is everything that was
 /// in it, and `into` says where a part or a Bone is. `scene` is on the frame the model rests at.
-pub(crate) fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId, order: &[Ref], into: impl Fn(Holder) -> Option<Ref>) -> Written {
+/// One standing by itself goes at `stands`, which is an Attachment.
+pub(crate) fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId, order: &[Ref], stands: Option<Ref>, into: impl Fn(Holder) -> Option<Ref>) -> Written {
     use rbx_dom_weak::InstanceBuilder;
 
     let mut written = Written::new();
@@ -884,19 +906,22 @@ pub(crate) fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId, order: &[
             Holder::Bone(b) => written.get(&b).copied().or_else(|| into(h)),
             Holder::Part(_) => into(h),
         });
+        let held = held.filter(|r| dom.get_by_ref(*r).is_some());
         let at = match (there, held) {
             (Some(r), _) => r,
             (None, Some(held)) => dom.insert(held, InstanceBuilder::new(kind.class())),
-            (None, None) => continue,
+            (None, None) => match stands {
+                Some(r) if kind == Kind::Attachment => r,
+                Some(r) => dom.insert(r, InstanceBuilder::new(kind.class())),
+                None => continue,
+            },
         };
         if let Some(inst) = dom.get_by_ref_mut(at) {
             put(scene, bone, inst);
         }
         written.insert(bone, at);
     }
-    for (bone, r) in &written {
-        write_ends(dom, scene, *bone, *r, &written);
-    }
+    write_ends(dom, scene, &written);
     for r in doomed {
         if dom.get_by_ref(r).is_some() {
             dom.destroy(r);
@@ -905,12 +930,13 @@ pub(crate) fn write_into(dom: &mut WeakDom, scene: &Scene, rig: RigId, order: &[
     written
 }
 
-fn write_ends(dom: &mut WeakDom, scene: &Scene, bone: BoneId, r: Ref, written: &Written) {
-    let Some(object) = scene.bones[bone].object.as_ref().filter(|_| kind_of(scene, bone).is_some_and(Kind::has_ends)) else {
-        return;
-    };
-    if let Some(inst) = dom.get_by_ref_mut(r) {
-        for (name, end) in ["Attachment0", "Attachment1"].into_iter().zip(object.ends) {
+/// Points every Beam and Trail at its Attachments, which can be in another rig that's in the same
+/// file.
+pub(crate) fn write_ends(dom: &mut WeakDom, scene: &Scene, written: &Written) {
+    for (&bone, &r) in written.iter().filter(|(b, _)| kind_of(scene, **b).is_some_and(Kind::has_ends)) {
+        let ends = scene.bones[bone].object.as_ref().map_or([None; 2], |o| o.ends);
+        let Some(inst) = dom.get_by_ref_mut(r) else { continue };
+        for (name, end) in ["Attachment0", "Attachment1"].into_iter().zip(ends) {
             let end = end.and_then(|e| written.get(&e).copied()).unwrap_or(Ref::none());
             inst.properties.insert(ustr(name), Variant::Ref(end));
         }

@@ -2246,7 +2246,7 @@ impl Animation {
         for bone in scene.rigs[rig].bones.clone() {
             let kind = scene.bones[bone].kind;
             let keyed = self.tracks.get(&bone).is_some_and(|t| t.keys.iter().fold(0, |set, k| set | k.channels) & ALL_CHANNELS == ALL_CHANNELS);
-            let settings = matches!(kind, BoneKind::Effect(_) | BoneKind::Dial | BoneKind::Setting(_)) || kind.is_lighting();
+            let settings = matches!(kind, BoneKind::Effect(_) | BoneKind::Dial | BoneKind::Setting(_) | BoneKind::Instance(_)) || kind.is_lighting();
             if (kind.is_joint() || kind.is_control()) && !settings && !keyed {
                 scene.bones[bone].pose = Xf::IDENTITY;
                 scene.bones[bone].value = 1.0;

@@ -14,6 +14,8 @@ pub mod curve_animations;
 pub mod dragdrop;
 pub mod duplicate;
 pub mod dynamics;
+mod effect_export;
+pub mod effects;
 #[cfg(feature = "devtools")]
 pub mod devscript;
 pub mod export;

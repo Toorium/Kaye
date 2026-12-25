@@ -770,3 +770,94 @@ fn fs_look(in: FullscreenOut) -> @location(0) vec4<f32> {
     shown = clamp(clamp(shown, vec3<f32>(0.0), vec3<f32>(4.0)) * g.look_tint.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(decoded(shown) * solid, alpha);
 }
+
+// ---- Particles, Beams and Trails -------------------------------------------
+
+struct EffectIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) nearer: f32,
+    @location(2) uv: vec2<f32>,
+    @location(3) next_uv: vec2<f32>,
+    @location(4) color: vec4<f32>,
+    // How far on to the next picture, LightEmission, and 1 with no picture
+    @location(5) mixing: vec4<f32>,
+};
+
+struct EffectOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) next_uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) mixing: vec4<f32>,
+};
+
+@vertex
+fn vs_effect(v: EffectIn) -> EffectOut {
+    var out: EffectOut;
+    out.pos = g.view_proj * vec4<f32>(v.pos, 1.0);
+    if (v.nearer != 0.0) {
+        // ZOffset changes what it's in front of, and not where or how big it looks.
+        let away = g.eye.xyz - v.pos;
+        let far = max(length(away), 1e-4);
+        let moved = g.view_proj * vec4<f32>(v.pos + away / far * min(v.nearer, far * 0.98), 1.0);
+        out.pos.z = clamp(moved.z / max(moved.w, 1e-5), 0.0, 1.0) * out.pos.w;
+    }
+    out.uv = v.uv;
+    out.next_uv = v.next_uv;
+    out.color = v.color;
+    out.mixing = v.mixing;
+    return out;
+}
+
+// Into a layer of their own, encoded for the screen as Roblox mixes them. Its alpha is how much
+// of what's behind they cover, which LightEmission takes away from.
+@fragment
+fn fs_effect(in: EffectOut) -> @location(0) vec4<f32> {
+    let now = textureSample(part_texture, part_sampler, in.uv);
+    let next = textureSample(part_texture, part_sampler, in.next_uv);
+    let picture = select(mix(now, next, in.mixing.x), vec4<f32>(1.0), in.mixing.z > 0.5);
+    let alpha = picture.a * in.color.a;
+    return vec4<f32>(encoded(picture.rgb) * in.color.rgb * alpha, alpha * (1.0 - in.mixing.y));
+}
+
+// Roblox mixes effects in before it fits the picture to the screen, so with Accustomed on that's
+// undone for what's behind them, and done again after. A plain color of an effect's comes out as
+// 0.7 of the light it stands for, and a little less when it's bright, measured in Studio.
+fn to_mixed(c: vec3<f32>) -> vec3<f32> {
+    if (g.acc.x < 0.5) {
+        return encoded(max(c, vec3<f32>(0.0)));
+    }
+    let y = clamp(c, vec3<f32>(0.0), vec3<f32>(0.985));
+    let b = 0.03 - 0.59 * y;
+    var x = (-b + sqrt(b * b + 4.0 * (2.51 - 2.43 * y) * 0.14 * y)) / (2.0 * (2.51 - 2.43 * y));
+    x = select(x, (-0.859 + sqrt(0.7379 + 1.88 * x)) / 0.94, x > vec3<f32>(0.3));
+    let light = min(x / max(g.acc.y, 1e-4), vec3<f32>(4.2));
+    return encoded(light / (0.7 - 0.16 * light));
+}
+
+fn from_mixed(c: vec3<f32>) -> vec3<f32> {
+    let color = decoded(max(c, vec3<f32>(0.0)));
+    if (g.acc.x < 0.5) {
+        return min(color, vec3<f32>(1.0));
+    }
+    return tone(0.7 * color / (1.0 + 0.16 * color));
+}
+
+// The picture so far, in `shot`, with the layer of effects, in `shot_soft`, over it.
+@fragment
+fn fs_over(in: FullscreenOut) -> @location(0) vec4<f32> {
+    let at = vec2<i32>(in.pos.xy);
+    let behind = textureLoad(shot, at, 0);
+    let layer = textureLoad(shot_soft, at, 0);
+    if (max(max(layer.r, layer.g), max(layer.b, layer.a)) < 0.002) {
+        return behind;
+    }
+    if (behind.a > 0.999) {
+        return vec4<f32>(from_mixed(layer.rgb + to_mixed(behind.rgb) * (1.0 - layer.a)), 1.0);
+    }
+    // With nothing behind it, light that would only add to that has to cover it a little to show.
+    let covers = clamp(max(layer.a, max(layer.r, max(layer.g, layer.b))), 0.0, 1.0);
+    let alpha = covers + behind.a * (1.0 - covers);
+    let own = to_mixed(behind.rgb / max(behind.a, 1e-4)) * behind.a * (1.0 - layer.a);
+    return vec4<f32>(from_mixed((layer.rgb + own) / max(alpha, 1e-4)) * alpha, alpha);
+}

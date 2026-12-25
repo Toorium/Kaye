@@ -18,7 +18,7 @@
 //! No Roblox animation holds a field of view or an effect, so a camera also comes with its
 //! effects and a ModuleScript, `camera_player.luau`, that plays all of it on a player's screen.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
@@ -29,10 +29,12 @@ use crate::animation::{Animation, FrameNumber, Marker, Priority};
 use crate::camera_effects::{self, CameraEffect};
 use crate::lighting::{self, LightSetting};
 use crate::dynamics;
+use crate::effect_export::{self, Moves};
+use crate::instances::{self, Written};
 use crate::materials::Material;
 use crate::math::Xf;
 use crate::movers;
-use crate::scene::{BoneId, BoneKind, BoneLink, FolderId, PartShape, RigId, RigKind, Scene};
+use crate::scene::{BoneId, BoneKind, BoneLink, FolderId, PartId, PartShape, RigId, RigKind, Scene};
 
 pub const EXTENSION: &str = "rbxm";
 
@@ -306,25 +308,40 @@ pub fn model_with_animations(scene: &Scene, animation: &Animation, rig: RigId) -
     if scene.rigs[rig].kind.is_single() {
         let moves = single_moves(scene, animation, rig)?;
         if moves.clips.is_empty() {
-            return Err("Nothing moves in this animation yet.".to_string());
+            let settings = settings_moves(scene, animation, rig);
+            if settings.as_ref().is_none_or(Moves::is_empty) {
+                return Err("Nothing moves in this animation yet.".to_string());
+            }
         }
-        return Ok(single_model(scene, &moves, animation.fps));
+        return Ok(single_model(scene, &moves, settings_moves(scene, animation, rig).as_ref(), animation.fps).0);
     }
-    model_with(scene, rig, every_sequence(scene, animation, rig)?)
+    let settings = settings_moves(scene, animation, rig);
+    let sequences = match every_sequence(scene, animation, rig) {
+        // Lights and effects can be all there is to it.
+        Err(_) if settings.as_ref().is_some_and(|s| !s.is_empty()) => Vec::new(),
+        sequences => sequences?,
+    };
+    Ok(model_with(scene, rig, sequences, settings.as_ref(), animation.fps)?.0)
+}
+
+/// What a rig's animations do to its lights, effects and transparency. A camera has none.
+fn settings_moves(scene: &Scene, animation: &Animation, rig: RigId) -> Option<Moves> {
+    if scene.rigs[rig].kind == RigKind::Camera { None } else { effect_export::moves(scene, animation, rig) }
 }
 
 /// The rig's model with whatever animations it has. A rig with nothing animated yet still
 /// comes through as just its model, which is what dragging it into Studio wants.
-fn model_or_bare(scene: &Scene, animation: &Animation, rig: RigId) -> Result<WeakDom, String> {
+fn model_or_bare(scene: &Scene, animation: &Animation, rig: RigId) -> Result<(WeakDom, Written), String> {
+    let settings = settings_moves(scene, animation, rig);
     if scene.rigs[rig].kind.is_single() {
-        return Ok(single_model(scene, &single_moves(scene, animation, rig)?, animation.fps));
+        return Ok(single_model(scene, &single_moves(scene, animation, rig)?, settings.as_ref(), animation.fps));
     }
-    model_with(scene, rig, every_sequence(scene, animation, rig).unwrap_or_default())
+    model_with(scene, rig, every_sequence(scene, animation, rig).unwrap_or_default(), settings.as_ref(), animation.fps)
 }
 
 /// The rig's model with whatever animations it has, as the bytes of a `.rbxm`.
 pub fn model_file(scene: &Scene, animation: &Animation, rig: RigId) -> Result<Vec<u8>, String> {
-    to_bytes(&model_or_bare(scene, animation, rig)?)
+    to_bytes(&model_or_bare(scene, animation, rig)?.0)
 }
 
 /// Something picked in the Workspace to go out together.
@@ -344,10 +361,13 @@ pub fn items_file(scene: &Scene, animation: &Animation, items: &[Item]) -> Resul
     let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
     let root = dom.root_ref();
     let mut left_out = Vec::new();
+    let mut written = Written::new();
     let mut added = 0;
     for &item in items {
-        added += add_item(scene, animation, item, &mut dom, root, &mut left_out);
+        added += add_item(scene, animation, item, &mut dom, root, &mut left_out, &mut written);
     }
+    // A Beam can go from one to another.
+    instances::write_ends(&mut dom, scene, &written);
     if added == 0 {
         return Err(left_out.first().cloned().unwrap_or_else(|| "There's nothing in it to send.".to_string()));
     }
@@ -355,10 +375,11 @@ pub fn items_file(scene: &Scene, animation: &Animation, items: &[Item]) -> Resul
 }
 
 /// Puts one item under `parent`, returning how many rigs went in.
-fn add_item(scene: &Scene, animation: &Animation, item: Item, dom: &mut WeakDom, parent: Ref, left_out: &mut Vec<String>) -> usize {
+fn add_item(scene: &Scene, animation: &Animation, item: Item, dom: &mut WeakDom, parent: Ref, left_out: &mut Vec<String>, written: &mut Written) -> usize {
     match item {
         Item::Rig(rig) => match model_or_bare(scene, animation, rig) {
-            Ok(mut model) => {
+            Ok((mut model, objects)) => {
+                written.extend(objects);
                 for top in model.root().children().to_vec() {
                     model.transfer(top, dom, parent);
                 }
@@ -374,7 +395,7 @@ fn add_item(scene: &Scene, animation: &Animation, item: Item, dom: &mut WeakDom,
             let folders = (0..scene.folders.len()).filter(|f| scene.folders[*f].parent == Some(folder) && !scene.folders[*f].removed);
             let rigs = (0..scene.rigs.len()).filter(|r| !scene.rigs[*r].removed && scene.rig_folder(*r) == Some(folder));
             let items: Vec<Item> = folders.map(Item::Folder).chain(rigs.map(Item::Rig)).collect();
-            items.into_iter().map(|item| add_item(scene, animation, item, dom, inside, left_out)).sum()
+            items.into_iter().map(|item| add_item(scene, animation, item, dom, inside, left_out, written)).sum()
         }
     }
 }
@@ -468,7 +489,7 @@ fn single_moves(scene: &Scene, animation: &Animation, rig: RigId) -> Result<Sing
 /// where its root is, the object's own part joined to it by a Motor6D, an
 /// AnimationController, and its animations in AnimSaves. A camera's part is one stud
 /// across, facing the way it looks, with its field of view as an attribute.
-fn single_model(scene: &Scene, moves: &SingleMoves, fps: f32) -> WeakDom {
+fn single_model(scene: &Scene, moves: &SingleMoves, settings: Option<&Moves>, fps: f32) -> (WeakDom, Written) {
     let rig = &scene.rigs[moves.rig];
     let root_at = rig.placement;
     let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
@@ -494,6 +515,12 @@ fn single_model(scene: &Scene, moves: &SingleMoves, fps: f32) -> WeakDom {
             .with_property("Size", Variant::Vector3(Vector3::new(1.0, 1.0, 1.0)))
             .with_property("Color", Variant::Color3(CAMERA_COLOR))
             .with_property("Attributes", Variant::Attributes(Attributes::new().with(FOV_ATTRIBUTE, Variant::Float64(moves.value as f64)))),
+        // Only there to carry what's in it.
+        RigKind::Object => InstanceBuilder::new("Part")
+            .with_property("Size", Variant::Vector3(Vector3::new(1.0, 1.0, 1.0)))
+            .with_property("Transparency", Variant::Float32(1.0))
+            .with_property("CanQuery", Variant::Bool(false))
+            .with_property("CanTouch", Variant::Bool(false)),
         _ => {
             let shape = scene.bones[moves.object].part.map(|p| &scene.parts[p]);
             let (class, size, color, transparency, kind) = shape.map_or(("Part", glam::Vec3::ONE, [0.64, 0.64, 0.65], 0.0, PartShape::Block), |p| (p.class.as_str(), p.size, p.color, p.transparency, p.shape));
@@ -538,6 +565,14 @@ fn single_model(scene: &Scene, moves: &SingleMoves, fps: f32) -> WeakDom {
         }
         dom.insert(part, builder);
     }
+    let mut written = Written::new();
+    let part_ref: HashMap<PartId, Ref> = scene.bones[moves.object].part.map(|p| (p, part)).into_iter().collect();
+    if let Some(settings) = settings {
+        let stands = (rig.kind == RigKind::Object).then(|| dom.insert(part, InstanceBuilder::new("Attachment")));
+        let bones = HashMap::from_iter(stands.map(|r| (moves.object, r)));
+        written = instances::write_into(&mut dom, &settings.rest, moves.rig, &[], stands, |h| effect_export::place_of(&part_ref, &bones, h));
+        effect_export::fade_model(&mut dom, settings, moves.rig, &part_ref);
+    }
     // Part1 = Part0 * C0 * Transform * C1:Inverse(), so with C0 at the rest spot an
     // animation's Transform is how far the object has moved from there.
     dom.insert(
@@ -568,7 +603,10 @@ fn single_model(scene: &Scene, moves: &SingleMoves, fps: f32) -> WeakDom {
             add_camera_player(&mut dom, model, moves, fps);
         }
     }
-    dom
+    if let Some(settings) = settings {
+        effect_export::add_player(&mut dom, model, settings, fps, &written, &part_ref);
+    }
+    (dom, written)
 }
 
 /// A camera's effects as Roblox has them, in a folder where they do nothing until the script
@@ -624,7 +662,7 @@ fn columns(shots: &[Shot]) -> Vec<Column> {
 }
 
 /// The most text one script gets. Studio takes no more than 200,000 characters in one.
-const SCRIPT_ROOM: usize = 150_000;
+pub(crate) const SCRIPT_ROOM: usize = 150_000;
 
 fn add_camera_player(dom: &mut WeakDom, model: Ref, moves: &SingleMoves, fps: f32) {
     let script = |name: &str, source: String| InstanceBuilder::new("ModuleScript").with_name(name).with_property("Source", Variant::String(source));
@@ -671,14 +709,14 @@ fn add_camera_player(dom: &mut WeakDom, model: Ref, moves: &SingleMoves, fps: f3
 }
 
 /// A number with no more digits than it needs.
-fn short(number: f32, places: usize) -> String {
+pub(crate) fn short(number: f32, places: usize) -> String {
     let text = format!("{number:.places$}");
     let text = if places > 0 { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
     if text == "-0" { "0".to_string() } else { text.to_string() }
 }
 
 /// A name as Luau writes text, whatever is in it.
-fn luau_text(text: &str) -> String {
+pub(crate) fn luau_text(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -721,7 +759,7 @@ fn single_sequence(moves: &SingleMoves, clip: &SingleClip, fps: f32) -> WeakDom 
     dom
 }
 
-fn model_with(scene: &Scene, rig: RigId, sequences: Vec<WeakDom>) -> Result<WeakDom, String> {
+fn model_with(scene: &Scene, rig: RigId, sequences: Vec<WeakDom>, settings: Option<&Moves>, fps: f32) -> Result<(WeakDom, Written), String> {
     if scene.rigs[rig].kind.is_single() {
         return Err("A camera or shape is built by single_model.".to_string());
     }
@@ -730,9 +768,13 @@ fn model_with(scene: &Scene, rig: RigId, sequences: Vec<WeakDom>) -> Result<Weak
     };
     let mut dom = rbx_binary::from_reader(original.as_slice()).map_err(|e| e.to_string())?;
     let placement = scene.rigs[rig].placement;
+    // Where everything is, before any of it's moved about.
+    let order = crate::rigging::model_order(&dom);
+    let part_ref: HashMap<PartId, Ref> = scene.rigs[rig].parts.iter().copied().zip(crate::rigging::model_parts(&dom, &order)).collect();
+    let mut bone_ref: HashMap<BoneId, Ref> = scene.rigs[rig].bones.iter().filter(|b| scene.bones[**b].kind == BoneKind::Skinned).filter_map(|b| Some((*b, *order.get(scene.bones[*b].source?)?))).collect();
     if scene.rigs[rig].rigged {
         // This puts every part where it stands, placement and all.
-        crate::rigging::write_into(&mut dom, scene, rig)?;
+        bone_ref.extend(crate::rigging::write_into(&mut dom, scene, rig)?);
         if !placement.approx_eq(Xf::IDENTITY) {
             apply_placement(&mut dom, placement, false);
         }
@@ -740,6 +782,11 @@ fn model_with(scene: &Scene, rig: RigId, sequences: Vec<WeakDom>) -> Result<Weak
         apply_placement(&mut dom, placement, true);
     }
     crate::models::send::put_ids(&mut dom, scene, rig);
+    let mut written = Written::new();
+    if let Some(settings) = settings {
+        written = instances::write_into(&mut dom, &settings.rest, rig, &order, None, |h| effect_export::place_of(&part_ref, &bone_ref, h));
+        effect_export::fade_model(&mut dom, settings, rig, &part_ref);
+    }
 
     // A file of loose parts has no model to hold anything, and Studio's Animation Editor
     // wants a Model, so those get one around them.
@@ -755,6 +802,15 @@ fn model_with(scene: &Scene, rig: RigId, sequences: Vec<WeakDom>) -> Result<Weak
             model
         }
     };
+
+    // One from an earlier export would play what this animation used to do.
+    let old = dom.get_by_ref(model).and_then(|m| m.children().iter().copied().find(|c| dom.get_by_ref(*c).is_some_and(|i| i.class == "ModuleScript" && i.name == effect_export::PLAYER)));
+    if let Some(old) = old {
+        dom.destroy(old);
+    }
+    if let Some(settings) = settings {
+        effect_export::add_player(&mut dom, model, settings, fps, &written, &part_ref);
+    }
 
     let existing = dom.get_by_ref(model).and_then(|m| m.children().iter().copied().find(|c| dom.get_by_ref(*c).is_some_and(|i| i.class == "ObjectValue" && i.name == ANIM_SAVES)));
     // Importing the rig took in every animation saved here that moves it, and those live
@@ -781,7 +837,7 @@ fn model_with(scene: &Scene, rig: RigId, sequences: Vec<WeakDom>) -> Result<Weak
         }
         saved.transfer(sequence, &mut dom, saves);
     }
-    Ok(dom)
+    Ok((dom, written))
 }
 
 /// Writes just the KeyframeSequence for the animation playing.

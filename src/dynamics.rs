@@ -21,6 +21,7 @@ use glam::{Quat, Vec3};
 use serde::Serialize;
 
 use crate::animation::{Animation, FrameNumber};
+use crate::effects::{self, Recorded};
 use crate::math::Xf;
 use crate::modifiers::{self, Modifier, ModifierKind, RAGDOLL_KIND};
 use crate::movers::{self, Does, Mover};
@@ -67,6 +68,8 @@ pub struct Dynamics {
     /// What moment that is, for a Shake.
     pub(crate) clock: Clock,
     baked: Option<Arc<Baked>>,
+    /// When every particle comes out, and where every Trail goes.
+    effects: Option<Arc<Recorded>>,
     /// What Ragdoll comes to, while `bake` is still working things out. Springs wait until
     /// it's done.
     live: Option<Vec<(Effect, Xf)>>,
@@ -77,6 +80,14 @@ pub struct Dynamics {
 impl Dynamics {
     pub fn set_baked(&mut self, baked: Option<Arc<Baked>>) {
         self.baked = baked;
+    }
+
+    pub fn set_effects(&mut self, effects: Option<Arc<Recorded>>) {
+        self.effects = effects;
+    }
+
+    pub fn effects(&self) -> Option<Arc<Recorded>> {
+        self.effects.clone()
     }
 
     pub fn baked(&self) -> Option<Arc<Baked>> {
@@ -319,9 +330,10 @@ fn trail(world: &mut Scene, animation: &Animation, start: FrameNumber, end: Fram
     trails
 }
 
-/// What `bake` found, along with where each motion path runs.
+/// What `bake` found, along with what effects do and where each motion path runs.
 pub struct Replay {
     pub baked: Option<Arc<Baked>>,
+    pub effects: Option<Arc<Recorded>>,
     pub paths: MotionPaths,
 }
 
@@ -371,12 +383,15 @@ pub struct MotionPaths {
 /// Plays the animation through, for what can't be worked out from one frame. This is the
 /// slow part, so it's given its own copies and can run on another thread.
 pub fn replay(scene: Scene, animation: Animation, paths: Vec<PathOf>) -> Replay {
+    let mut scene = scene;
     let baked = bake(&scene, &animation);
-    replay_baked(scene, animation, paths, baked)
+    scene.dynamics.baked = baked.clone();
+    let effects = effects::record(&scene, &animation);
+    replay_baked(scene, animation, paths, baked, effects)
 }
 
-/// `replay` with the physics already done.
-pub fn replay_baked(mut scene: Scene, animation: Animation, paths: Vec<PathOf>, baked: Option<Arc<Baked>>) -> Replay {
+/// `replay` with the physics and effects already done.
+pub fn replay_baked(mut scene: Scene, animation: Animation, paths: Vec<PathOf>, baked: Option<Arc<Baked>>, effects: Option<Arc<Recorded>>) -> Replay {
     let mut taken = MotionPaths { start: animation.start, ways: BTreeMap::new() };
     // A path is for moving keys, which a Shake would leave jumping about under the mouse.
     scene.steady = true;
@@ -398,7 +413,7 @@ pub fn replay_baked(mut scene: Scene, animation: Animation, paths: Vec<PathOf>, 
             }
         }
     }
-    Replay { baked, paths: taken }
+    Replay { baked, effects, paths: taken }
 }
 
 struct HashWriter(DefaultHasher);
@@ -420,12 +435,13 @@ pub fn signature(scene: &Scene, animation: &Animation, paths: &[PathOf]) -> u64 
     let unkeyed: Vec<(BoneId, Xf, f32)> = scene.bones.iter().enumerate().filter(|(id, _)| !animation.tracks.contains_key(id)).map(|(id, b)| (id, b.pose, b.value)).collect();
     let links: Vec<(BoneLink, Vec3, bool)> = scene.bones.iter().map(|b| (b.link, b.tail_local, b.removed)).collect();
     let parts: Vec<(Vec3, Drive, f32, bool)> = scene.parts.iter().map(|p| (p.size, p.drive, p.transparency, p.removed)).collect();
+    let objects: Vec<_> = scene.bones.iter().map(|b| (&b.object, b.on)).filter(|(o, _)| o.is_some()).collect();
     let rigs: Vec<(Xf, bool)> = scene.rigs.iter().map(|r| (r.placement, r.removed)).collect();
     let mut writer = HashWriter(DefaultHasher::new());
     // Smooth Loop bends curves by where the loop ends, and a Spring goes round with it.
     let loops: Vec<_> = animation.clips.iter().filter(|c| c.active).map(|c| (c.start, c.end, c.looping, c.smooth_loop)).collect();
     let range = (animation.start, animation.end, animation.fps, animation.looping, animation.smooth_loop, loops);
-    let work = (&scene.modifiers, &animation.tracks, range, (animation.smoothing, scene.dynamics.floor, paths), (unkeyed, links, parts, rigs));
+    let work = (&scene.modifiers, &animation.tracks, range, (animation.smoothing, scene.dynamics.floor, paths), (unkeyed, links, parts, rigs, objects));
     serde_json::to_writer(&mut writer, &work).expect("this can always be written");
     writer.0.finish()
 }

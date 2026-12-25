@@ -64,6 +64,9 @@ impl Default for Lighting {
 
 /// How much light one Brightness is, from the sun on something white that faces it.
 pub const SUNLIGHT: f32 = 1.0 / 3.0;
+/// How much of that reaches an effect, which makes a white one in Studio's midday 1.31 times as
+/// bright as one its light doesn't touch.
+const SUN_ON_EFFECTS: f32 = 0.7;
 /// How much of Ambient a surface shows.
 pub const AMBIENT: f32 = 0.7;
 /// How far under the horizon the sun is when the moon starts to light things instead.
@@ -229,6 +232,26 @@ impl Lighting {
         // The moon crosses the same side of the sky as the sun. The sun's last light still comes from the horizon when it's a little under it.
         let way = if sun.y < MOON_TAKES_OVER { Vec3::new(-sun.x, -sun.y, sun.z) } else { sun.with_y(sun.y.max(0.0)).normalize() };
         (way, (self.moment().light + self.shift(self.color_shift_top)) * self.brightness * SUNLIGHT)
+    }
+
+    /// How brightly a point is lit for an effect with LightInfluence, which has no side to it, as
+    /// what its colors are multiplied by.
+    pub fn on_effects(&self, at: Vec3, lamps: &[Placed]) -> Vec3 {
+        let ambient = self.shift(self.ambient).max(self.shift(self.outdoor_ambient)) * AMBIENT;
+        let around = self.moment().around;
+        let sky = (around[0] + around[1] * 2.0 + around[2]) * 0.25 * self.environment_diffuse;
+        let mut light = ambient + sky + self.main_light().1 * SUN_ON_EFFECTS;
+        for lamp in lamps {
+            let away = lamp.pos - at;
+            let far = (away.length() - lamp.spread).max(0.0) / lamp.range.max(1e-3);
+            let facing = (-away).normalize_or(lamp.dir).dot(lamp.dir);
+            if far < 1.0 && (lamp.cone < -0.5 || facing > lamp.cone) {
+                light += lamp.color * (0.88 * (1.15 - far)).min(0.65);
+            }
+        }
+        // The same fit `from_mixed` in the shader goes by, the other way round.
+        let light = light.min(Vec3::splat(4.2));
+        (light / (Vec3::splat(0.7) - light * 0.16)).powf(1.0 / 2.2)
     }
 
     fn shift(&self, color: [u8; 3]) -> Vec3 {

@@ -48,6 +48,7 @@ use glam::Vec3;
 use crate::animation::{ALL_CHANNELS, Animation, CHANNELS, EaseStyle, Easing, FrameNumber, HandleType, KeyId, KeyKind};
 use crate::assets::{self, AssetStore, NoAsset};
 use crate::camera::{OrbitCamera, ThroughView, ViewPreset};
+use crate::effects;
 use crate::dynamics::{self, MotionPaths, PathOf, Replay};
 use crate::export;
 use crate::gizmo::{Moving, OpKind, Pivot, Session, Space};
@@ -453,6 +454,8 @@ pub struct KayeApp {
     /// The time being shown. Fractional only during playback.
     pub frame: f32,
     pub playing: bool,
+    /// Playing has gone round its loop, so particles from the last time round are still about.
+    pub lapped: bool,
     /// Seconds of the animation that playback gets through each second.
     play_speed: f32,
     /// When playback last moved on, in egui's time.
@@ -644,6 +647,7 @@ impl KayeApp {
             settings,
             frame: 0.0,
             playing: false,
+            lapped: false,
             play_speed: 1.0,
             ticked: None,
             timeline: timeline::TimelineState::default(),
@@ -2947,6 +2951,7 @@ impl KayeApp {
             self.replaying = false;
             self.replay_signature = Some(signature);
             self.scene.dynamics.set_baked(replay.baked);
+            self.scene.dynamics.set_effects(replay.effects);
             self.motion_path_points = replay.paths;
             self.scene.evaluate();
         }
@@ -2957,7 +2962,8 @@ impl KayeApp {
             self.motion_paths.retain(|bone| scene.bones.get(*bone).is_some_and(|b| !b.removed));
         }
         let paths = paths::wanted(self);
-        if paths.is_empty() && !dynamics::has_dynamics(&self.scene) {
+        if paths.is_empty() && !dynamics::has_dynamics(&self.scene) && !effects::has_effects(&self.scene) {
+            self.scene.dynamics.set_effects(None);
             if self.scene.dynamics.has_baked() {
                 self.scene.dynamics.set_baked(None);
                 self.scene.evaluate();
@@ -2981,8 +2987,8 @@ impl KayeApp {
         let (tx, repaint) = (self.replay_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let replay = if same_work {
-                let baked = scene.dynamics.baked();
-                dynamics::replay_baked(scene, animation, paths, baked)
+                let (baked, effects) = (scene.dynamics.baked(), scene.dynamics.effects());
+                dynamics::replay_baked(scene, animation, paths, baked, effects)
             } else {
                 dynamics::replay(scene, animation, paths)
             };
@@ -3476,6 +3482,7 @@ impl KayeApp {
 
     pub fn set_frame(&mut self, frame: f32) {
         self.commit_open_edits();
+        self.lapped = false;
         self.frame = frame;
         self.show_frame();
     }
@@ -3498,7 +3505,9 @@ impl KayeApp {
     pub fn pause(&mut self) {
         if self.playing {
             self.playing = false;
+            let lapped = self.lapped;
             self.set_frame(self.frame.round());
+            self.lapped = lapped;
         }
     }
 
@@ -3537,7 +3546,10 @@ impl KayeApp {
         };
         let (frame, playing) = self.animation.advance(self.frame, seconds);
         self.playing = playing;
+        self.lapped |= frame < self.frame;
+        let lapped = self.lapped;
         self.set_frame(if playing { frame } else { frame.round() });
+        self.lapped = lapped;
         match self.settings.system.playback_fps_limit {
             0 => ctx.request_repaint(),
             limit => ctx.request_repaint_after(Duration::from_secs_f32(1.0 / limit as f32)),

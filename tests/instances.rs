@@ -5,6 +5,7 @@ use std::path::Path;
 
 use glam::{Quat, Vec3};
 use kaye::animation::Animation;
+use kaye::export::{self, Item};
 use kaye::import::{import_bytes, import_file};
 use kaye::instances::{self, Flipbook, Holder, Kind, Object, Orientation};
 use kaye::math::Xf;
@@ -12,7 +13,8 @@ use kaye::modifiers;
 use kaye::props::Prop;
 use kaye::scene::{BoneId, BoneKind, Drive, Face, RigKind, Scene};
 use rbx_dom_weak::types::{Attributes, CFrame, Color3, ColorSequence, ColorSequenceKeypoint, ContentId, Enum, Matrix3, NumberRange, NumberSequence, NumberSequenceKeypoint, Variant, Vector2, Vector3};
-use rbx_dom_weak::{InstanceBuilder, WeakDom};
+use rbx_dom_weak::{Instance, InstanceBuilder, WeakDom};
+use ustr::ustr;
 
 fn bytes(items: Vec<InstanceBuilder>) -> Vec<u8> {
     let dom = WeakDom::new(InstanceBuilder::new("DataModel").with_children(items));
@@ -248,4 +250,138 @@ fn a_second_model_keeps_its_effects_to_itself() {
     assert_eq!(scene.bones[fire].frame.pos, Vec3::new(0.0, 3.0, 0.0));
     let saved: Scene = serde_json::from_value(serde_json::to_value(&scene).unwrap()).unwrap();
     assert_eq!(saved.bones[fire].object, scene.bones[fire].object);
+}
+
+fn sent(scene: &Scene, animation: &Animation) -> WeakDom {
+    let items: Vec<Item> = (0..scene.rigs.len()).map(Item::Rig).collect();
+    let (bytes, left_out) = export::items_file(scene, animation, &items).unwrap();
+    assert!(left_out.is_empty(), "{left_out:?}");
+    rbx_binary::from_reader(bytes.as_slice()).unwrap()
+}
+
+fn only<'a>(dom: &'a WeakDom, class: &str) -> &'a Instance {
+    let found: Vec<&Instance> = dom.descendants().filter(|i| i.class == class).collect();
+    assert_eq!(found.len(), 1, "one {class}");
+    found[0]
+}
+
+fn source(inst: &Instance) -> &str {
+    match inst.properties.get(&ustr("Source")) {
+        Some(Variant::String(text)) => text,
+        _ => panic!("no source"),
+    }
+}
+
+fn parent<'a>(dom: &'a WeakDom, inst: &Instance) -> &'a Instance {
+    dom.get_by_ref(inst.parent()).unwrap()
+}
+
+#[test]
+fn effects_go_back_to_roblox_as_they_came() {
+    let (scene, animation) = (torch(), Animation::default());
+    let dom = sent(&scene, &animation);
+    let was = WeakDom::new(emitter());
+    let (was, now) = (was.root(), only(&dom, "ParticleEmitter"));
+    for (name, value) in &was.properties {
+        // Files keep a texture under its newer name.
+        let newer = ustr(&format!("{name}Content"));
+        let now = now.properties.get(name).or(now.properties.get(&newer)).unwrap_or_else(|| panic!("{name} is gone"));
+        let same = match (value, now) {
+            (Variant::ColorSequence(a), Variant::ColorSequence(b)) => a.keypoints.iter().zip(&b.keypoints).all(|(a, b)| (a.color.g - b.color.g).abs() < 0.01),
+            (Variant::ContentId(a), Variant::Content(b)) => b.as_uri() == Some(a.as_str()),
+            (a, b) => a == b,
+        };
+        assert!(same, "{name}: {value:?} became {now:?}");
+    }
+    assert_eq!(parent(&dom, now).name, "Tip");
+    assert_eq!(dom.descendants().filter(|i| i.class == "Attachment").count(), 2);
+    assert!(!dom.descendants().any(|i| i.class == "ModuleScript"), "nothing's animated");
+    // And back in again just the same.
+    let again = import_bytes(&{
+        let mut out = Vec::new();
+        rbx_binary::to_writer(&mut out, &dom, dom.root().children()).unwrap();
+        out
+    }, "again").unwrap().scene;
+    assert_eq!(again.bones[named(&again, "Fire")].object.as_ref().unwrap().look, scene.bones[named(&scene, "Fire")].object.as_ref().unwrap().look);
+}
+
+#[test]
+fn what_kaye_adds_or_deletes_is_added_and_deleted_there() {
+    let (mut scene, animation) = (torch(), Animation::default());
+    let (tip, light) = (named(&scene, "Tip"), named(&scene, "PointLight"));
+    modifiers::delete_bones(&mut scene, &[light]);
+    let far = instances::add(&mut scene, Kind::Attachment, Some(Holder::Part(0)), "Far", Object::new(Kind::Attachment), Xf::new(Quat::IDENTITY, Vec3::X * 3.0));
+    instances::add(&mut scene, Kind::Beam, Some(Holder::Bone(tip)), "Link", Object { ends: [Some(tip), Some(far)], ..Object::new(Kind::Beam) }, Xf::IDENTITY);
+    let boom = instances::add(&mut scene, Kind::Emitter, None, "Boom", Object::new(Kind::Emitter), Xf::new(Quat::IDENTITY, Vec3::Y * 7.0));
+    let there = instances::add(&mut scene, Kind::Attachment, None, "There", Object::new(Kind::Attachment), Xf::new(Quat::IDENTITY, Vec3::Y * 9.0));
+    instances::add(&mut scene, Kind::Beam, Some(Holder::Bone(tip)), "Across", Object { ends: [Some(tip), Some(there)], ..Object::new(Kind::Beam) }, Xf::IDENTITY);
+    scene.evaluate();
+    let dom = sent(&scene, &animation);
+    let find = |name: &str, class: &str| dom.descendants().find(|i| i.name == name && i.class == class).unwrap_or_else(|| panic!("no {name}"));
+    assert!(!dom.descendants().any(|i| i.class == "PointLight"));
+    for (beam, to) in [("Link", "Far"), ("Across", "There")] {
+        let end = |name: &str| match find(beam, "Beam").properties.get(&ustr(name)) {
+            Some(Variant::Ref(r)) => dom.get_by_ref(*r).unwrap().name.as_str(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((end("Attachment0"), end("Attachment1")), ("Tip", to));
+    }
+    let part = parent(&dom, parent(&dom, find("Boom", "ParticleEmitter")));
+    assert_eq!(part.class, "Part");
+    match (&part.properties[&ustr("CFrame")], &part.properties[&ustr("Transparency")]) {
+        (Variant::CFrame(at), Variant::Float32(clear)) => assert_eq!((at.position.y, *clear), (scene.bones[boom].frame.pos.y, 1.0)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn whats_keyed_comes_with_a_script_that_plays_it() {
+    let mut scene = torch();
+    let mut animation = Animation::default();
+    animation.ensure_clips(&scene);
+    let (fire, light) = (named(&scene, "Fire"), named(&scene, "PointLight"));
+    instances::play(&mut scene, &mut animation, fire, 0, true);
+    instances::play(&mut scene, &mut animation, fire, 20, false);
+    instances::burst(&mut scene, &mut animation, fire, 30);
+    let range = instances::add_control(&mut scene, light, Prop::Range);
+    animation.set_key(range, 0, Xf::new(Quat::IDENTITY, Vec3::X * 10.0));
+    animation.set_key(range, 10, Xf::new(Quat::IDENTITY, Vec3::X * 20.0));
+    let fade = kaye::props::add_fade(&mut scene, kaye::props::Fades::Part(0));
+    animation.set_key(fade, 0, Xf::IDENTITY);
+    animation.set_key(fade, 10, Xf::new(Quat::IDENTITY, Vec3::X));
+    // It's a model with no joints, so this script is all there is.
+    let path = std::env::temp_dir().join(format!("kaye-effects-{}.rbxm", std::process::id()));
+    export::write_model(&path, &scene, &animation, 0).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).ok();
+    let dom = rbx_binary::from_reader(bytes.as_slice()).unwrap();
+    assert_eq!(only(&dom, "ParticleEmitter").properties[&ustr("Enabled")], Variant::Bool(false), "it isn't going before it's played");
+    let player = dom.descendants().find(|i| i.name == "EffectPlayer").unwrap();
+    let text = source(player);
+    let wait = (0.25 * animation.fps).round() as i32;
+    for said in ["Property = \"Enabled\", Kind = \"Switch\"", "Property = \"Range\", Kind = \"Number\"", "Property = \"Transparency\"", &format!("Frame = {}, Count = 35", 30 + wait)] {
+        assert!(text.contains(said), "{said} in {text}");
+    }
+    let targets: Vec<&str> = player.children().iter().filter_map(|c| dom.get_by_ref(*c)).filter(|i| i.class == "ObjectValue").map(|i| match i.properties[&ustr("Value")] {
+        Variant::Ref(r) => dom.get_by_ref(r).unwrap().class.as_str(),
+        _ => panic!(),
+    }).collect();
+    assert_eq!({ let mut t = targets.clone(); t.sort_unstable(); t }, ["Part", "ParticleEmitter", "PointLight"]);
+    if let Ok(to) = std::env::var("KAYE_PLAYER_TO") {
+        let data = dom.descendants().find(|i| i.name == "Data1_1").unwrap();
+        std::fs::write(to, format!("{targets:?}\n====\n{text}\n====\n{}", source(data))).unwrap();
+    }
+    // Sent out again after it's been back in, there's still only one.
+    let again = import_bytes(&bytes, "again").unwrap();
+    let mut animation = Animation::default();
+    animation.ensure_clips(&again.scene);
+    let dom = sent(&again.scene, &animation);
+    assert!(!dom.descendants().any(|i| i.name == "EffectPlayer"));
+}
+
+#[test]
+fn a_new_trail_goes_the_long_way_of_its_part() {
+    assert_eq!(instances::longest_way(Vec3::new(1.0, 2.0, 1.0)), Vec3::Y * 2.0);
+    assert_eq!(instances::longest_way(Vec3::new(0.2, 0.4, 5.0)), Vec3::Z * 5.0);
+    assert_eq!(instances::longest_way(Vec3::ONE), Vec3::Y);
 }

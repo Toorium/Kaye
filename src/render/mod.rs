@@ -14,6 +14,7 @@ use meshes::{MeshData, MeshKind, MeshRange, Vertex};
 
 use crate::accustomed::Placed;
 use crate::assets::TextureData;
+use crate::effects::Corner;
 use crate::materials::MapKind;
 use crate::rbxmesh::RobloxMesh;
 
@@ -25,6 +26,8 @@ const PART_TEXTURE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const NORMAL_MAPS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Roughness and metalness pictures hold one amount.
 const AMOUNT_MAPS: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// Effects can be brighter than white until they're all mixed together.
+const LAYER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -202,6 +205,8 @@ pub struct FrameInput {
     /// Every material picture that has arrived. Only ones not sent before are uploaded.
     pub material_maps: Vec<MaterialMap>,
     pub skinned: Vec<SkinnedMesh>,
+    /// Particles, Beams and Trails, the furthest first, each with the texture it's drawn with.
+    pub effects: Vec<(Option<u64>, Vec<crate::effects::Corner>)>,
     /// The lights in parts, for Accustomed.
     pub lights: Vec<Placed>,
     /// Draw bones over the parts instead of letting parts hide them.
@@ -223,8 +228,44 @@ struct Target {
     effects: Option<EffectTarget>,
     /// Made the first time something in it glows.
     glow: Option<GlowTarget>,
+    /// Made the first time there are particles, Beams or Trails in it.
+    layer: Option<LayerTarget>,
     /// The finished picture egui shows, which `read_pixels` copies out.
     shown: wgpu::Texture,
+}
+
+/// Where particles, Beams and Trails are drawn by themselves, to be mixed into the picture
+/// before them as Roblox does it.
+struct LayerTarget {
+    behind: wgpu::TextureView,
+    layer: wgpu::TextureView,
+    /// Absent without antialiasing, as the picture's own is.
+    msaa: Option<wgpu::TextureView>,
+    /// The picture and the layer, for the step that puts them together.
+    both: wgpu::BindGroup,
+}
+
+impl LayerTarget {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, size: [u32; 2], samples: u32) -> Self {
+        let make = |label: &str, format: wgpu::TextureFormat, samples: u32| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: if samples > 1 { wgpu::TextureUsages::RENDER_ATTACHMENT } else { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING },
+                view_formats: &[],
+            });
+            texture.create_view(&Default::default())
+        };
+        let (behind, layer) = (make("kaye behind effects", COLOR_TARGET, 1), make("kaye effects layer", LAYER, 1));
+        // The last two slots are the camera effects' own.
+        let entries: Vec<wgpu::BindGroupEntry> = [&behind, &layer, &layer, &layer].into_iter().enumerate().map(|(i, view)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(view) }).collect();
+        let both = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("kaye effects over"), layout, entries: &entries });
+        Self { msaa: (samples > 1).then(|| make("kaye effects msaa", LAYER, samples)), both, behind, layer }
+    }
 }
 
 /// Small pictures that Neon's glow is drawn in and blurred back and forth between.
@@ -390,6 +431,10 @@ struct Pipelines {
     bright_across: wgpu::RenderPipeline,
     bright_down: wgpu::RenderPipeline,
     look: wgpu::RenderPipeline,
+    effect: wgpu::RenderPipeline,
+    over: wgpu::RenderPipeline,
+    /// `over` into the picture a camera's effects start from.
+    over_aside: wgpu::RenderPipeline,
 }
 
 /// A picture on its way back from the graphics card.
@@ -461,6 +506,11 @@ pub struct ViewportRenderer {
     /// Refilled every frame with the vertices of skinned meshes.
     skin_vertices: wgpu::Buffer,
     skin_capacity: usize,
+    /// Refilled every frame with the pieces of particles, Beams and Trails, four corners each.
+    corners: wgpu::Buffer,
+    /// Two triangles for every piece `corners` has room for.
+    corner_order: wgpu::Buffer,
+    corner_room: usize,
     texture_layout: wgpu::BindGroupLayout,
     texture_sampler: wgpu::Sampler,
     /// One clear pixel, for everything with no texture of its own.
@@ -668,7 +718,7 @@ fn create_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layouts:
     let fullscreen = |label: &str, fragment: &str, depth_state: Option<wgpu::DepthStencilState>, multisample: wgpu::MultisampleState, blend: Option<wgpu::BlendState>| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
-            layout: Some(if fragment == "fs_look" { effects_layout } else { layout }),
+            layout: Some(if matches!(fragment, "fs_look" | "fs_over") { effects_layout } else { layout }),
             vertex: wgpu::VertexState {
                 module: shader,
                 entry_point: Some("vs_fullscreen"),
@@ -757,6 +807,33 @@ fn create_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layouts:
         bright_across: fullscreen("kaye bright across", "fs_bright_across", None, single, None),
         bright_down: fullscreen("kaye bright down", "fs_bright_down", None, single, None),
         look: fullscreen("kaye look", "fs_look", Some(depth(false, wgpu::CompareFunction::Always)), multisample, None),
+        effect: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("kaye effect"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_effect"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Corner>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2, 3 => Float32x2, 4 => Float32x4, 5 => Float32x4],
+                })],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(depth(false, wgpu::CompareFunction::LessEqual)),
+            multisample,
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_effect"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: LAYER, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        }),
+        over: fullscreen("kaye effects over", "fs_over", Some(depth(false, wgpu::CompareFunction::Always)), multisample, None),
+        over_aside: fullscreen("kaye effects over aside", "fs_over", None, single, None),
         add_glow: fullscreen(
             "kaye add glow",
             "fs_add_glow",
@@ -1026,6 +1103,9 @@ impl ViewportRenderer {
             spare: Vec::new(),
             skin_vertices: create_skin_buffer(device, 1024),
             skin_capacity: 1024,
+            corners: create_corner_buffers(device, 1024).0,
+            corner_order: create_corner_buffers(device, 1024).1,
+            corner_room: 1024,
             texture_layout,
             texture_sampler,
             no_texture,
@@ -1134,6 +1214,7 @@ impl ViewportRenderer {
             encode,
             effects: None,
             glow: None,
+            layer: None,
             shown: shown_texture,
         });
     }
@@ -1225,6 +1306,24 @@ impl ViewportRenderer {
         }
     }
 
+    /// Fills the buffer of corners, and works out where each batch landed in it.
+    fn upload_corners(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, input: &FrameInput) -> Vec<std::ops::Range<u32>> {
+        let total: usize = input.effects.iter().map(|e| e.1.len()).sum();
+        if total > self.corner_room {
+            self.corner_room = total.next_power_of_two();
+            (self.corners, self.corner_order) = create_corner_buffers(device, self.corner_room);
+        }
+        let mut start = 0;
+        let mut ranges = Vec::with_capacity(input.effects.len());
+        for (_, corners) in &input.effects {
+            queue.write_buffer(&self.corners, (start * std::mem::size_of::<Corner>()) as u64, bytemuck::cast_slice(corners));
+            let end = start + corners.len();
+            ranges.push((start / 4 * 6) as u32..(end / 4 * 6) as u32);
+            start = end;
+        }
+        ranges
+    }
+
     /// Fills the skinned vertex buffer, and works out where each mesh landed in it.
     fn upload_skinned(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, input: &FrameInput) -> Vec<MeshRange> {
         let total: usize = input.skinned.iter().map(|s| s.vertices.len()).sum();
@@ -1250,6 +1349,7 @@ impl ViewportRenderer {
         self.upload_assets(device, queue, input);
         self.material_maps.fill(queue, &input.material_maps);
         let skin_ranges = self.upload_skinned(device, queue, input);
+        let corner_ranges = self.upload_corners(device, queue, input);
         let style = &input.style;
         let has_shadows = style.shaded && style.shadow_matrix.is_some();
 
@@ -1454,10 +1554,14 @@ impl ViewportRenderer {
                 draw_runs(&mut pass, &opaque, 0, false);
             }
         }
+        if !input.effects.is_empty() {
+            target.layer.get_or_insert_with(|| LayerTarget::new(device, &self.effects_layout, size, self.samples));
+        }
         let target = &*target;
         let effects = target.effects.as_ref().filter(|_| has_look);
+        let layer = target.layer.as_ref().filter(|_| !input.effects.is_empty());
         {
-            let mut pass = begin_pass(&mut encoder, target, true, wgpu::LoadOp::Clear(1.0), effects.map(|e| &e.shot), false);
+            let mut pass = begin_pass(&mut encoder, target, true, wgpu::LoadOp::Clear(1.0), layer.map(|l| &l.behind).or(effects.map(|e| &e.shot)), false);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_bind_group(1, &self.no_texture, &[]);
             pass.set_pipeline(&self.pipelines.background);
@@ -1491,6 +1595,44 @@ impl ViewportRenderer {
                 pass.draw(0..3, 0..1);
             }
         }
+        if let Some(layer) = layer {
+            {
+                let (view, resolve_target) = layer.msaa.as_ref().map_or((&layer.layer, None), |msaa| (msaa, Some(&layer.layer)));
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("kaye effects"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &target.depth_view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_pipeline(&self.pipelines.effect);
+                pass.set_vertex_buffer(0, self.corners.slice(..));
+                pass.set_index_buffer(self.corner_order.slice(..), wgpu::IndexFormat::Uint32);
+                for ((texture, _), range) in input.effects.iter().zip(corner_ranges) {
+                    pass.set_bind_group(1, texture.and_then(|t| textures.get(&t)).unwrap_or(no_texture), &[]);
+                    pass.draw_indexed(range, 0, 0..1);
+                }
+            }
+            if let Some(effects) = effects {
+                let mut pass = begin_small_pass(&mut encoder, &effects.shot, None);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(1, &self.no_texture, &[]);
+                pass.set_bind_group(2, &layer.both, &[]);
+                pass.set_pipeline(&self.pipelines.over_aside);
+                pass.draw(0..3, 0..1);
+            }
+        }
         if let Some(effects) = effects {
             let p = &self.pipelines;
             let mut steps: Vec<(&wgpu::RenderPipeline, &wgpu::BindGroup, &wgpu::TextureView)> = Vec::new();
@@ -1521,6 +1663,10 @@ impl ViewportRenderer {
             if let Some(effects) = effects {
                 pass.set_bind_group(2, &effects.all, &[]);
                 pass.set_pipeline(&self.pipelines.look);
+                pass.draw(0..3, 0..1);
+            } else if let Some(layer) = layer {
+                pass.set_bind_group(2, &layer.both, &[]);
+                pass.set_pipeline(&self.pipelines.over);
                 pass.draw(0..3, 0..1);
             }
             pass.set_vertex_buffer(0, self.vertices.slice(..));
@@ -1653,6 +1799,19 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::Bin
         (width, height) = ((width / 2).max(1), (height / 2).max(1));
     }
     create_texture_group(device, layout, sampler, &texture)
+}
+
+/// Room for this many corners, and the two triangles each four of them make.
+fn create_corner_buffers(device: &wgpu::Device, room: usize) -> (wgpu::Buffer, wgpu::Buffer) {
+    let corners = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("kaye effect corners"),
+        size: (room * std::mem::size_of::<Corner>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let order: Vec<u32> = (0..room as u32 / 4).flat_map(|i| [0, 1, 2, 0, 2, 3].map(|c| i * 4 + c)).collect();
+    let order = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("kaye effect order"), contents: bytemuck::cast_slice(&order), usage: wgpu::BufferUsages::INDEX });
+    (corners, order)
 }
 
 fn create_skin_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {

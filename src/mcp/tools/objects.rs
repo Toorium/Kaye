@@ -65,7 +65,7 @@ pub(super) fn specs() -> Vec<Spec> {
         Spec {
             name: "get_object",
             title: "Get object",
-            description: "Read everything about a shape, camera, rig or folder: where it is and how it's turned in the world, a shape's size, color, material and transparency, a camera's field of view, what it follows, which folder it's in, and the frames it has keys on. Reading another frame shows where it is then, without moving Kaye's frame.",
+            description: "Read everything about a shape, camera, rig or folder: where it is and how it's turned in the world, a shape's size, color, material and transparency, a camera's field of view, its lights, effects and Attachments with their settings, what it follows, which folder it's in, and the frames it has keys on. Reading another frame shows where it is then, without moving Kaye's frame.",
             kind: Kind::Look,
             schema: schema(json!({ "object": { "type": "string", "description": OBJECT }, "frame": { "type": "integer", "description": "The frame to read. Leave it out for the frame showing." } }), &["object"]),
         },
@@ -136,9 +136,42 @@ fn find_folder(ws: &Workspace, name: &str) -> Result<Option<FolderId>, String> {
     }
 }
 
-/// The bone a shape or camera is, which posing it moves.
+/// The bone a shape, camera or an effect standing by itself is, which posing it moves.
 pub(super) fn single_bone(scene: &Scene, rig: RigId) -> Option<BoneId> {
-    scene.live_bones(rig).into_iter().find(|b| matches!(scene.bones[*b].kind, BoneKind::Shape | BoneKind::Camera))
+    let alone = scene.rigs[rig].kind == RigKind::Object;
+    scene.live_bones(rig).into_iter().find(|b| match scene.bones[*b].kind {
+        BoneKind::Shape | BoneKind::Camera => true,
+        // A shape or a camera can have these in it, but isn't one.
+        BoneKind::Instance(_) => alone,
+        _ => false,
+    })
+}
+
+/// The lights, effects and Attachments in a rig or a shape, or the one it is, with their settings.
+fn instances_in(scene: &Scene, rig: RigId) -> Vec<Value> {
+    let found = scene.live_bones(rig).into_iter().filter_map(|b| Some((b, crate::instances::kind_of(scene, b)?)));
+    found
+        .map(|(bone, kind)| {
+            let inside = crate::instances::holder(scene, bone).map(|h| match h {
+                crate::instances::Holder::Part(part) => scene.parts[part].name.clone(),
+                crate::instances::Holder::Bone(of) => scene.bones[of].name.clone(),
+            });
+            let settings: serde_json::Map<String, Value> = kind
+                .props()
+                .iter()
+                .map(|p| {
+                    let numbers = crate::instances::number(scene, bone, *p).to_array();
+                    let value = match p.holds() {
+                        crate::props::Holds::Switch => json!(numbers[0] > 0.5),
+                        _ if p.width() == 1 => json!(round(numbers[0])),
+                        _ => json!(numbers[..p.width()].iter().map(|n| round(*n)).collect::<Vec<_>>()),
+                    };
+                    (p.label().to_lowercase().replace(' ', "_"), value)
+                })
+                .collect();
+            json!({ "name": scene.bones[bone].name, "kind": kind.label(), "in": inside, "settings": settings })
+        })
+        .collect()
 }
 
 /// A bone anywhere, as "Head" when only one rig has one, or as "Rig/Head".
@@ -332,6 +365,11 @@ fn set_object(ws: &mut Workspace, args: &Args) -> Result<String, String> {
             not_for(args, &POSED_ONLY, &what)?;
         }
         Object::Rig(rig) if ws.scene.rigs[rig].kind == RigKind::Camera => not_for(args, &SHAPE_ONLY, &format!("{before} is a camera, which"))?,
+        Object::Rig(rig) if ws.scene.rigs[rig].kind == RigKind::Object => {
+            let what = format!("{before} isn't a shape or a camera. It");
+            not_for(args, &SHAPE_ONLY, &what)?;
+            not_for(args, &["fov"], &what)?;
+        }
         Object::Rig(_) => not_for(args, &["fov"], &format!("{before} is a shape, which"))?,
     }
     let said = change(ws, object, &c)?;
@@ -582,6 +620,10 @@ fn get_object(ws: &mut Workspace, args: &Args) -> Result<String, String> {
                         entry["bounds"] = json!({ "min": point(min), "max": point(max) });
                     }
                 }
+            }
+            let instances = instances_in(scene, rig);
+            if !instances.is_empty() {
+                entry["lights_and_effects"] = Value::Array(instances);
             }
             entry
         }

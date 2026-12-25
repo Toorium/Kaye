@@ -14,6 +14,7 @@ use crate::camera::{ThroughView, ViewPreset};
 use crate::gizmo::{self, GizmoView, Handle, OpKind, Pivot, Space, axis_colors};
 use crate::assets::TextureData;
 use crate::clothing::BodyAtlas;
+use crate::effects;
 use crate::math::{Xf, ray_box};
 use crate::modifiers::{self, IkEnd, ModifierKind};
 use crate::onion::{Ghost, Side};
@@ -893,6 +894,11 @@ fn want_assets(app: &mut KayeApp) {
         let list = (0..count).filter(|p| wants(&parts[*p])).collect();
         app.asset_parts = Some((count, list));
     }
+    for bone in &app.scene.bones {
+        if let Some(texture) = bone.object.as_ref().filter(|_| !bone.removed).and_then(|o| o.look.as_ref()?.texture.as_deref()) {
+            app.assets.texture_named(texture);
+        }
+    }
     let accustomed = app.settings.viewport.shading == Shading::Accustomed;
     let Some((_, with_assets)) = &app.asset_parts else {
         return;
@@ -1537,12 +1543,14 @@ fn build_frame(app: &KayeApp, rect: Rect, ppp: f32) -> FrameInput {
     bones.append(&mut spindles);
     bones.append(&mut joints);
 
+    let view_proj = app.camera.view_proj(rect.aspect_ratio());
+    let effects = effect_items(app, view_proj, app.camera.eye(), looked_at(&app.camera), &mut parts.textures);
     FrameInput {
         size: [
             (rect.width() * ppp * app.settings.system.render_scale).round() as u32,
             (rect.height() * ppp * app.settings.system.render_scale).round() as u32,
         ],
-        view_proj: app.camera.view_proj(rect.aspect_ratio()),
+        view_proj,
         eye: app.camera.eye(),
         grid_y: app.view.show_grid_floor_y,
         grid_fade: (app.camera.dist * 7.0).max(70.0),
@@ -1553,6 +1561,7 @@ fn build_frame(app: &KayeApp, rect: Rect, ppp: f32) -> FrameInput {
         textures: parts.textures,
         material_maps: parts.material_maps,
         skinned: parts.skinned,
+        effects,
         bones_on_top: app.view.bones_on_top,
         lights: part_lights(app, looked_at(&app.camera)),
         style: scene_style(app),
@@ -1563,10 +1572,12 @@ fn build_frame(app: &KayeApp, rect: Rect, ppp: f32) -> FrameInput {
 /// The scene as a camera sees it: parts only, with nothing that isn't in the game.
 fn camera_frame(app: &KayeApp, picture: Rect, ppp: f32, camera: BoneId) -> FrameInput {
     let view = view_of(app, camera);
-    let parts = part_items(app, PartLook::Camera);
+    let mut parts = part_items(app, PartLook::Camera);
+    let view_proj = view.view_proj(picture.aspect_ratio());
+    let effects = effect_items(app, view_proj, view.frame.pos, ahead_of(&view), &mut parts.textures);
     FrameInput {
         size: [(picture.width() * ppp).round() as u32, (picture.height() * ppp).round() as u32],
-        view_proj: view.view_proj(picture.aspect_ratio()),
+        view_proj,
         eye: view.frame.pos,
         grid_y: app.view.show_grid_floor_y,
         grid_fade: 70.0,
@@ -1577,6 +1588,7 @@ fn camera_frame(app: &KayeApp, picture: Rect, ppp: f32, camera: BoneId) -> Frame
         textures: parts.textures,
         material_maps: parts.material_maps,
         skinned: parts.skinned,
+        effects,
         bones_on_top: false,
         lights: part_lights(app, ahead_of(&view)),
         style: scene_style(app),
@@ -1596,12 +1608,14 @@ pub(super) fn video_frame(app: &KayeApp, camera: &crate::camera::OrbitCamera, lo
 }
 
 fn still(app: &KayeApp, part_look: PartLook, camera: &crate::camera::OrbitCamera, look: crate::camera_effects::Look, size: [u32; 2]) -> FrameInput {
-    let parts = part_items(app, part_look);
+    let mut parts = part_items(app, part_look);
     let mut style = scene_style(app);
     style.background_alpha = 1.0;
+    let view_proj = camera.view_proj(size[0] as f32 / size[1].max(1) as f32);
+    let effects = effect_items(app, view_proj, camera.eye(), looked_at(camera), &mut parts.textures);
     FrameInput {
         size,
-        view_proj: camera.view_proj(size[0] as f32 / size[1].max(1) as f32),
+        view_proj,
         eye: camera.eye(),
         grid_y: app.view.show_grid_floor_y,
         grid_fade: (camera.dist * 7.0).max(70.0),
@@ -1612,11 +1626,43 @@ fn still(app: &KayeApp, part_look: PartLook, camera: &crate::camera::OrbitCamera
         textures: parts.textures,
         material_maps: parts.material_maps,
         skinned: parts.skinned,
+        effects,
         bones_on_top: false,
         lights: part_lights(app, looked_at(camera)),
         style,
         look,
     }
+}
+
+/// Every particle, Beam and Trail as one view sees it.
+fn effect_items(app: &KayeApp, view_proj: Mat4, eye: Vec3, around: Vec3, textures: &mut Vec<(u64, Arc<TextureData>)>) -> Vec<(Option<u64>, Vec<effects::Corner>)> {
+    if !effects::has_effects(&app.scene) {
+        return Vec::new();
+    }
+    let row = |i: usize| view_proj.row(i).truncate();
+    let eye = effects::Eye { pos: eye, right: row(0).normalize_or(Vec3::X), up: row(1).normalize_or(Vec3::Y), flat: row(3).length() < 1e-6 };
+    let around = effect_light(app, around);
+    let picture = |text: &str| app.assets.loaded_texture(texture_id(text)?).map(|data| [data.width, data.height]);
+    let view = effects::View { eye, lapped: app.lapped, light: &around, picture: &picture };
+    let batches = effects::draw(&app.scene, app.scene.dynamics.effects().as_deref(), &view);
+    let item = |batch: effects::Batch| {
+        let texture = batch.texture.as_deref().and_then(texture_id);
+        if let Some((id, data)) = texture.and_then(|id| Some((id, app.assets.loaded_texture(id)?))) {
+            if !textures.iter().any(|(t, _)| *t == id) {
+                textures.push((id, data.clone()));
+            }
+        }
+        (texture, batch.corners)
+    };
+    batches.into_iter().map(item).collect()
+}
+
+/// How brightly an effect with LightInfluence is lit at a point. Only Accustomed has Roblox's
+/// light. In the others it's what a plain effect has, so nothing's darker than it's meant to be.
+fn effect_light(app: &KayeApp, around: Vec3) -> impl Fn(Vec3) -> Vec3 {
+    let accustomed = (app.settings.viewport.shading == Shading::Accustomed).then(|| crate::lighting::of(&app.scene));
+    let lamps = part_lights(app, around);
+    move |at| accustomed.as_ref().map_or(Vec3::ONE, |light| light.on_effects(at, &lamps))
 }
 
 /// Where a camera's view is pointing, as the preview needs it.
