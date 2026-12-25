@@ -850,6 +850,12 @@ fn line_strip(view: LineView, a: Vec3, b: Vec3, width: f32) -> Option<Mat4> {
 
 /// Asks for every mesh and texture on show. Each one only ever starts once.
 fn want_assets(app: &mut KayeApp) {
+    for kept in &app.scene.meshes {
+        app.assets.provide_mesh(kept.id, &kept.mesh);
+    }
+    for kept in &app.scene.pictures {
+        app.assets.provide_picture(kept.id, &kept.data);
+    }
     let colors = app.settings.viewport.part_colors;
     // Most parts in a big model have nothing to fetch, and a part's assets never change once
     // it's in, so the ones that do are only listed again when parts are added.

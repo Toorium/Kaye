@@ -108,7 +108,7 @@ fn version_of(scene: &Scene, animation: &Animation) -> u32 {
     // A control that's been deleted is still in the file.
     let controls = scene.bones.iter().any(|b| matches!(b.kind, BoneKind::IkTop | BoneKind::Shake));
     // An older Kaye would open a scaled rig, and then export it with only some of it scaled.
-    if scene.rigs.iter().any(|r| r.scale != 1.0) || scene.bones.iter().any(|b| newest(b.kind)) || all().any(|m| matches!(m.kind, ModifierKind::Mover(_))) {
+    if !scene.meshes.is_empty() || scene.rigs.iter().any(|r| r.scale != 1.0) || scene.bones.iter().any(|b| newest(b.kind)) || all().any(|m| matches!(m.kind, ModifierKind::Mover(_))) {
         VERSION
     } else if controls || modifiers.into_iter().any(newer) {
         3

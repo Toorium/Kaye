@@ -201,6 +201,18 @@ impl AssetStore {
         self.textures.insert(id, Slot::Ready(Arc::new(texture)));
     }
 
+    /// Hands it a mesh the project keeps itself.
+    pub fn provide_mesh(&mut self, id: u64, mesh: &Arc<RobloxMesh>) {
+        if !matches!(self.meshes.get(&id), Some(Slot::Ready(had)) if Arc::ptr_eq(had, mesh)) {
+            self.meshes.insert(id, Slot::Ready(mesh.clone()));
+        }
+    }
+
+    /// The same for a picture, which is only read the first time.
+    pub fn provide_picture(&mut self, id: u64, file: &[u8]) {
+        self.textures.entry(id).or_insert_with(|| decode_texture(file).map_or(Slot::Missing, |t| Slot::Ready(Arc::new(t))));
+    }
+
     /// A new key might open up everything that was refused before.
     pub fn set_key(&mut self, key: &str) {
         if self.key != key {

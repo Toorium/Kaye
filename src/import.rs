@@ -27,7 +27,13 @@ pub struct Imported {
     pub sequences: Vec<Found>,
 }
 
+/// Every kind of file that opens as a rig.
+pub const EXTENSIONS: [&str; 7] = ["rbxm", "rbxmx", "rblxm", "fbx", "gltf", "glb", "obj"];
+
 pub fn import_file(path: &Path) -> Result<Imported, String> {
+    if crate::models::is_model(path) {
+        return crate::models::import_file(path);
+    }
     let bytes = std::fs::read(path).map_err(|e| format!("Could not read the file: {e}"))?;
     let name = path
         .file_name()
@@ -46,7 +52,7 @@ pub(crate) fn read_dom(bytes: &[u8]) -> Result<WeakDom, String> {
     } else if bytes.starts_with(b"<roblox") {
         rbx_xml::from_reader_default(bytes).map_err(|e| format!("Not a valid .rbxmx file: {e}"))
     } else {
-        Err("This is not a Roblox model file. Export a .rbxm or .rbxmx from Studio.".into())
+        Err("This is not a Roblox model file. Kaye opens .rbxm and .rbxmx from Studio, and .fbx, .gltf, .glb and .obj.".into())
     }
 }
 

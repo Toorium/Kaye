@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::dynamics::Dynamics;
 use crate::materials::Material;
 use crate::math::Xf;
+use crate::models::kept::{KeptMesh, KeptPicture};
 use crate::modifiers::{self, Modifier};
 use crate::movers;
 use crate::onion::OnionSkin;
@@ -620,6 +621,8 @@ pub struct RigState {
     /// each rig's file, its model and its clothes,
     rig_files: Vec<(String, Option<Arc<Vec<u8>>>, Option<String>, Option<String>)>,
     attachments: Vec<Attachment>,
+    /// The meshes Kaye keeps, whose weights can be painted.
+    meshes: Vec<KeptMesh>,
 }
 
 /// The order to place some of a scene in. Parents always come before children.
@@ -653,6 +656,11 @@ pub struct Scene {
     /// Roblox Attachments on parts, from the file or added in the Rigging tab.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// Meshes and pictures that aren't on Roblox yet, see `models`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub meshes: Vec<KeptMesh>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<KeptPicture>,
     /// Every pose held at rest and modifiers left out, as the Rigging tab shows a rig.
     #[serde(skip)]
     pub at_rest: AtRest,
@@ -1123,6 +1131,7 @@ impl Scene {
             skinned_order: self.skinned_order.clone(),
             rig_files: self.rigs.iter().map(|r| (r.source_file.clone(), r.model.clone(), r.shirt.clone(), r.pants.clone())).collect(),
             attachments: self.attachments.clone(),
+            meshes: self.meshes.clone(),
         }
     }
 
@@ -1202,6 +1211,12 @@ impl Scene {
         self.part_order = since(&state.part_order, &self.part_order);
         self.skinned_order = since(&state.skinned_order, &self.skinned_order);
         self.attachments = state.attachments.clone();
+        // One brought in since stays, for a redo.
+        for was in &state.meshes {
+            if let Some(kept) = self.meshes.iter_mut().find(|k| k.id == was.id) {
+                kept.mesh = was.mesh.clone();
+            }
+        }
     }
 
     /// Whether a part has gone, on its own or with the bone or rig that carries it.
@@ -1326,6 +1341,8 @@ impl Scene {
             a.part += po;
         }
         self.attachments.append(&mut other.attachments);
+        self.meshes.append(&mut other.meshes);
+        self.pictures.append(&mut other.pictures);
         self.folders.append(&mut other.folders);
         self.parts.append(&mut other.parts);
         self.bones.append(&mut other.bones);

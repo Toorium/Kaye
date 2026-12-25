@@ -2457,8 +2457,8 @@ impl KayeApp {
         self.importing += 1;
         std::thread::spawn(move || {
             let picked = rfd::FileDialog::new()
-                .set_title("Import a Roblox rig or animation")
-                .add_filter("Roblox model", &["rbxm", "rbxmx", "rblxm"])
+                .set_title("Import a rig or animation")
+                .add_filter("Rigs and models", &import::EXTENSIONS)
                 .add_filter("All files", &["*"])
                 .pick_files()
                 .unwrap_or_default();
@@ -2475,7 +2475,7 @@ impl KayeApp {
 
     /// Asks for a file to take a rig from, to put in the place of `rig`.
     pub fn open_replace_dialog(&mut self, ctx: &egui::Context, rig: RigId) {
-        let picked = || rfd::FileDialog::new().set_title("Replace a rig").add_filter("Roblox model", &["rbxm", "rbxmx", "rblxm"]).add_filter("All files", &["*"]).pick_file();
+        let picked = || rfd::FileDialog::new().set_title("Replace a rig").add_filter("Rigs and models", &import::EXTENSIONS).add_filter("All files", &["*"]).pick_file();
         self.read_replacement(ctx, rig, picked);
     }
 

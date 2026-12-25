@@ -29,6 +29,7 @@ pub mod materials;
 pub mod math;
 pub mod mcp;
 pub mod media;
+pub mod models;
 pub mod modifiers;
 pub mod movers;
 pub mod onion;

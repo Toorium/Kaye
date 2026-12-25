@@ -48,6 +48,13 @@ pub struct PoseRow {
     direction: u32,
 }
 
+impl PoseRow {
+    /// One that goes in a straight line to the next.
+    pub(crate) fn linear(name: String, parent: Option<String>, pose: Xf) -> Self {
+        Self { name, parent, pose, style: 0, direction: DIRECTION_IN }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Keyframe {
     /// In seconds, since the frame rate belongs to the project.
