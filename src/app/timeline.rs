@@ -319,6 +319,9 @@ fn animation_menu(app: &mut KayeApp, ui: &mut Ui) {
         if chrome::item(ui, "Clean Up Keys", "", true) {
             app.clean_up_keys(&app.rig_keys());
         }
+        if chrome::item(ui, "Correct Animation", "", true) {
+            app.correct_animation(false);
+        }
         ui.separator();
         chrome::menu(ui, "Priority", |ui| {
             let current = app.animation.priority();
@@ -1083,7 +1086,7 @@ fn keys_signature(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[Tra
     s.add_f32(layout.end);
     s.add_f32(app.timeline.scroll);
     s.add_f32(app.settings.animation.key_size);
-    for color in [theme::accent(), theme::ink(), theme::text(), theme::text_dim(), theme::window(), theme::extreme_key(), theme::breakdown_key()] {
+    for color in [theme::accent(), theme::ink(), theme::text(), theme::text_dim(), theme::window(), theme::extreme_key(), theme::breakdown_key(), theme::correction()] {
         s.add_color(color);
     }
     for row in rows {
@@ -1098,6 +1101,10 @@ fn keys_signature(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[Tra
     }
     for bone in bones {
         s.add(app.animation.tracks.get(bone).map_or(0, |t| t.keys.generation()));
+    }
+    let marks = app.correcting.as_ref().map(|c| c.marks()).unwrap_or_default();
+    for (bone, marks) in bones.iter().filter_map(|b| Some((b, marks.get(b)?))) {
+        s.add((*bone, marks));
     }
     s.add((app.animation.start, app.animation.end));
     s.add_set(app.timeline.selected.iter());
@@ -1164,6 +1171,21 @@ fn key_look(kind: KeyKind, selected: bool, plain: Color32, size: f32) -> (Color3
     (color, if kind == KeyKind::Breakdown { size - 1.0 } else { size })
 }
 
+/// Rings round the keys Autocorrect would change, with a line to where one would go.
+fn correction_marks(shapes: &mut Vec<Shape>, layout: &Layout2, marks: &[(FrameNumber, Option<FrameNumber>, bool)], y: f32, size: f32) {
+    for (frame, to, now) in marks {
+        let color = if *now { theme::correction() } else { theme::correction().gamma_multiply(0.6) };
+        let stroke = Stroke::new(if *now { 2.0 } else { 1.0 }, color);
+        let at = pos2(layout.x(*frame as f32), y);
+        if let Some(to) = to {
+            let to = pos2(layout.x(*to as f32), y);
+            shapes.push(Shape::line_segment([at, to], stroke));
+            shapes.push(Shape::circle_filled(to, 2.5, color));
+        }
+        shapes.push(Shape::circle_stroke(at, size + 2.0, stroke));
+    }
+}
+
 fn key_shapes(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[TrackRow], shapes: &mut Vec<Shape>) {
     let size = app.settings.animation.key_size;
     let pad = size * 2.0;
@@ -1184,6 +1206,12 @@ fn key_shapes(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[TrackRo
             }
         }
     }
+    let marks = app.correcting.as_ref().map(|c| c.marks()).unwrap_or_default();
+    let mut all: Vec<_> = bones.iter().filter_map(|b| marks.get(b)).flatten().copied().collect();
+    // The one being looked at last, over any other on the same frame.
+    all.sort_unstable_by_key(|(frame, to, now)| (*frame, *now, *to));
+    all.dedup();
+    correction_marks(shapes, layout, &all, center, size);
     let mut markers = Markers::new();
     for (frame, (selected, kind)) in frames {
         let (fill, size) = key_look(kind, selected, theme::text_dim(), size - 1.0);
@@ -1214,6 +1242,9 @@ fn key_shapes(app: &KayeApp, layout: &Layout2, bones: &[BoneId], rows: &[TrackRo
                     (layout.x(pair[0].frame as f32), layout.x(pair[1].frame as f32), Stroke::new(width, Color32::from_white_alpha(28)))
                 });
                 add_bars(shapes, bars, y);
+                if let Some(marks) = marks.get(&bone) {
+                    correction_marks(shapes, layout, marks, y, size);
+                }
                 for key in keys {
                     let (fill, size) = key_look(key.kind, app.timeline.selected.contains(&(bone, key.frame)), theme::ink(), size);
                     markers.add(shapes, pos2(layout.x(key.frame as f32), y), size, key.easing.style == EaseStyle::Constant, fill);
@@ -1492,6 +1523,10 @@ fn key_menu(app: &mut KayeApp, ui: &mut Ui) {
     }
     if ui.add_enabled(targets.len() > 1, Button::new("Clean Up")).clicked() {
         app.clean_up_keys(&targets);
+        ui.close();
+    }
+    if ui.add(Button::new("Correct")).clicked() {
+        app.correct_animation(true);
         ui.close();
     }
     if ui.add(Button::new("Delete").shortcut_text(app.key_text(Action::DeleteSelectedKeys))).clicked() {

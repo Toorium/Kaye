@@ -2,6 +2,7 @@
 
 pub mod accustomed;
 pub mod animation;
+pub mod autocorrect;
 pub mod app;
 pub mod assets;
 #[cfg(windows)]

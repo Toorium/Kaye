@@ -110,6 +110,7 @@ ui_colors! {
     Record, "record", "Auto Key On", "Keys", "The Auto Key button while it's recording.";
     ExtremeKey, "extreme_key", "Extremes", "Keys", "Keys on the timeline marked as extremes.";
     BreakdownKey, "breakdown_key", "Breakdowns", "Keys", "Keys on the timeline marked as breakdowns.";
+    Correction, "correction", "Corrections", "Keys", "Keys Autocorrect would change, and the pose they'd have.";
     Warning, "warning", "Warnings", "Messages", "Messages about something that may need a look.";
     Error, "error", "Errors", "Messages", "Messages about something that went wrong.";
     RigIcon, "rig_icon", "Rigs", "Icons", "The icon of a rig in the Workspace.";
@@ -306,6 +307,10 @@ pub fn sound_icon() -> Color32 {
 pub fn extreme_key() -> Color32 {
     colors().get(UiColor::ExtremeKey)
 }
+pub fn correction() -> Color32 {
+    colors().get(UiColor::Correction)
+}
+
 pub fn breakdown_key() -> Color32 {
     colors().get(UiColor::BreakdownKey)
 }
@@ -433,6 +438,7 @@ fn build(theme: &ThemeSettings, tooltips: bool) -> Colors {
             SoundIcon => rgb(0xE5, 0x9A, 0xC4),
             ExtremeKey => rgb(0xF2, 0xC1, 0x4E),
             BreakdownKey => rgb(0x6F, 0xB4, 0xEA),
+            Correction => rgb(0x5F, 0xE0, 0x8C),
             Overlay => rgb(0xEC, 0xEC, 0xEC),
             // The same line as between the panels, so the view has no frame of its own.
             ActivePanel => mix(panel, Color32::BLACK, if light_theme { 0.2 } else { 0.63 }),

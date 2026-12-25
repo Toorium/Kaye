@@ -2,13 +2,14 @@
 //! moving keys along the timeline, putting frames in or taking them out, breakdowns,
 //! clearing poses, markers and onion skins, as the timeline and the Animation tab do.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use glam::{Quat, Vec3};
 use serde_json::{Value, json};
 
 use super::{Args, BONES, FRAME, KEY, Kind, Outcome, RIG, Spec, bone_names, color, count, find_animation, find_bones, find_rig, flag, focus, frame, go, list, plain, schema, text, within};
 use crate::animation::{FrameNumber, Key, KeyId, LAST_FRAME, MARKER_NAME};
+use crate::autocorrect::{self, Fix};
 use crate::breakdown;
 use crate::math::Xf;
 use crate::onion::{self, MAX_GHOSTS, MAX_STEP, OnionMode, OnionSkin};
@@ -88,6 +89,25 @@ pub(super) fn specs() -> Vec<Spec> {
             description: "Key bones on a frame between their keys, as Breakdown does: amount 0 is the key before, 1 the key after and 0.5 halfway, and it can go 0.5 past either. Leave bones out for every bone that has keys either side.",
             kind: Kind::Change,
             schema: schema(json!({ "rig": rig, "bones": bones, "frame": { "type": "integer", "description": FRAME }, "amount": { "type": "number" } }), &["amount"]),
+        },
+        Spec {
+            name: "correct_animation",
+            title: "Correct animation",
+            description: "Find keys that are out of line with the ones around them, as Correct Animation does: a pose that jumps off the path of the motion, or keys that come too early or too late. It only says what it found, unless accept is true, which corrects all of it. First and last keys, holds, keys marked Extreme and standing feet are left alone. Look at what it found first, since something odd can be meant. Leave bones out for the whole rig, and start and end out for every key.",
+            kind: Kind::Change,
+            schema: schema(
+                json!({
+                    "rig": rig,
+                    "bones": bones,
+                    "start": { "type": "integer" },
+                    "end": { "type": "integer" },
+                    "strength": { "type": "number", "description": "0 to 1: how little it takes to be out of line, and how much of it is corrected. 0.5 when left out." },
+                    "poses": { "type": "boolean", "description": "Look at where bones are. On when left out." },
+                    "timing": { "type": "boolean", "description": "Look at when keys come. On when left out." },
+                    "accept": { "type": "boolean" },
+                }),
+                &[],
+            ),
         },
         Spec {
             name: "clean_up_keys",
@@ -191,6 +211,7 @@ pub(super) fn run(name: &str, args: &Args, ws: &mut Workspace) -> Option<Result<
         "shift_frames" => shift_frames(ws, args),
         "breakdown" => add_breakdown(ws, args),
         "clean_up_keys" => clean_up_keys(ws, args),
+        "correct_animation" => correct_animation(ws, args),
         "mirror_cycle" => mirror_cycle(ws, args),
         "get_walk_speed" => walk_speed(ws, args),
         "clear_pose" => clear_pose(ws, args),
@@ -388,6 +409,39 @@ fn clean_up_keys(ws: &mut Workspace, args: &Args) -> Result<String, String> {
     let left = clean.apply(&mut ws.animation, allowed);
     ws.show();
     Ok(format!("Cleaned up {} to {left}, with nothing more than {allowed} studs off.", count(clean.keys, "key")))
+}
+
+fn correct_animation(ws: &mut Workspace, args: &Args) -> Result<String, String> {
+    let rig = find_rig(ws, args)?;
+    let usual = autocorrect::Settings::default();
+    let settings = autocorrect::Settings {
+        strength: within(args, "strength", 0.0, 1.0)?.unwrap_or(usual.strength),
+        poses: flag(args, "poses")?.unwrap_or(true),
+        timing: flag(args, "timing")?.unwrap_or(true),
+    };
+    let (start, end) = (frame(args, "start")?.unwrap_or(FrameNumber::MIN), frame(args, "end")?.unwrap_or(FrameNumber::MAX));
+    focus(ws, rig);
+    let bones = find_bones(ws, rig, args, || ws.scene.live_bones(rig))?;
+    let tracks = bones.iter().filter_map(|b| Some((*b, ws.animation.tracks.get(b)?)));
+    let keys: HashSet<KeyId> = tracks.flat_map(|(b, t)| t.keys.iter().map(move |k| (b, k.frame))).filter(|(_, f)| (start..=end).contains(f)).collect();
+    let leave = HashSet::new();
+    let found = autocorrect::look(&ws.scene, &ws.animation, Some(&keys), settings, &leave);
+    if found.is_empty() {
+        return Ok("Nothing looks out of line.".to_string());
+    }
+    if flag(args, "accept")?.unwrap_or(false) {
+        let done = autocorrect::accept_all(&ws.scene, &mut ws.animation, Some(&keys), settings, &leave);
+        ws.show();
+        return Ok(format!("Corrected {}.", count(done, "thing")));
+    }
+    let lines = found.iter().take(60).map(|fix| match fix {
+        Fix::Pose { bone, frame, from, to } => {
+            let (turn, along) = (from.rot.angle_between(to.rot).to_degrees(), from.pos.distance(to.pos));
+            format!("{} on frame {frame} is off by {turn:.1} degrees and {along:.2} studs", ws.scene.bones[*bone].name)
+        }
+        Fix::Timing { bones, frame, to } => format!("{} on frame {frame} would fit better on frame {to}", bone_names(ws, bones)),
+    });
+    Ok(format!("Found {}, and changed nothing yet:\n{}", count(found.len(), "thing"), lines.collect::<Vec<_>>().join("\n")))
 }
 
 fn mirror_cycle(ws: &mut Workspace, args: &Args) -> Result<String, String> {

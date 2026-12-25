@@ -436,6 +436,7 @@ fn keys_clean_up_and_a_step_makes_a_cycle() {
     let mut ws = workspace();
     said(&mut ws, "set_range", json!({ "end": 40 }));
     assert!(refused(&mut ws, "clean_up_keys", json!({})).contains("no keys"));
+    assert_eq!(said(&mut ws, "correct_animation", json!({})), "Nothing looks out of line.");
     assert!(refused(&mut ws, "mirror_cycle", json!({})).contains("no keys to mirror"));
     assert!(said(&mut ws, "get_walk_speed", json!({})).starts_with("The feet don't match"));
     for frame in 0..=20 {

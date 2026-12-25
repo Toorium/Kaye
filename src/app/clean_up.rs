@@ -37,6 +37,7 @@ impl KayeApp {
     /// Thins these keys out and opens the box that says by how much.
     pub fn clean_up_keys(&mut self, keys: &[KeyId]) {
         self.commit_open_edits();
+        self.correcting = None;
         let Some(clean) = CleanUp::new(&self.scene, &self.animation, keys) else {
             self.toast(ToastKind::Warning, "There are no keys to clean up.");
             return;

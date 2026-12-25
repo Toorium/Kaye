@@ -5,6 +5,7 @@ mod breakdown;
 mod by_id;
 mod chrome;
 mod clean_up;
+mod correcting;
 pub mod connect;
 mod dragout;
 pub mod graph;
@@ -371,6 +372,9 @@ pub struct KayeApp {
     pub breakdown: Option<breakdown::Slider>,
     /// The Clean Up Keys box, while it's open.
     clean_up: Option<clean_up::Cleaning>,
+    /// Correct Animation, while it has something to show.
+    pub correcting: Option<correcting::Correcting>,
+    watching: correcting::Watching,
     walking: walking::Walking,
     /// How far the floor has gone by under a walk, while it does.
     floor_gone: Option<glam::Vec2>,
@@ -579,6 +583,8 @@ impl KayeApp {
             session: None,
             breakdown: None,
             clean_up: None,
+            correcting: None,
+            watching: Default::default(),
             walking: walking::Walking::default(),
             floor_gone: None,
             held_key: None,
@@ -3088,6 +3094,8 @@ impl KayeApp {
         self.hovered_spot = None;
         self.breakdown = None;
         self.clean_up = None;
+        self.correcting = None;
+        self.watching = Default::default();
         self.publish.leave_project();
         self.rendering.leave_project();
         self.view.placing_point = None;
@@ -3936,7 +3944,7 @@ impl KayeApp {
         }
         // An open menu owns the keyboard, so Esc closes it instead of deselecting.
         let blocked = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.prefs.capturing.is_some() || self.leaving.is_some() || self.connect.is_open() || self.by_id.is_open() || self.publish.is_open() || self.rendering.is_open() || self.update.is_showing() || self.ai.is_asking() || self.timeline.is_typing();
-        if blocked || timeline::scaling_keys(self, ctx) || breakdown::keys(self, ctx) || clean_up::keys(self, ctx) {
+        if blocked || timeline::scaling_keys(self, ctx) || breakdown::keys(self, ctx) || clean_up::keys(self, ctx) || correcting::keys(self, ctx) {
             return;
         }
 
@@ -4460,6 +4468,7 @@ impl eframe::App for KayeApp {
         self.apply_settings_changes(&ctx);
         self.settle_live_edit(&ctx);
         self.follow_last_key();
+        self.follow_corrections();
         self.note_typing(&ctx);
         self.drop_unfocused_keys();
         self.tag_new_steps();
