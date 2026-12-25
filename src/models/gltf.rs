@@ -35,6 +35,7 @@ pub(super) fn read(bytes: &[u8], path: &Path) -> Result<Raw, String> {
     let data = |buffer: gltf::Buffer| buffers.get(buffer.index()).map(Vec::as_slice);
 
     let mut raw = Raw::default();
+    let start = Mat4::from_translation(middle(bytes).unwrap_or_default());
     // Where each of the file's nodes went, parents first.
     let mut place: Vec<Option<usize>> = vec![None; document.nodes().count()];
     let scene = document.default_scene().or_else(|| document.scenes().next()).ok_or("There's no scene in that file.")?;
@@ -47,6 +48,7 @@ pub(super) fn read(bytes: &[u8], path: &Path) -> Result<Raw, String> {
             continue;
         }
         let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+        let local = if parent.is_none() { start * local } else { local };
         let at = raw.nodes.len();
         place[node.index()] = Some(at);
         world.push(parent.map_or(Mat4::IDENTITY, |p| world[p]) * local);
@@ -127,6 +129,15 @@ pub(super) fn read(bytes: &[u8], path: &Path) -> Result<Raw, String> {
         raw.motions.extend(read_motion(&animation, &data, &place, &raw.nodes));
     }
     Ok(raw)
+}
+
+/// Where the middle of a file Kaye made was in its rig.
+fn middle(bytes: &[u8]) -> Option<Vec3> {
+    let length = u32::from_le_bytes(bytes.strip_prefix(b"glTF")?.get(8..12)?.try_into().ok()?) as usize;
+    let head: serde_json::Value = serde_json::from_slice(bytes.get(20..20 + length)?).ok()?;
+    let at = &head["asset"]["extras"]["kayeMiddle"];
+    let at = Vec3::new(at[0].as_f64()? as f32, at[1].as_f64()? as f32, at[2].as_f64()? as f32);
+    at.is_finite().then_some(at)
 }
 
 /// Data written in the file itself, or in one beside it.

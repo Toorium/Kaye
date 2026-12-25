@@ -24,7 +24,7 @@ use crate::login::Login;
 use crate::math::Xf;
 use crate::publish::{self, Creator, Kind, Servers, Trouble, Upload};
 use crate::rbxmesh::{self, RobloxMesh, Weights, asset_id};
-use crate::scene::{PartId, RigId, Scene};
+use crate::scene::{BoneId, PartId, RigId, Scene};
 use crate::skeleton;
 use crate::weights::{kept_mesh, kept_parts, mesh_fit};
 
@@ -449,13 +449,45 @@ fn floats(list: impl IntoIterator<Item = f32>) -> Vec<u8> {
     list.into_iter().flat_map(f32::to_le_bytes).collect()
 }
 
-/// A rig's meshes at rest as a `.glb`, one unit to a stud, with each mesh's pieces as they
-/// went in. `turn` is which way of the rig's is straight ahead in the file.
+/// The middle of a rig's body, seen from the rig itself. Studio's Importer puts the root part
+/// at the middle of the file, which would be between the feet.
+fn middle_of(scene: &Scene, bones: &[BoneId], frames: &[Xf], parts: &[PartId]) -> Vec3 {
+    let place: HashMap<&str, usize> = bones.iter().enumerate().map(|(i, b)| (scene.bones[*b].name.as_str(), i)).collect();
+    let mut held = vec![0.0; bones.len()];
+    for part in parts {
+        let Some(mesh) = kept_mesh(scene, *part) else { continue };
+        let fit = mesh_fit(&scene.parts[*part], mesh);
+        let positions: Vec<Vec3> = mesh.positions.iter().map(|p| fit.transform_point3(*p)).collect();
+        for (area, w) in skeleton::areas(&positions, &mesh.indices).into_iter().zip(&mesh.weights) {
+            for i in (0..4).filter(|i| w.amounts[*i] > 0) {
+                if let Some(at) = mesh.bones.get(w.bones[i] as usize).and_then(|n| place.get(n.as_str())) {
+                    held[*at] += area * f32::from(w.amounts[i]) / 255.0;
+                }
+            }
+        }
+    }
+    let ups: Vec<Option<usize>> = bones.iter().map(|b| skeleton::parent(scene, *b).and_then(|p| bones.iter().position(|o| *o == p))).collect();
+    let spots: Vec<Vec3> = frames.iter().map(|f| f.pos).collect();
+    skeleton::main_spot(&ups, &spots, &held).unwrap_or_default()
+}
+
+/// Characters look along +Z in a `.glb`, and Roblox turns every one it takes to look along -Z.
+/// A point or direction of Roblox's, as it goes in the file.
+fn about(v: Vec3) -> Vec3 {
+    Vec3::new(-v.x, v.y, -v.z)
+}
+
+/// A rig's meshes at rest as a `.glb`, one unit to a stud, with each mesh's pieces as Roblox
+/// should make them. `turn` is which way of the rig's is straight ahead once they're there.
 fn write(scene: &Scene, rig: RigId, parts: &[PartId], turn: Quat) -> Result<(Vec<u8>, Vec<Vec<RobloxMesh>>), String> {
     let rest = scene.rest_pose();
-    let space = Xf::new(turn, Vec3::ZERO).inverse() * scene.rigs[rig].placement.inverse();
+    let back = scene.rigs[rig].placement.inverse();
     let bones = skeleton::bones(scene, rig);
-    let frames: Vec<Xf> = bones.iter().map(|b| space * rest.bones[*b]).collect();
+    let frames: Vec<Xf> = bones.iter().map(|b| back * rest.bones[*b]).collect();
+    let middle = middle_of(scene, &bones, &frames, parts);
+    let space = Xf::new(turn, Vec3::ZERO).inverse() * Xf::new(Quat::IDENTITY, -middle) * back;
+    let half = Xf::new(Quat::from_xyzw(0.0, 1.0, 0.0, 0.0), Vec3::ZERO);
+    let frames: Vec<Xf> = bones.iter().map(|b| half * space * rest.bones[*b]).collect();
     let place: HashMap<&str, u16> = bones.iter().enumerate().map(|(i, b)| (scene.bones[*b].name.as_str(), i as u16)).collect();
 
     let mut glb = Glb::default();
@@ -515,12 +547,13 @@ fn write(scene: &Scene, rig: RigId, parts: &[PartId], turn: Quat) -> Result<(Vec
         for piece in &pieces {
             let count = piece.positions.len();
             let (middle, size) = piece.bounds();
-            let spots = glb.list(floats(piece.positions.iter().flat_map(|p| p.to_array())), count, FLOAT, "VEC3", VERTICES);
+            let middle = about(middle);
+            let spots = glb.list(floats(piece.positions.iter().flat_map(|p| about(*p).to_array())), count, FLOAT, "VEC3", VERTICES);
             glb.accessors[spots]["min"] = json!((middle - size * 0.5).to_array());
             glb.accessors[spots]["max"] = json!((middle + size * 0.5).to_array());
             let mut has = json!({
                 "POSITION": spots,
-                "NORMAL": glb.list(floats(piece.normals.iter().flat_map(|n| n.to_array())), count, FLOAT, "VEC3", VERTICES),
+                "NORMAL": glb.list(floats(piece.normals.iter().flat_map(|n| about(*n).to_array())), count, FLOAT, "VEC3", VERTICES),
                 "TEXCOORD_0": glb.list(floats(piece.uvs.iter().flatten().copied()), count, FLOAT, "VEC2", VERTICES),
             });
             let skinned = !piece.weights.is_empty() && !bones.is_empty();
@@ -548,7 +581,8 @@ fn write(scene: &Scene, rig: RigId, parts: &[PartId], turn: Quat) -> Result<(Vec
     nodes.extend(mesh_nodes);
 
     let mut file = json!({
-        "asset": { "version": "2.0", "generator": "Kaye" },
+        // For opening it in Kaye again, with the rig where it was.
+        "asset": { "version": "2.0", "generator": "Kaye", "extras": { "kayeMiddle": about(turn.inverse() * middle).to_array() } },
         "scene": 0,
         "scenes": [{ "nodes": [holder] }],
         "nodes": nodes,

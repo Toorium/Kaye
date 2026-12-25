@@ -218,7 +218,19 @@ fn build(mut raw: Raw, file_name: &str) -> Result<Imported, String> {
     let mut parts: Vec<(Ref, Xf)> = Vec::new();
     // Several meshes on one skeleton share it, so it sits in a part of its own.
     if raw.surfaces.len() > 1 && !bones.is_empty() {
-        let at = Xf::new(Quat::IDENTITY, frames[bones[0]].pos);
+        let place: HashMap<usize, usize> = bones.iter().enumerate().map(|(i, b)| (*b, i)).collect();
+        let mut held = vec![0.0; bones.len()];
+        for surface in &raw.surfaces {
+            let areas = crate::skeleton::areas(&surface.positions, &surface.indices);
+            let carrier = above(Some(surface.node)).filter(|_| surface.pulls.is_empty());
+            for (i, area) in areas.iter().enumerate() {
+                let pulls = surface.pulls.get(i).into_iter().flatten().copied().chain(carrier.map(|b| (b, 1.0)));
+                pulls.for_each(|(b, w)| if let Some(at) = place.get(&b) { held[*at] += w * area });
+            }
+        }
+        let ups: Vec<Option<usize>> = bones.iter().map(|b| above(raw.nodes[*b].parent).and_then(|p| place.get(&p).copied())).collect();
+        let spots: Vec<Vec3> = bones.iter().map(|b| frames[*b].pos).collect();
+        let at = Xf::new(Quat::IDENTITY, crate::skeleton::main_spot(&ups, &spots, &held).unwrap_or(spots[0]));
         let part = InstanceBuilder::new("Part").with_name("RootPart").with_property("CFrame", cframe(at)).with_property("Size", Vector3::new(1.0, 1.0, 1.0)).with_property("Transparency", 1.0f32).with_property("CanCollide", false);
         parts.push((dom.insert(model, part), at));
     }

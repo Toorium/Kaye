@@ -79,6 +79,11 @@ fn mesh_file(mesh: &RobloxMesh) -> Vec<u8> {
     out
 }
 
+/// Roblox does this to every `.glb`, as seen on a real one.
+fn half_turn(v: [f32; 3]) -> Vec3 {
+    Vec3::new(-v[0], v[1], -v[2])
+}
+
 /// Reads a `.glb` that went up the way Roblox might, and makes the model and meshes it would.
 /// `spoil` can change each mesh first.
 fn roblox_makes(glb: &[u8], pictures: bool, spoil: &dyn Fn(&mut RobloxMesh)) -> HashMap<u64, Vec<u8>> {
@@ -91,8 +96,8 @@ fn roblox_makes(glb: &[u8], pictures: bool, spoil: &dyn Fn(&mut RobloxMesh)) -> 
         let made = node.mesh().unwrap().primitives().next().unwrap();
         let reader = made.reader(|b| Some(&buffers[b.index()]));
         let mut mesh = RobloxMesh {
-            positions: reader.read_positions().unwrap().map(Vec3::from).collect(),
-            normals: reader.read_normals().unwrap().map(Vec3::from).collect(),
+            positions: reader.read_positions().unwrap().map(half_turn).collect(),
+            normals: reader.read_normals().unwrap().map(half_turn).collect(),
             uvs: reader.read_tex_coords(0).unwrap().into_f32().collect(),
             indices: reader.read_indices().unwrap().into_u32().collect(),
             ..Default::default()
@@ -162,12 +167,10 @@ fn the_file_opens_again_as_the_same_rig() {
     std::fs::remove_file(&path).unwrap();
     let mut back = back.unwrap().scene;
     back.evaluate();
-    // Files from elsewhere are turned around on the way in.
-    let turned = |p: Vec3| Quat::from_rotation_y(std::f32::consts::PI) * p;
     for bone in skeleton::bones(&scene, 0) {
         let name = &scene.bones[bone].name;
         let other = back.bones.iter().find(|b| b.name == *name).unwrap_or_else(|| panic!("no {name}"));
-        let (a, b) = (scene.bones[bone].frame.pos, turned(other.frame.pos));
+        let (a, b) = (scene.bones[bone].frame.pos, other.frame.pos);
         assert!(a.distance(b) < 1e-3, "{name}: {a} and {b}");
     }
     let sizes = |s: &Scene| { let mut all: Vec<Vec3> = s.parts.iter().filter(|p| p.class == "MeshPart").map(|p| p.size).collect(); all.sort_by(|a, b| a.x.total_cmp(&b.x)); all };
@@ -318,4 +321,30 @@ fn a_heavy_mesh_goes_up_in_pieces() {
     let before = mesh_parts(&scene).len();
     scene.sent.take_in(sent);
     assert_eq!(mesh_parts(&scene).len(), before + pieces.len() - 1, "each piece is a MeshPart of its own");
+}
+
+#[test]
+fn the_middle_of_the_file_is_the_middle_of_the_body() {
+    // A stick person whose top bone lies between the feet, with names that say nothing.
+    let at = |x: f32, y: f32| Vec3::new(x, y, 0.0);
+    let ups = [None, Some(0), Some(1), Some(2), Some(3), Some(3), Some(3), Some(1), Some(1), Some(5), Some(9), Some(9)];
+    let spots = [at(0.0, 0.0), at(0.0, 3.0), at(0.0, 4.0), at(0.0, 5.0), at(0.0, 6.0), at(1.0, 5.5), at(-1.0, 5.5), at(0.5, 3.0), at(-0.5, 3.0), at(2.0, 5.5), at(2.1, 5.5), at(2.1, 5.4)];
+    let held = [0.0, 3.0, 3.0, 4.0, 2.0, 2.0, 2.0, 4.0, 4.0, 0.5, 0.01, 0.01];
+    assert_eq!(skeleton::main_spot(&ups, &spots, &held), Some(at(0.0, 4.0)));
+    // A chain has no torso, and with no mesh there's only the first bone to go by.
+    assert_eq!(skeleton::main_spot(&[None, Some(0), Some(1)], &spots[..3], &[0.0, 1.0, 1.0]), Some(spots[1]));
+    assert_eq!(skeleton::main_spot(&ups, &spots, &[0.0; 12]), Some(spots[0]));
+    assert_eq!(skeleton::main_spot(&[], &[], &[]), None);
+
+    let scene = open("man.fbx");
+    let glb = send::model_file(&scene, 0).unwrap();
+    let (document, buffers, _) = gltf::import_slice(&glb).unwrap();
+    let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+    for mesh in document.meshes() {
+        let spots = mesh.primitives().next().unwrap().reader(|b| Some(&buffers[b.index()])).read_positions().unwrap().map(|p| p[1]).collect::<Vec<_>>();
+        low = spots.iter().copied().fold(low, f32::min);
+        high = spots.iter().copied().fold(high, f32::max);
+    }
+    let up = -low / (high - low);
+    assert!((0.4..0.8).contains(&up), "the middle is {up} of the way up");
 }

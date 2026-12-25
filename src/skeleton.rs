@@ -282,6 +282,63 @@ pub fn set_parent(scene: &mut Scene, bone: BoneId, up: Option<BoneId>) -> Result
     Ok(())
 }
 
+/// The share of a body a bone has to hold, with all that hangs from it, to count as a part of it.
+const COUNTS: f32 = 0.02;
+
+/// The middle of a body, such as a person's torso, for a root part to go. It goes by how the
+/// bones branch and how much of the mesh each one holds, since rigs name their bones anyhow.
+/// `ups` are their parents, `at` where they are and `held` how much of the mesh they hold.
+pub fn main_spot(ups: &[Option<usize>], at: &[Vec3], held: &[f32]) -> Option<Vec3> {
+    let whole: f32 = held.iter().sum();
+    if whole <= 0.0 {
+        return at.first().copied();
+    }
+    let mut branch = vec![0.0; ups.len()];
+    for (bone, holds) in held.iter().enumerate() {
+        let mut up = Some(bone);
+        // A loop would never end otherwise.
+        for _ in 0..ups.len() {
+            let Some(b) = up else { break };
+            branch[b] += holds;
+            up = ups[b];
+        }
+    }
+    let limbs = |bone: usize| -> Vec<usize> { (0..ups.len()).filter(|b| ups[*b] == Some(bone) && branch[*b] > whole * COUNTS).collect() };
+    let mut hips = (0..ups.len()).filter(|b| ups[*b].is_none()).max_by(|a, b| branch[*a].total_cmp(&branch[*b]))?;
+    // One that holds nothing and carries it all is there to move the whole rig, often from
+    // between the feet.
+    while held[hips] <= whole * COUNTS {
+        let Some(next) = limbs(hips).into_iter().find(|b| branch[*b] >= branch[hips] * 0.9) else { break };
+        hips = next;
+    }
+    // The next place that limbs come out of is the other end of the torso.
+    let chest = |mut bone: usize| {
+        for _ in 0..ups.len() {
+            let limbs = limbs(bone);
+            match limbs.len() {
+                0 => return None,
+                1 | 2 => bone = *limbs.iter().max_by(|a, b| branch[**a].total_cmp(&branch[**b]))?,
+                _ => return Some(bone),
+            }
+        }
+        None
+    };
+    let out = limbs(hips);
+    let chests: Vec<usize> = out.iter().filter_map(|b| chest(*b)).collect();
+    Some(if out.len() > 1 && chests.len() == 1 { (at[hips] + at[chests[0]]) * 0.5 } else { at[hips] })
+}
+
+/// How much surface each corner of a mesh stands for.
+pub fn areas(positions: &[Vec3], indices: &[u32]) -> Vec<f32> {
+    let mut areas = vec![0.0; positions.len()];
+    for t in indices.chunks_exact(3) {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| positions[i as usize]);
+        let area = (b - a).cross(c - a).length() / 6.0;
+        t.iter().for_each(|i| areas[*i as usize] += area);
+    }
+    areas
+}
+
 /// Where the rig's middle is, left to right, seen from the rig itself.
 pub fn middle(scene: &Scene, rig: RigId) -> f32 {
     let back = scene.rigs[rig].placement.inverse();
