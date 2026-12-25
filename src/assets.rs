@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::clothing::BodyAtlas;
-use crate::login::{DOWNLOAD, Login, Pass};
+use crate::login::{Login, Pass};
 use crate::publish::Trouble;
 use crate::rbxmesh::{self, RobloxMesh};
 
@@ -595,7 +595,7 @@ fn download_as(id: u64, (header, secret): Pass) -> Result<Vec<u8>, NoAsset> {
 /// An asset through the sign-in or key, or with neither when that doesn't get it.
 fn download(id: u64, login: &Login) -> Result<Vec<u8>, NoAsset> {
     let mut with_key = Err(NoAsset::Missing);
-    for pass in login.passes(DOWNLOAD) {
+    for pass in login.passes() {
         let got = match pass {
             Ok(pass) => download_as(id, pass),
             Err(Trouble::SignIn) => Err(NoAsset::Key),

@@ -29,8 +29,6 @@ const BACK: &str = "kaye://signed-in";
 const APP: &str = "3642922326467136698";
 /// Looking up who it is, uploading, and downloading what's theirs.
 const SCOPES: &str = "openid profile asset:read asset:write legacy-asset:manage";
-pub const UPLOAD: &str = "asset:write";
-pub const DOWNLOAD: &str = "legacy-asset:manage";
 
 /// How long someone has to finish in the browser.
 const PATIENCE: Duration = Duration::from_secs(15 * 60);
@@ -83,16 +81,17 @@ impl Login {
         self.session.is_none() && self.key.is_empty()
     }
 
-    /// Every way in there is for this, best first. It can ask Roblox for a new token.
-    pub fn passes(&self, scope: &str) -> Vec<Result<Pass, Trouble>> {
-        let session = self.session.iter().filter(|s| s.may(scope)).map(|s| s.token().map(|t| ("Authorization", format!("Bearer {t}"))));
+    /// Every way in there is, best first. It can ask Roblox for a new token. What the sign-in
+    /// says it allows isn't gone by, since only Roblox knows what it takes.
+    pub fn passes(&self) -> Vec<Result<Pass, Trouble>> {
+        let session = self.session.iter().map(|s| s.token().map(|t| ("Authorization", format!("Bearer {t}"))));
         let key = Some(&self.key).filter(|k| !k.is_empty()).map(|k| Ok(("x-api-key", k.clone())));
         session.chain(key).collect()
     }
 
-    /// Whether uploads go through the sign-in and not the key.
-    pub fn signed_in_for(&self, scope: &str) -> Option<&Arc<Session>> {
-        self.session.as_ref().filter(|s| s.may(scope) && !s.is_over())
+    /// Whoever is signed in, when that hasn't ended.
+    pub fn signed_in(&self) -> Option<&Arc<Session>> {
+        self.session.as_ref().filter(|s| !s.is_over())
     }
 }
 
@@ -187,8 +186,9 @@ impl Session {
         Some(Arc::new(Self { user: saved.user, name: saved.name, scope: saved.scope, place, now: Mutex::default(), over: AtomicBool::new(false) }))
     }
 
-    pub fn may(&self, scope: &str) -> bool {
-        self.scope.split(' ').any(|s| s == scope)
+    /// What Roblox said the sign-in allows, for telling someone why it was refused.
+    pub fn allows(&self) -> &str {
+        &self.scope
     }
 
     /// Roblox ended it, or it was ended in another window.

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use kaye::login::{self, DOWNLOAD, Login, Place, Session, SigningIn, Store, UPLOAD};
+use kaye::login::{self, Login, Place, Session, SigningIn, Store};
 use kaye::publish::{self, Creator, Kind, Servers, Trouble, Upload};
 use roblox::{Request, USER, finished, good_day, serve};
 use serde_json::{Value, json};
@@ -45,6 +45,9 @@ fn desk(name: &str) -> Desk {
     let (kept, long, off) = (seen.clone(), lasts.clone(), down.clone());
     let others = good_day(0, Arc::default());
     let made = Mutex::new(0);
+    // Roblox may not list what it allows the way it was asked for.
+    let scope = if name.starts_with("unlisted") { "openid profile" } else { "openid profile asset:read asset:write legacy-asset:manage" };
+    let refuses = name == "unlisted-refused";
     let url = serve(0, move |request| {
         kept.lock().unwrap().push(request.clone());
         if off.load(Ordering::Relaxed) {
@@ -59,13 +62,14 @@ fn desk(name: &str) -> Desk {
                 let mut made = made.lock().unwrap();
                 *made += 1;
                 good.push(format!("refresh-{made}"));
-                (200, json!({ "access_token": format!("access-{made}"), "refresh_token": format!("refresh-{made}"), "token_type": "Bearer", "expires_in": *long.lock().unwrap(), "scope": "openid profile asset:read asset:write legacy-asset:manage" }))
+                (200, json!({ "access_token": format!("access-{made}"), "refresh_token": format!("refresh-{made}"), "token_type": "Bearer", "expires_in": *long.lock().unwrap(), "scope": scope }))
             }
             "/oauth/v1/token/revoke" => {
                 good.lock().unwrap().retain(|g| *g != field(request, "token"));
                 (200, Value::Null)
             }
             "/oauth/v1/userinfo" => (200, json!({ "sub": USER.to_string(), "preferred_username": "Someone" })),
+            "/assets/v1/assets" if refuses && request.header("x-api-key").is_empty() => (403, json!({ "message": "Not this creator." })),
             _ => others(request),
         }
     });
@@ -102,7 +106,7 @@ impl Desk {
 }
 
 fn bearer(login: &Login) -> Result<String, Trouble> {
-    login.passes(UPLOAD).into_iter().next().unwrap().map(|(name, value)| format!("{name}: {value}"))
+    login.passes().into_iter().next().unwrap().map(|(name, value)| format!("{name}: {value}"))
 }
 
 fn as_login(session: &Arc<Session>) -> Login {
@@ -230,7 +234,7 @@ fn one_that_roblox_ended_falls_back_on_the_key() {
     let session = desk.sign_in("code=code-1").unwrap();
     session.sign_out();
     let both = Login { session: Some(session), key: "my-key".to_string() };
-    let ways = both.passes(DOWNLOAD);
+    let ways = both.passes();
     assert_eq!(ways[0], Err(Trouble::SignIn));
     assert_eq!(ways[1], Ok(("x-api-key", "my-key".to_string())));
     assert!(publish::account(&desk.place.servers, &both).is_ok(), "the key says who it is");
@@ -249,4 +253,23 @@ fn uploads_go_through_the_sign_in() {
     let ours: Vec<_> = seen.iter().filter(|r| r.path.starts_with("/assets/")).collect();
     assert!(ours.len() >= 2 && ours.iter().all(|r| r.header("authorization") == "Bearer access-1" && r.header("x-api-key").is_empty()));
     assert!(!seen.iter().any(|r| r.path.contains("introspect")));
+}
+
+#[test]
+fn what_the_sign_in_lists_doesnt_stop_an_upload() {
+    let upload = Upload { name: "Walk".into(), description: "Walk".into(), creator: Creator::Me, kind: Kind::Animation, file: b"file".to_vec() };
+    let desk_a = desk("unlisted");
+    let login = as_login(&desk_a.sign_in("code=code-1").unwrap());
+    let account = publish::account(&desk_a.place.servers, &login).unwrap();
+    assert!(account.downloads);
+    assert!(publish::publish(&desk_a.place.servers, &login, USER, &upload).is_ok());
+    // Roblox itself saying no is another thing, and then a key gets a turn.
+    let desk_b = desk("unlisted-refused");
+    let login = as_login(&desk_b.sign_in("code=code-1").unwrap());
+    match publish::publish(&desk_b.place.servers, &login, USER, &upload) {
+        Err(Trouble::Denied(why)) => assert!(why.starts_with("Not this creator (") && why.contains("openid profile"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    let both = Login { key: "my-key".to_string(), ..login };
+    assert!(publish::publish(&desk_b.place.servers, &both, USER, &upload).is_ok());
 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::login::{DOWNLOAD, Login, Pass, UPLOAD};
+use crate::login::{Login, Pass};
 
 /// The most Roblox takes in one upload.
 const MOST_BYTES: usize = 20 * 1024 * 1024;
@@ -154,7 +154,7 @@ impl Trouble {
             Self::Permission => "This connection to Roblox doesn't include uploading. Connect again and allow it.".to_string(),
             Self::Denied(why) if why.is_empty() => "Roblox refused, without saying why. If you signed in, connect again and select this account or group on Roblox's page.".to_string(),
             Self::Denied(why) => format!("Roblox refused: {}. If you signed in, connect again and select this account or group on Roblox's page.", why.trim_end_matches('.')),
-            Self::Download => "Kaye also has to download the model back. Your key needs legacy-asset with manage for that.".to_string(),
+            Self::Download => "Kaye also has to download the model back, and Roblox refused that. Connect again, or use an API key that has legacy-asset with manage.".to_string(),
             Self::SignIn => "Your Roblox sign-in has ended. Sign in again.".to_string(),
             Self::NotAllowed => "Kaye wasn't allowed in on Roblox's page.".to_string(),
             Self::TimedOut => "Nothing came back from the browser. Try again.".to_string(),
@@ -220,12 +220,12 @@ pub(crate) fn read(answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>
     Ok(Answer { status, body })
 }
 
-/// The way in for an upload.
-fn pass(login: &Login) -> Result<Pass, Trouble> {
+/// The first way in that works from `after` on, and which one it is.
+fn pass(login: &Login, after: usize) -> Result<(usize, Pass), Trouble> {
     let mut first = None;
-    for pass in login.passes(UPLOAD) {
+    for (way, pass) in login.passes().into_iter().enumerate().skip(after) {
         match pass {
-            Ok(pass) => return Ok(pass),
+            Ok(pass) => return Ok((way, pass)),
             Err(trouble) => first = first.or(Some(trouble)),
         }
     }
@@ -235,8 +235,8 @@ fn pass(login: &Login) -> Result<Pass, Trouble> {
 /// Who it is. Fails when they can't upload.
 pub fn account(servers: &Servers, login: &Login) -> Result<Account, Trouble> {
     let agent = agent();
-    if let Some(session) = login.signed_in_for(UPLOAD) {
-        return Ok(Account { user: session.user, groups: groups(&agent, servers, session.user), downloads: session.may(DOWNLOAD) || !login.key.is_empty() });
+    if let Some(session) = login.signed_in() {
+        return Ok(Account { user: session.user, groups: groups(&agent, servers, session.user), downloads: true });
     }
     if login.key.is_empty() {
         return Err(Trouble::Permission);
@@ -298,9 +298,27 @@ pub fn publish(servers: &Servers, login: &Login, user: u64, upload: &Upload) -> 
         "creationContext": { "creator": creator },
     });
     let (body, boundary) = form(&request.to_string(), upload.kind, &upload.file);
-    let (header, secret) = pass(login)?;
-    let sent = agent.post(format!("{}/assets/v1/assets", servers.cloud)).header(header, secret).header("Content-Type", format!("multipart/form-data; boundary={boundary}")).send(&body[..]);
-    let mut operation = read(sent)?.accepted()?;
+    let send = |(header, secret): Pass| {
+        let sent = agent.post(format!("{}/assets/v1/assets", servers.cloud)).header(header, secret).header("Content-Type", format!("multipart/form-data; boundary={boundary}")).send(&body[..]);
+        read(sent)?.accepted()
+    };
+    let (mut way, first) = pass(login, 0)?;
+    let mut answer = send(first);
+    // A key can be allowed what a sign-in isn't.
+    if let Err(Trouble::Denied(why)) = &answer {
+        let why = why.clone();
+        answer = match pass(login, way + 1) {
+            Ok((next, other)) => {
+                way = next;
+                send(other)
+            }
+            Err(_) => Err(Trouble::Denied(match login.signed_in() {
+                Some(session) => format!("{} (this sign-in allows: {})", if why.is_empty() { "it gave no reason" } else { why.trim_end_matches('.') }, session.allows()),
+                None => why,
+            })),
+        };
+    }
+    let mut operation = answer?;
     let path = operation["path"].as_str().map(str::to_string);
     let started = std::time::Instant::now();
     loop {
@@ -314,7 +332,7 @@ pub fn publish(servers: &Servers, login: &Login, user: u64, upload: &Upload) -> 
             return Err(Trouble::Slow);
         }
         std::thread::sleep(servers.pause);
-        let asked = pass(login).and_then(|(header, secret)| read(agent.get(format!("{}/assets/v1/{path}", servers.cloud)).header(header, secret).call()));
+        let asked = pass(login, way).and_then(|(_, (header, secret))| read(agent.get(format!("{}/assets/v1/{path}", servers.cloud)).header(header, secret).call()));
         // It's up already, so one lost answer or a busy moment only means asking again.
         operation = match asked {
             Ok(Answer { status: 429 | 500.., .. }) | Err(Trouble::Offline) => continue,
