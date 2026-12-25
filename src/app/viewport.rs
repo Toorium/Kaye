@@ -318,7 +318,6 @@ fn scene_view(app: &mut KayeApp, ui: &mut Ui, rect: Rect, frame: &mut eframe::Fr
     walking::strip(app, ui, rect);
     camera_inset(app, ui, rect, frame);
     super::clean_up::window(app, &ctx, rect);
-    super::correcting::window(app, &ctx, rect);
     paint_toasts(app, &painter, rect);
     drop_overlay(&ctx, &painter, rect);
     if app.scene.is_empty() {
@@ -1342,28 +1341,24 @@ fn plain_mesh(p: &Part) -> MeshKind {
     }
 }
 
-/// The onion skin copies and what Autocorrect would do, as see-through parts in their color. They go in the
+/// The onion skin copies, as see-through parts in their side's color. They go in the
 /// transparent pass, so the rig itself hides any copy behind it, and nothing can pick them.
 fn add_ghosts(app: &KayeApp, draws: &mut PartDraws) {
     if !app.view.show_parts {
         return;
     }
     let scene = &app.scene;
-    let corrected = app.correcting.iter().flat_map(|c| c.ghosts()).map(|g| (g, linear(theme::correction()).truncate(), 0.45));
-    let onions = app.onion.ghosts.iter().filter_map(|ghost| {
+    for ghost in &app.onion.ghosts {
         let rig = &scene.rigs[ghost.rig];
-        let onion = rig.onion.filter(|o| o.shown)?;
+        let Some(onion) = rig.onion.filter(|o| o.shown && rig.visible && !rig.removed) else {
+            continue;
+        };
         let rgb = match ghost.side {
             Side::Before => onion.before_color,
             Side::After => onion.after_color,
         };
-        Some((ghost, linear_rgb(rgb), onion.clamped().opacity * ghost.strength))
-    });
-    for (ghost, tint, alpha) in onions.chain(corrected) {
-        let rig = &scene.rigs[ghost.rig];
-        if !rig.visible || rig.removed {
-            continue;
-        }
+        let tint = linear_rgb(rgb);
+        let alpha = onion.clamped().opacity * ghost.strength;
         if alpha <= 0.0 {
             continue;
         }

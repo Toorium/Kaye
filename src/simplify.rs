@@ -64,7 +64,7 @@ struct Slopes {
 }
 
 /// How far the end of a limb is from its joint, with everything hanging from it.
-pub(crate) fn reach(scene: &Scene, rest: &[Xf], bone: BoneId) -> f32 {
+fn reach(scene: &Scene, rest: &[Xf], bone: BoneId) -> f32 {
     if scene.bones[bone].kind == BoneKind::Camera {
         return CAMERA_REACH;
     }

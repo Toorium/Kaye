@@ -252,10 +252,6 @@ pub struct AnimationSettings {
     pub allow_negative_frames: bool,
     /// The animation ends on its last key, and the end follows as keys come and go.
     pub smart_timeline: bool,
-    /// Marks a key that's out of line as soon as it's set.
-    pub correct_while_animating: bool,
-    /// What Autocorrect looks for.
-    pub correct: crate::autocorrect::Settings,
     pub default_fps: f32,
     pub default_end: i32,
     pub looping: bool,
@@ -290,8 +286,6 @@ impl Default for AnimationSettings {
             key_size: 6.0,
             allow_negative_frames: false,
             smart_timeline: false,
-            correct_while_animating: false,
-            correct: Default::default(),
             default_fps: 30.0,
             default_end: 120,
             looping: true,
