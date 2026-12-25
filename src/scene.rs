@@ -159,6 +159,13 @@ pub struct Decal {
     pub tiling: Option<Tiling>,
 }
 
+impl Decal {
+    /// Whether it's the face every new character starts with, by either of its names.
+    fn is_classic_smile(&self) -> bool {
+        self.tiling.is_none() && (self.texture.to_ascii_lowercase().ends_with("textures/face.png") || crate::rbxmesh::asset_id(&self.texture) == Some(144080495))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tiling {
     pub studs_u: f32,
@@ -168,6 +175,14 @@ pub struct Tiling {
 }
 
 impl Part {
+    /// The decals that are drawn. Making a character with a head of its own, such as a dynamic
+    /// head, leaves Roblox's classic smile behind on it. Studio draws that over the head's own
+    /// face, which nobody wants, so Kaye doesn't.
+    pub fn shown_decals(&self) -> impl Iterator<Item = &Decal> {
+        let own_face = self.name == "Head" && self.mesh_asset.is_some() && self.texture_asset.is_some();
+        self.decals.iter().filter(move |d| !(own_face && d.is_classic_smile()))
+    }
+
     /// Fully transparent parts such as HumanoidRootPart are helpers, not visuals.
     pub fn is_helper(&self) -> bool {
         self.transparency >= 0.999

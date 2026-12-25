@@ -417,3 +417,18 @@ fn sharpening_a_rig_can_be_undone_and_is_saved() {
     scene.restore_rig_state(&before);
     assert!(!scene.rigs[0].sharp);
 }
+
+/// A dynamic head keeps the classic smile it was made with, which isn't its face.
+#[test]
+fn a_head_with_its_own_face_doesnt_wear_the_leftover_smile() {
+    let scene = sample("R6WithAccessories.rbxm");
+    let head = scene.parts.iter().find(|p| p.name == "Head").unwrap();
+    assert!(head.mesh_asset.is_some() && head.texture_asset.is_some());
+    let mut head = head.clone();
+    let decal = |texture: &str| kaye::scene::Decal { texture: texture.to_string(), face: kaye::scene::Face::Front, color: [1.0; 3], transparency: 0.0, tiling: None };
+    let shown = |p: &kaye::scene::Part| p.shown_decals().map(|d| d.texture.clone()).collect::<Vec<_>>();
+    head.decals = vec![decal("rbxasset://textures/face.png"), decal("http://www.roblox.com/asset/?id=144080495"), decal("rbxassetid://123")];
+    assert_eq!(shown(&head), ["rbxassetid://123"], "a face someone picked stays");
+    head.texture_asset = None;
+    assert_eq!(shown(&head).len(), 3, "a head with no face of its own needs it");
+}

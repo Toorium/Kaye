@@ -1275,7 +1275,7 @@ fn material_surface(app: &KayeApp, material: crate::materials::Material, draws: 
 fn add_decals(app: &KayeApp, p: &Part, parts: &mut Vec<DrawItem>, draws: &mut PartDraws) {
     let (center, size) = p.drawn_box();
     let world = p.world.matrix();
-    for decal in &p.decals {
+    for decal in p.shown_decals() {
         let Some(id) = decal_picture(app, decal, draws) else {
             continue;
         };
@@ -1315,7 +1315,7 @@ fn decal_picture(app: &KayeApp, decal: &crate::scene::Decal, draws: &mut PartDra
 /// Decals on a real mesh, which Roblox lays over the whole of it by its own UVs whichever side
 /// they're set to. A face on a mesh head is one.
 fn add_mesh_decals(app: &KayeApp, p: &Part, mesh: MeshKind, model: Mat4, parts: &mut Vec<DrawItem>, draws: &mut PartDraws) {
-    for decal in p.decals.iter().filter(|d| d.tiling.is_none()) {
+    for decal in p.shown_decals().filter(|d| d.tiling.is_none()) {
         if let Some(id) = decal_picture(app, decal, draws) {
             let color = linear_color(decal.color, (1.0 - decal.transparency).clamp(0.0, 1.0));
             parts.push(DrawItem { mesh, texture: Some(id), model, color, edge: Vec4::ZERO, surface: Surface { finish: Finish::Decal, ..Surface::PLAIN } });
