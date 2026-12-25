@@ -137,6 +137,9 @@ impl Default for ThemeSettings {
 #[serde(default)]
 pub struct ViewportSettings {
     pub shading: Shading,
+    /// Only in the file, see `Settings::written`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub accustomed: bool,
     pub background: ViewportBackground,
     pub background_top: Rgb,
     pub background_bottom: Rgb,
@@ -171,6 +174,7 @@ impl Default for ViewportSettings {
     fn default() -> Self {
         Self {
             shading: Shading::Studio,
+            accustomed: false,
             background: ViewportBackground::Solid,
             background_top: [0x3D, 0x3D, 0x3D],
             background_bottom: [0x2F, 0x2F, 0x2F],
@@ -511,6 +515,9 @@ impl Settings {
     /// they'd been chosen. This moves those to the current look and leaves anything
     /// the user really changed alone.
     pub fn upgraded(mut self) -> Self {
+        if std::mem::take(&mut self.viewport.accustomed) {
+            self.viewport.shading = Shading::Accustomed;
+        }
         if self.look < 1 {
             let theme = &mut self.theme;
             follow_default(&mut theme.panel, [0x20, 0x20, 0x20], [0x2B, 0x2B, 0x2B]);
@@ -552,6 +559,16 @@ impl Settings {
 
     /// Losing this isn't worth interrupting anyone over, since the settings still
     /// apply for the current session.
+    /// As it goes in the file. Kaye 2.0.0 forgets every setting when it meets a shading it
+    /// doesn't know, so there it says Shaded, with the real one beside it.
+    fn written(&self) -> Self {
+        let mut written = self.clone();
+        if written.viewport.shading == Shading::Accustomed {
+            (written.viewport.shading, written.viewport.accustomed) = (Shading::Shaded, true);
+        }
+        written
+    }
+
     pub fn save(&self) {
         let Some(path) = settings_path() else {
             return;
@@ -559,7 +576,7 @@ impl Settings {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let mut written = self.clone();
+        let mut written = self.written();
         if key_kept_securely() {
             let key = &self.system.roblox_api_key;
             let stored = crate::secrets::load_key().unwrap_or_default() == *key || crate::secrets::save_key(key);
@@ -895,6 +912,16 @@ mod tests {
 
         settings.keys.set(Action::Grab, Action::Grab.default_combo());
         assert!(!settings.keys.0.contains_key(&Action::Grab), "defaults aren't stored");
+    }
+
+    #[test]
+    fn an_older_kaye_can_read_what_accustomed_leaves() {
+        let mut settings = Settings::default();
+        settings.viewport.shading = Shading::Accustomed;
+        let text = serde_json::to_string(&settings.written()).unwrap();
+        assert!(!text.contains("Accustomed") && text.contains(r#""shading":"Shaded""#));
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap().upgraded().viewport, settings.viewport);
+        assert!(!serde_json::to_string(&Settings::default().written()).unwrap().contains("accustomed"));
     }
 
     #[test]
