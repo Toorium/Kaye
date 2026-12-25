@@ -70,8 +70,8 @@ impl KayeApp {
         let last = self.animation.clips.iter().rev().find_map(|c| c.published).and_then(|p| p.group);
         let name = self.scene.rigs[rig].name.chars().take(publish::NAME_LENGTH).collect();
         self.send.form = Some(Form { rig, name, creator: last.map_or(Creator::Me, Creator::Group), trouble: None, opening: true, done: false });
-        if self.login().is_empty() {
-            self.connect.ask_to_publish();
+        if !self.may_upload() {
+            self.send.form = None;
         }
     }
 
@@ -196,6 +196,8 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
     }
     if change_key {
         app.publish.forget_account();
-        app.connect.ask_to_publish();
+        if app.change_account() {
+            app.send.form = None;
+        }
     }
 }

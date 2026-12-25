@@ -641,7 +641,7 @@ fn system(app: &mut KayeApp, ui: &mut Ui) {
     row(ui, if crate::login::available() { "API Key (Optional)" } else { "API Key" }, |ui| {
         ui.add_sized([FIELD_WIDTH, 20.0], egui::TextEdit::singleline(&mut s.roblox_api_key).password(true));
         theme::raised(ui);
-        get_key = ui.button("Get a Key...").clicked();
+        get_key = ui.button("Get Key...").clicked();
     });
     // See src/mcp: an AI app reaches Kaye through `kaye --mcp`, which Copy Setup sets up.
     heading(ui, "AI Apps");

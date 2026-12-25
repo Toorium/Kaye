@@ -114,16 +114,15 @@ impl KayeApp {
         self.export_rig().and_then(|rig| self.animation.active_clip(rig))
     }
 
-    /// Opens the window on an animation. Without a way into Roblox it asks for that first.
+    /// Opens the window on an animation. Without an account it asks for that first.
     pub fn open_publish(&mut self, clip: usize) {
         if let (Some(form), true) = (&mut self.publish.form, self.publish.sending.is_some()) {
             form.hidden = false;
             return;
         }
         self.pause();
-        self.publish.form = Some(self.publish_form(clip));
-        if self.login().is_empty() {
-            self.connect.ask_to_publish();
+        if self.may_upload() {
+            self.publish.form = Some(self.publish_form(clip));
         }
     }
 
@@ -278,7 +277,9 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
         }
         // Its permissions can be changed on Roblox without the key changing.
         app.publish.account = None;
-        app.connect.ask_to_publish();
+        if app.change_account() && let Some(form) = &mut app.publish.form {
+            form.hidden = true;
+        }
     }
 }
 

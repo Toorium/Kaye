@@ -417,6 +417,9 @@ pub struct Settings {
     /// field read as 0.
     #[serde(default)]
     pub look: u32,
+    /// Signing in with Roblox has come up by itself, which it does once.
+    #[serde(default)]
+    pub sign_in_offered: bool,
     pub interface: InterfaceSettings,
     pub theme: ThemeSettings,
     pub viewport: ViewportSettings,

@@ -364,7 +364,7 @@ const SECTIONS: [&str; 8] = ["interface", "theme", "viewport", "lighting", "anim
 
 /// Preferences an AI app neither reads nor changes: the Open Cloud key is a secret, and the
 /// AI apps switch and port are how it's connected at all.
-const HIDDEN: [&str; 4] = ["look", "system.roblox_api_key", "system.ai_apps", "system.ai_port"];
+const HIDDEN: [&str; 5] = ["look", "sign_in_offered", "system.roblox_api_key", "system.ai_apps", "system.ai_port"];
 
 /// The ranges Preferences' own sliders and fields keep to, so nothing set here can make
 /// Kaye unusable.

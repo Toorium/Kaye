@@ -185,6 +185,9 @@ fn window_call(app: &mut KayeApp, ctx: &egui::Context, window: Window) -> Reply 
         }
         Window::Publish { clip, name, description } => {
             let title = app.animation.clips[clip].name.clone();
+            if app.login().is_empty() && !crate::login::available() {
+                return Reply::error("Kaye isn't connected to Roblox. The owner can connect it under Edit > Preferences > System.".to_string());
+            }
             if app.offer_publish(clip, name, description) {
                 Reply::text(format!("Publish to Roblox is open on \"{title}\" for the owner to check. It only goes up if they click Publish, and get_scene gives its ID after that."))
             } else {

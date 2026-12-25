@@ -1,6 +1,8 @@
-//! The popup that asks for a way into Roblox: signing in, or an Open Cloud API key for anyone
-//! who'd rather. It comes up the first time something needs one, since rigs stay grey boxes
-//! without it.
+//! The popup for signing in with Roblox. It comes up once by itself, the first time Kaye is
+//! opened, and after that when something needs an account.
+//!
+//! The same popup has a page on making an API key, which only Get Key in Preferences opens.
+//! Nothing else brings it up or asks for a key.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,7 +11,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use egui::{CornerRadius, FontId, Frame, Id, Key, Margin, Modal, Rect, RichText, ScrollArea, Sense, Spinner, TextEdit, Ui, Vec2, pos2, vec2};
 
 use super::loading::PlayOnce;
-use super::{KayeApp, chrome, theme};
+use super::preferences::PrefsTab;
+use super::{KayeApp, ToastKind, chrome, theme};
 use crate::login::{self, Session, SigningIn};
 use crate::publish::Trouble;
 
@@ -20,9 +23,9 @@ const WHY_KEY: &str = "Your rigs use meshes and textures that are stored on Robl
     Without one, rigs still open, but their parts show up as plain grey boxes. \
     The key stays on this computer, and it only takes a minute to make.";
 
-/// For a key that's here already but was made without the permission to publish.
-const WHY_KEY_PUBLISH: &str = "Publishing puts an animation on your Roblox account, and your API key isn't allowed to do that yet. \
-    You can allow it on Roblox, and the key stays the same.";
+/// For when there's a key already, which may only lack a permission.
+const HAVE_KEY: &str = "Kaye has a key already. To let it do more, edit it on Roblox's page and pick what's missing from steps 3 and 4. The key stays the same. \
+    Or make a new one:";
 
 const WHY: &str = "Your rigs use meshes and textures that are stored on Roblox, and Kaye needs to be let in to download them. \
     Without that, rigs still open, but their parts show up as plain grey boxes.";
@@ -44,11 +47,11 @@ pub struct Connect {
     key: String,
     /// It's about uploading, rather than seeing a rig.
     publishing: bool,
-    /// The page for an API key, rather than for signing in.
+    /// The page for an API key, rather than for signing in. Only Get Key opens it.
     by_key: bool,
     signing: Option<Signing>,
     trouble: Option<String>,
-    /// It has come up by itself, which is only done once.
+    /// It has come up since Kaye was opened, or been spoken of, so it doesn't again by itself.
     offered: bool,
     art: PlayOnce,
 }
@@ -67,7 +70,7 @@ impl Drop for Signing {
 
 impl Default for Connect {
     fn default() -> Self {
-        Self { open: false, key: String::new(), publishing: false, by_key: !login::available(), signing: None, trouble: None, offered: false, art: PlayOnce::connect() }
+        Self { open: false, key: String::new(), publishing: false, by_key: false, signing: None, trouble: None, offered: false, art: PlayOnce::connect() }
     }
 }
 
@@ -81,12 +84,12 @@ impl Connect {
         self.signing = None;
     }
 
-    /// Brings it up, with the animation from the start.
+    /// Brings it up for signing in, with the animation from the start.
     pub fn ask(&mut self) {
         *self = Self { open: true, offered: true, ..Self::default() };
     }
 
-    /// On the page about API keys.
+    /// On the page about API keys, for Get Key.
     pub fn ask_for_key(&mut self, key: &str) {
         self.ask();
         (self.by_key, self.key) = (true, key.to_string());
@@ -132,11 +135,50 @@ fn open_page(ctx: &egui::Context, page: &str) {
     ctx.open_url(egui::OpenUrl::new_tab(page));
 }
 
-/// Asks for a way into Roblox the first time something needs one, and once a launch at most.
+impl KayeApp {
+    /// Whether Kaye can upload. When it can't, this asks for signing in, or says where to go
+    /// while there's no signing in.
+    pub(super) fn may_upload(&mut self) -> bool {
+        if !self.login().is_empty() {
+            return true;
+        }
+        if login::available() {
+            self.connect.ask_to_publish();
+            return true;
+        }
+        self.toast(ToastKind::Warning, "Kaye isn't connected to Roblox yet. You can connect it under Edit > Preferences > System.");
+        false
+    }
+
+    /// From a window that found the account can't do what it's for. Returns whether that window
+    /// has to make way for Preferences.
+    pub(super) fn change_account(&mut self) -> bool {
+        if login::available() {
+            self.connect.ask_to_publish();
+            return false;
+        }
+        (self.prefs_open, self.prefs.tab) = (true, PrefsTab::System);
+        true
+    }
+}
+
+/// Asks for signing in the first time Kaye is opened, and when a rig needs it, once a launch at
+/// most.
 fn offer(app: &mut KayeApp, ctx: &egui::Context) {
-    let busy = app.home.open || app.loader.is_covering() || app.publish.is_open() || app.send.is_open() || ctx.input(|i| i.pointer.any_down()) || egui::Popup::is_any_open(ctx) || ctx.egui_wants_keyboard_input();
-    if app.assets.needs_login && !app.connect.offered && !busy && !app.playing {
-        app.connect.ask();
+    let busy = app.loader.is_covering() || app.publish.is_open() || app.send.is_open() || ctx.input(|i| i.pointer.any_down()) || egui::Popup::is_any_open(ctx) || ctx.egui_wants_keyboard_input();
+    if app.connect.offered || busy || app.playing || app.roblox.is_some() {
+        return;
+    }
+    let first = !app.settings.sign_in_offered;
+    let needed = app.assets.needs_login && !app.home.open;
+    if login::available() {
+        if first || needed {
+            app.settings.sign_in_offered = true;
+            app.connect.ask();
+        }
+    } else if needed {
+        app.connect.offered = true;
+        app.toast(ToastKind::Warning, "Some meshes can't be downloaded until Kaye is connected to Roblox, under Edit > Preferences > System.");
     }
 }
 
@@ -169,9 +211,8 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
     let art_height = (window_height - OTHER_CONTENT).clamp(ART_HEIGHT.0, ART_HEIGHT.1);
     let text_height = (window_height - art_height - FIXED_CONTENT).max(40.0);
     let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
-    let (mut save, mut turn) = (false, false);
-    let own_key = app.settings.system.roblox_api_key.clone();
-    let changing_key = app.connect.publishing && !own_key.is_empty();
+    let mut save = false;
+    let has_own = !app.settings.system.roblox_api_key.trim().is_empty();
     // Clicking outside is ignored, since coming back from the browser can be that click.
     // Each page has its own size, which egui remembers by its ID.
     Modal::new(Id::unique(if by_key { "connect_to_roblox" } else { "sign_in_with_roblox" })).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::ZERO)).show(ctx, |ui| {
@@ -184,17 +225,13 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
         Frame::new().inner_margin(Margin { left: 18, right: 18, top: 15, bottom: 14 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
             if by_key {
-                chrome::dialog_title(ui, if changing_key { "Let Kaye Publish" } else { "Connect Kaye to Roblox" });
+                chrome::dialog_title(ui, "Get an API Key");
                 ui.add_space(2.0);
                 // A small window or a large UI scale scrolls this, and keeps the buttons in reach.
                 ScrollArea::vertical().max_height(text_height).auto_shrink([false, true]).show(ui, |ui| {
-                    paragraph(ui, if changing_key { WHY_KEY_PUBLISH } else { WHY_KEY });
+                    paragraph(ui, if has_own { HAVE_KEY } else { WHY_KEY });
                     ui.add_space(8.0);
-                    if changing_key {
-                        steps_to_publish(ui);
-                    } else {
-                        steps(ui);
-                    }
+                    steps(ui);
                 });
                 ui.add_space(6.0);
                 theme::sunken(ui);
@@ -204,8 +241,7 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
                 ui.add_space(8.0);
                 chrome::dialog_buttons(ui, |ui| {
                     save |= ui.add_enabled(has_key, chrome::main_button("Save Key")).clicked();
-                    close |= ui.add(chrome::dialog_button("Later")).clicked();
-                    turn = login::available() && ui.add(chrome::dialog_button("Sign In Instead")).clicked();
+                    close |= ui.add(chrome::dialog_button("Cancel")).clicked();
                 });
                 return;
             }
@@ -230,18 +266,12 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
                     ui.add_space(4.0);
                     ui.label(RichText::new("Finish in your browser...").color(theme::text_dim()));
                     ui.add(Spinner::new().size(14.0).color(theme::text_dim()));
-                } else {
-                    turn = ui.add(chrome::dialog_button("Use an API Key")).clicked();
                 }
             });
         });
     });
     if save {
         app.settings.system.roblox_api_key = app.connect.key.trim().to_string();
-    }
-    if turn {
-        app.connect.by_key = !by_key;
-        app.connect.key = own_key;
     }
     if save || close {
         app.connect.close();
@@ -285,22 +315,6 @@ fn steps(ui: &mut Ui) {
         text(ui, ", then copy the key.");
     });
     step(ui, 6, |ui| text(ui, "Paste it below."));
-}
-
-/// How to let a key that's already here publish.
-fn steps_to_publish(ui: &mut Ui) {
-    step(ui, 1, |ui| {
-        ui.hyperlink_to("Open the API Keys page", API_KEYS_PAGE);
-        text(ui, " and edit the key you made for Kaye.");
-    });
-    step(ui, 2, |ui| {
-        text(ui, "Under ");
-        name(ui, "Access Permissions");
-        text(ui, ", pick ");
-        assets(ui);
-        text(ui, ".");
-    });
-    step(ui, 3, |ui| text(ui, "Save it there, then click Save Key here."));
 }
 
 fn assets(ui: &mut Ui) {

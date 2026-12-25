@@ -25,7 +25,7 @@ pub const SCHEME: &str = "kaye";
 /// Where Roblox sends the browser after, as it's written on the app's page on Roblox.
 const BACK: &str = "kaye://signed-in";
 /// Kaye's app on Roblox, from https://create.roblox.com/dashboard/credentials. It isn't a
-/// secret. While it's empty there's no signing in, and Kaye asks for an API key as before.
+/// secret. While it's empty there's no signing in, only an API key from Preferences.
 const APP: &str = "";
 /// Looking up who it is, uploading, and downloading what's theirs.
 const SCOPES: &str = "openid profile asset:read asset:write legacy-asset:manage";
