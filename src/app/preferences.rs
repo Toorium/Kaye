@@ -625,8 +625,20 @@ fn system(app: &mut KayeApp, ui: &mut Ui) {
         ui.add_sized([60.0, 20.0], egui::DragValue::new(&mut s.undo_steps).range(8..=4096));
     });
     heading(ui, "Roblox");
-    let mut get_key = false;
-    row(ui, "API Key", |ui| {
+    let (mut get_key, mut sign_in, mut sign_out) = (false, false, false);
+    if crate::login::available() {
+        row(ui, "Account", |ui| {
+            theme::raised(ui);
+            match &app.roblox {
+                Some(session) => {
+                    ui.label(session.name.as_str());
+                    sign_out = ui.button("Sign Out").clicked();
+                }
+                None => sign_in = ui.button("Sign In with Roblox...").clicked(),
+            }
+        });
+    }
+    row(ui, if crate::login::available() { "API Key (Optional)" } else { "API Key" }, |ui| {
         ui.add_sized([FIELD_WIDTH, 20.0], egui::TextEdit::singleline(&mut s.roblox_api_key).password(true));
         theme::raised(ui);
         get_key = ui.button("Get a Key...").clicked();
@@ -660,7 +672,13 @@ fn system(app: &mut KayeApp, ui: &mut Ui) {
         *s = SystemSettings { roblox_api_key: key, ..SystemSettings::default() };
     }
     if get_key {
-        app.connect.ask(&app.settings.system.roblox_api_key);
+        app.connect.ask_for_key(&app.settings.system.roblox_api_key);
+    }
+    if sign_in {
+        app.connect.ask();
+    }
+    if sign_out && let Some(session) = app.roblox.take() {
+        std::thread::spawn(move || session.sign_out());
     }
     if let Some(setup) = setup {
         let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("kaye.exe"));

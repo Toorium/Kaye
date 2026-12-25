@@ -16,6 +16,7 @@ pub struct Request {
     pub body: Vec<u8>,
 }
 
+#[allow(dead_code)]
 impl Request {
     pub fn header(&self, name: &str) -> &str {
         self.headers.iter().find(|(n, _)| n == name).map_or("", |(_, value)| value)
@@ -41,6 +42,7 @@ impl Request {
     }
 }
 
+#[allow(dead_code)]
 fn find(all: &[u8], wanted: &[u8]) -> Option<usize> {
     all.windows(wanted.len()).position(|w| w == wanted)
 }

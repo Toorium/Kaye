@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::clothing::BodyAtlas;
+use crate::login::{DOWNLOAD, Login, Pass};
+use crate::publish::Trouble;
 use crate::rbxmesh::{self, RobloxMesh};
 
 const DOWNLOAD_THREADS: usize = 4;
@@ -164,19 +166,27 @@ enum Loaded {
     Mesh(Arc<RobloxMesh>),
     Texture(Arc<TextureData>),
     Missing,
-    /// Roblox turned the key down, which is the one failure someone can fix.
+    /// Roblox turned the key down, which someone can fix.
     KeyRefused,
+    /// It's not for everyone, and Kaye hasn't got a way in.
+    NeedsLogin,
     /// Roblox couldn't be reached, so it's worth asking again later.
     Offline,
 }
 
-/// The text is the API key, or the path of a file that ships with Roblox.
-type Job = (Kind, u64, String);
-type Finished = (Kind, u64, String, Loaded);
+#[derive(Clone)]
+enum Source {
+    Roblox(Login),
+    /// The path of a file that ships with Roblox.
+    Shipped(String),
+}
+
+type Job = (Kind, u64, Source);
+type Finished = (Kind, u64, Source, Loaded);
 
 pub struct AssetStore {
     folder: Option<PathBuf>,
-    key: String,
+    login: Login,
     meshes: HashMap<u64, Slot<RobloxMesh>>,
     textures: HashMap<u64, Slot<TextureData>>,
     jobs: Option<Sender<Job>>,
@@ -188,12 +198,14 @@ pub struct AssetStore {
     offline: Vec<(Instant, Job)>,
     /// Set once if Roblox refuses the key, for the app to say so.
     pub key_refused: bool,
+    /// Set once something needs a way in that there isn't.
+    pub needs_login: bool,
 }
 
 impl AssetStore {
-    pub fn new(folder: Option<PathBuf>, key: String, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub fn new(folder: Option<PathBuf>, login: Login, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (finished_tx, finished) = channel();
-        Self { folder, key, meshes: HashMap::new(), textures: HashMap::new(), jobs: None, finished, finished_tx, wake, offline: Vec::new(), key_refused: false }
+        Self { folder, login, meshes: HashMap::new(), textures: HashMap::new(), jobs: None, finished, finished_tx, wake, offline: Vec::new(), key_refused: false, needs_login: false }
     }
 
     /// Hands the store a picture Kaye drew itself, ready under `id` from the start.
@@ -213,18 +225,19 @@ impl AssetStore {
         self.textures.entry(id).or_insert_with(|| decode_texture(file).map_or(Slot::Missing, |t| Slot::Ready(Arc::new(t))));
     }
 
-    /// A new key might open up everything that was refused before.
-    pub fn set_key(&mut self, key: &str) {
-        if self.key != key {
-            self.key = key.to_string();
+    /// A new way in might open up everything that was refused before.
+    pub fn set_login(&mut self, login: &Login) {
+        if self.login != *login {
+            self.login = login.clone();
             self.key_refused = false;
+            self.needs_login = false;
             self.offline.clear();
             self.meshes.retain(|_, slot| !matches!(slot, Slot::Missing));
             self.textures.retain(|_, slot| !matches!(slot, Slot::Missing));
         }
     }
 
-    fn start(&mut self, kind: Kind, id: u64, text: String) {
+    fn start(&mut self, kind: Kind, id: u64, from: Source) {
         let (folder, finished, wake) = (self.folder.clone(), self.finished_tx.clone(), self.wake.clone());
         let jobs = self.jobs.get_or_insert_with(|| {
             let (tx, rx) = channel::<Job>();
@@ -235,25 +248,25 @@ impl AssetStore {
                     loop {
                         // Held only for the wait, so the others can pick up work.
                         let job = rx.lock().ok().and_then(|rx| rx.recv().ok());
-                        let Some((kind, id, text)) = job else {
+                        let Some((kind, id, from)) = job else {
                             return;
                         };
-                        let loaded = load(kind, id, &text, folder.as_deref());
-                        let _ = finished.send((kind, id, text, loaded));
+                        let loaded = load(kind, id, &from, folder.as_deref());
+                        let _ = finished.send((kind, id, from, loaded));
                         wake();
                     }
                 });
             }
             tx
         });
-        let _ = jobs.send((kind, id, text));
+        let _ = jobs.send((kind, id, from));
     }
 
     /// Asks for a mesh, and answers with what's known about it so far.
     pub fn mesh(&mut self, id: u64) -> Slot<RobloxMesh> {
         if !self.meshes.contains_key(&id) {
             self.meshes.insert(id, Slot::Waiting);
-            self.start(Kind::Mesh, id, self.key.clone());
+            self.start(Kind::Mesh, id, Source::Roblox(self.login.clone()));
         }
         self.meshes[&id].clone()
     }
@@ -261,7 +274,7 @@ impl AssetStore {
     pub fn texture(&mut self, id: u64) -> Slot<TextureData> {
         if !self.textures.contains_key(&id) {
             self.textures.insert(id, Slot::Waiting);
-            self.start(Kind::Texture, id, self.key.clone());
+            self.start(Kind::Texture, id, Source::Roblox(self.login.clone()));
         }
         self.textures[&id].clone()
     }
@@ -270,7 +283,7 @@ impl AssetStore {
     pub fn material_map(&mut self, id: u64, size: u32) -> Slot<TextureData> {
         if !self.textures.contains_key(&id) {
             self.textures.insert(id, Slot::Waiting);
-            self.start(Kind::Map(size), id, self.key.clone());
+            self.start(Kind::Map(size), id, Source::Roblox(self.login.clone()));
         }
         self.textures[&id].clone()
     }
@@ -283,7 +296,7 @@ impl AssetStore {
             let id = shipped_id(path);
             if !self.textures.contains_key(&id) {
                 self.textures.insert(id, Slot::Waiting);
-                self.start(Kind::ShippedTexture, id, path.to_string());
+                self.start(Kind::ShippedTexture, id, Source::Shipped(path.to_string()));
             }
         }
     }
@@ -370,14 +383,16 @@ impl AssetStore {
         let now = Instant::now();
         let (due, later) = std::mem::take(&mut self.offline).into_iter().partition(|(when, _)| *when <= now);
         self.offline = later;
-        for (_, (kind, id, text)) in due {
-            self.start(kind, id, text);
+        for (_, (kind, id, from)) in due {
+            self.start(kind, id, from);
         }
-        while let Ok((kind, id, text, loaded)) = self.finished.try_recv() {
+        while let Ok((kind, id, from, loaded)) = self.finished.try_recv() {
             changed = true;
             if matches!(loaded, Loaded::Offline) {
-                self.offline.push((now + TRY_AGAIN, (kind, id, text)));
+                self.offline.push((now + TRY_AGAIN, (kind, id, from)));
             }
+            self.needs_login |= matches!(loaded, Loaded::NeedsLogin);
+            self.key_refused |= matches!(loaded, Loaded::KeyRefused);
             match (kind, loaded) {
                 (_, Loaded::Mesh(mesh)) => {
                     self.meshes.insert(id, Slot::Ready(mesh));
@@ -385,12 +400,10 @@ impl AssetStore {
                 (_, Loaded::Texture(texture)) => {
                     self.textures.insert(id, Slot::Ready(texture));
                 }
-                (Kind::Mesh, other) => {
-                    self.key_refused |= matches!(other, Loaded::KeyRefused);
+                (Kind::Mesh, _) => {
                     self.meshes.insert(id, Slot::Missing);
                 }
-                (Kind::Texture | Kind::ShippedTexture | Kind::Map(_), other) => {
-                    self.key_refused |= matches!(other, Loaded::KeyRefused);
+                (Kind::Texture | Kind::ShippedTexture | Kind::Map(_), _) => {
                     self.textures.insert(id, Slot::Missing);
                 }
             }
@@ -461,7 +474,7 @@ fn load_shipped(path: &str, folder: Option<&Path>) -> Loaded {
         return Loaded::Texture(Arc::new(texture));
     }
     match ALSO_ONLINE.iter().find(|(name, _)| name.eq_ignore_ascii_case(path)) {
-        Some((_, id)) => load(Kind::Texture, *id, "", folder),
+        Some((_, id)) => load(Kind::Texture, *id, &Source::Roblox(Login::default()), folder),
         None => Loaded::Missing,
     }
 }
@@ -475,23 +488,23 @@ fn picture_inside(bytes: &[u8]) -> Option<u64> {
     crate::import::picture_named(bytes).as_deref().and_then(rbxmesh::asset_id)
 }
 
-fn load(kind: Kind, id: u64, text: &str, folder: Option<&Path>) -> Loaded {
-    if kind == Kind::ShippedTexture {
-        return load_shipped(text, folder);
-    }
-    let key = text;
+fn load(kind: Kind, id: u64, from: &Source, folder: Option<&Path>) -> Loaded {
+    let login = match from {
+        Source::Roblox(login) => login,
+        Source::Shipped(path) => return load_shipped(path, folder),
+    };
     let path = folder.map(|f| f.join(id.to_string()));
     // A file that can't be read is fetched again, since an answer cut short or a page saying
     // Roblox is down would otherwise stay on disk in the asset's place for good.
     if let Some(loaded) = path.as_deref().and_then(|p| std::fs::read(p).ok()).and_then(|bytes| read_asset(kind, &bytes)) {
         return loaded;
     }
-    let mut bytes = match download_look(id, key) {
+    let mut bytes = match download_look(id, login) {
         Ok(bytes) => bytes,
         Err(failure) => return failure,
     };
     if let Some(picture) = picture_inside(&bytes).filter(|_| kind != Kind::Mesh) {
-        bytes = match download_look(picture, key) {
+        bytes = match download_look(picture, login) {
             Ok(bytes) => bytes,
             Err(failure) => return failure,
         };
@@ -566,11 +579,11 @@ fn download_public(id: u64) -> Result<Vec<u8>, NoAsset> {
     Ok(answer.body_mut().with_config().limit(MOST_BYTES).read_to_vec()?)
 }
 
-/// An asset the key's owner may use, through a link Roblox makes for it.
-fn download_with_key(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
+/// An asset whoever it is may use, through a link Roblox makes for it.
+fn download_as(id: u64, (header, secret): Pass) -> Result<Vec<u8>, NoAsset> {
     let url = format!("https://apis.roblox.com/asset-delivery-api/v1/assetId/{id}");
     let agent = agent();
-    let text = agent.get(&url).header("x-api-key", key).call()?.body_mut().read_to_string()?;
+    let text = agent.get(&url).header(header, secret).call()?.body_mut().read_to_string()?;
     let answer: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     // One asset's refusal can come in a good answer, where its link would be.
     let refused = matches!(answer["errors"][0]["code"].as_u64(), Some(401 | 403));
@@ -579,11 +592,19 @@ fn download_with_key(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
     Ok(file.body_mut().with_config().limit(MOST_BYTES).read_to_vec()?)
 }
 
-/// An asset with the key, or without it when that doesn't get it.
-fn download(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
-    let with_key = if key.is_empty() { Err(NoAsset::Missing) } else { download_with_key(id, key) };
-    if with_key == Err(NoAsset::Offline) {
-        return with_key;
+/// An asset through the sign-in or key, or with neither when that doesn't get it.
+fn download(id: u64, login: &Login) -> Result<Vec<u8>, NoAsset> {
+    let mut with_key = Err(NoAsset::Missing);
+    for pass in login.passes(DOWNLOAD) {
+        let got = match pass {
+            Ok(pass) => download_as(id, pass),
+            Err(Trouble::SignIn) => Err(NoAsset::Key),
+            Err(_) => Err(NoAsset::Offline),
+        };
+        if matches!(got, Ok(_) | Err(NoAsset::Offline)) {
+            return got;
+        }
+        with_key = got;
     }
     // Plenty is free for anyone to use, such as Roblox's own animations and the meshes of its
     // own bodies, and doesn't need the key.
@@ -598,15 +619,17 @@ fn download(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
 
 /// An asset as it is on Roblox right now, such as an animation. It isn't kept on disk like a
 /// rig's mesh, since publishing over an animation changes what its ID gives.
-pub fn download_now(id: u64, key: &str) -> Result<Vec<u8>, NoAsset> {
-    download(id, key)
+pub fn download_now(id: u64, login: &Login) -> Result<Vec<u8>, NoAsset> {
+    download(id, login)
 }
 
 /// A mesh or picture. Roblox's own material pictures come down for anyone, so the key isn't
 /// tried first for those.
-fn download_look(id: u64, key: &str) -> Result<Vec<u8>, Loaded> {
-    let key = if crate::materials::is_public(id) { "" } else { key };
-    download(id, key).map_err(|error| match error {
+fn download_look(id: u64, login: &Login) -> Result<Vec<u8>, Loaded> {
+    let nobody = Login::default();
+    let login = if crate::materials::is_public(id) { &nobody } else { login };
+    download(id, login).map_err(|error| match error {
+        NoAsset::Private if login.is_empty() => Loaded::NeedsLogin,
         NoAsset::Key => Loaded::KeyRefused,
         NoAsset::Offline => Loaded::Offline,
         NoAsset::Private | NoAsset::Missing => Loaded::Missing,

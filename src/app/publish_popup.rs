@@ -9,6 +9,7 @@ use egui::{Id, Key, Modal, RichText, Spinner, TextEdit, Ui, vec2};
 use super::{KayeApp, chrome, theme};
 use crate::animation::OnRoblox;
 use crate::export;
+use crate::login::Login;
 use crate::publish::{self, Account, Creator, Published, Trouble, Upload};
 use crate::scene::RigId;
 
@@ -19,9 +20,9 @@ const ROW: f32 = 24.0;
 #[derive(Default)]
 pub struct PublishPopup {
     form: Option<Form>,
-    /// The last key Roblox was asked about, and what it said.
-    account: Option<(String, Result<Account, Trouble>)>,
-    checking: Option<(String, Receiver<Result<Account, Trouble>>)>,
+    /// The last login Roblox was asked about, and what it said.
+    account: Option<(Login, Result<Account, Trouble>)>,
+    checking: Option<(Login, Receiver<Result<Account, Trouble>>)>,
     sending: Option<Sending>,
 }
 
@@ -67,8 +68,8 @@ impl PublishPopup {
         }
     }
 
-    pub(super) fn account(&self, key: &str) -> Option<&Result<Account, Trouble>> {
-        self.account.as_ref().filter(|(about, _)| about == key).map(|(_, account)| account)
+    pub(super) fn account(&self, login: &Login) -> Option<&Result<Account, Trouble>> {
+        self.account.as_ref().filter(|(about, _)| about == login).map(|(_, account)| account)
     }
 
     /// Its permissions can be changed on Roblox without the key changing.
@@ -76,8 +77,8 @@ impl PublishPopup {
         self.account = None;
     }
 
-    /// Asks Roblox about a key, once for each key.
-    pub(super) fn check(&mut self, key: &str, ctx: &egui::Context) {
+    /// Asks Roblox who it is, once for each login.
+    pub(super) fn check(&mut self, login: &Login, ctx: &egui::Context) {
         if let Some((about, answer)) = &self.checking {
             match answer.try_recv() {
                 Ok(account) => self.account = Some((about.clone(), account)),
@@ -86,12 +87,12 @@ impl PublishPopup {
             }
             self.checking = None;
         }
-        if self.account(key).is_some() {
+        if self.account(login).is_some() {
             return;
         }
         let (tx, rx) = channel();
-        let (about, repaint) = (key.to_string(), ctx.clone());
-        self.checking = Some((key.to_string(), rx));
+        let (about, repaint) = (login.clone(), ctx.clone());
+        self.checking = Some((login.clone(), rx));
         std::thread::spawn(move || {
             let _ = tx.send(publish::account(&publish::servers(), &about));
             repaint.request_repaint();
@@ -113,7 +114,7 @@ impl KayeApp {
         self.export_rig().and_then(|rig| self.animation.active_clip(rig))
     }
 
-    /// Opens the window on an animation. Without an API key it asks for that first.
+    /// Opens the window on an animation. Without a way into Roblox it asks for that first.
     pub fn open_publish(&mut self, clip: usize) {
         if let (Some(form), true) = (&mut self.publish.form, self.publish.sending.is_some()) {
             form.hidden = false;
@@ -121,8 +122,8 @@ impl KayeApp {
         }
         self.pause();
         self.publish.form = Some(self.publish_form(clip));
-        if self.settings.system.roblox_api_key.trim().is_empty() {
-            self.connect.ask_to_publish("");
+        if self.login().is_empty() {
+            self.connect.ask_to_publish();
         }
     }
 
@@ -157,8 +158,8 @@ impl KayeApp {
     }
 
     fn send_to_roblox(&mut self, ctx: &egui::Context) {
-        let key = self.settings.system.roblox_api_key.trim().to_string();
-        let (Some(Ok(account)), Some(form)) = (self.publish.account(&key), &self.publish.form) else {
+        let login = self.login();
+        let (Some(Ok(account)), Some(form)) = (self.publish.account(&login), &self.publish.form) else {
             return;
         };
         let (user, clip, creator) = (account.user, form.clip, form.creator);
@@ -172,7 +173,7 @@ impl KayeApp {
         let repaint = ctx.clone();
         std::thread::spawn(move || {
             let file = export::clip_bytes(&scene, &animation, clip).map_err(Trouble::File);
-            let _ = tx.send(file.and_then(|file| publish::publish(&publish::servers(), &key, user, &Upload { name, description, creator, kind: publish::Kind::Animation, file })));
+            let _ = tx.send(file.and_then(|file| publish::publish(&publish::servers(), &login, user, &Upload { name, description, creator, kind: publish::Kind::Animation, file })));
             repaint.request_repaint();
         });
         self.publish.sending = Some(Sending { answer: rx, from, creator });
@@ -222,14 +223,14 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
     if !app.publish.is_open() || app.connect.is_open() {
         return;
     }
-    let key = app.settings.system.roblox_api_key.trim().to_string();
+    let login = app.login();
     let sending = app.publish.sending.is_some();
     // The window for the key was closed without one.
-    if key.is_empty() && !sending {
+    if login.is_empty() && !sending {
         app.publish.form = None;
         return;
     }
-    app.publish.check(&key, ctx);
+    app.publish.check(&login, ctx);
     let clips = app.publishable();
     let Some(mut form) = app.publish.form.take() else { return };
     // Undo can take the animation away while this is open, which keeps the window as it is.
@@ -252,8 +253,8 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
             None => {
                 chrome::dialog_title(ui, "Publish to Roblox");
                 ui.add_space(4.0);
-                ui.add_enabled_ui(!sending, |ui| fields(app, ui, &mut form, &clips, &key));
-                ending(app, ui, &form, &key, &mut asked);
+                ui.add_enabled_ui(!sending, |ui| fields(app, ui, &mut form, &clips, &login));
+                ending(app, ui, &form, &login, &mut asked);
             }
         }
     });
@@ -277,7 +278,7 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
         }
         // Its permissions can be changed on Roblox without the key changing.
         app.publish.account = None;
-        app.connect.ask_to_publish(&key);
+        app.connect.ask_to_publish();
     }
 }
 
@@ -296,7 +297,7 @@ pub(super) fn row(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn fields(app: &KayeApp, ui: &mut Ui, form: &mut Form, clips: &[usize], key: &str) {
+fn fields(app: &KayeApp, ui: &mut Ui, form: &mut Form, clips: &[usize], login: &Login) {
     let all = &app.animation.clips;
     let several_rigs = clips.iter().any(|c| all[*c].rig != all[clips[0]].rig);
     let title = |clip: usize| {
@@ -323,15 +324,15 @@ fn fields(app: &KayeApp, ui: &mut Ui, form: &mut Form, clips: &[usize], key: &st
     row(ui, "Description", |ui| {
         ui.add(TextEdit::multiline(&mut form.description).char_limit(publish::DESCRIPTION_LENGTH).desired_rows(3).desired_width(f32::INFINITY));
     });
-    creator_row(app, ui, key, &mut form.creator);
+    creator_row(app, ui, login, &mut form.creator);
     if let Some(last) = all.get(form.clip).and_then(|c| c.published) {
         row(ui, "Last ID", |ui| id_field(ui, last.id));
     }
 }
 
-/// Whose it will be: the key's owner or one of their groups.
-pub(super) fn creator_row(app: &KayeApp, ui: &mut Ui, key: &str, creator: &mut Creator) {
-    let groups = match app.publish.account(key) {
+/// Whose it will be: their own or one of their groups'.
+pub(super) fn creator_row(app: &KayeApp, ui: &mut Ui, login: &Login, creator: &mut Creator) {
+    let groups = match app.publish.account(login) {
         Some(Ok(account)) => account.groups.as_slice(),
         _ => &[],
     };
@@ -370,8 +371,8 @@ fn id_field(ui: &mut Ui, id: u64) {
 }
 
 /// What went wrong, if anything did, and the buttons.
-fn ending(app: &KayeApp, ui: &mut Ui, form: &Form, key: &str, asked: &mut Asked) {
-    let account = app.publish.account(key);
+fn ending(app: &KayeApp, ui: &mut Ui, form: &Form, login: &Login, asked: &mut Asked) {
+    let account = app.publish.account(login);
     let sending = app.publish.sending.is_some();
     let trouble = form.trouble.as_ref().or(match account {
         Some(Err(trouble)) => Some(trouble),
@@ -387,17 +388,17 @@ fn ending(app: &KayeApp, ui: &mut Ui, form: &Form, key: &str, asked: &mut Asked)
         ui.label(RichText::new(words).color(theme::warning()));
     }
     ui.add_space(6.0);
-    let about_key = !sending && matches!(trouble, Some(Trouble::Key | Trouble::Permission));
+    let about_key = !sending && matches!(trouble, Some(Trouble::Key | Trouble::Permission | Trouble::SignIn));
     chrome::dialog_buttons(ui, |ui| {
         let ready = !sending && matches!(account, Some(Ok(_))) && !form.name.trim().is_empty();
         let again = app.animation.clips.get(form.clip).is_some_and(|c| c.published.is_some());
         asked.publish = ui.add_enabled(ready, chrome::main_button(if again { "Publish New" } else { "Publish" })).clicked();
         asked.close = ui.add(chrome::dialog_button(if sending { "Close" } else { "Cancel" })).clicked();
         if about_key {
-            asked.change_key = ui.add(chrome::dialog_button("API Key...")).clicked();
+            asked.change_key = ui.add(chrome::dialog_button("Connect...")).clicked();
         } else if sending || account.is_none() {
             ui.add_space(4.0);
-            ui.label(RichText::new(if sending { "Publishing..." } else { "Checking the key..." }).color(theme::text_dim()));
+            ui.label(RichText::new(if sending { "Publishing..." } else { "Checking your account..." }).color(theme::text_dim()));
             ui.add(Spinner::new().size(14.0).color(theme::text_dim()));
         }
     });

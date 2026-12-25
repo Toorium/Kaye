@@ -16,8 +16,8 @@ pub const PROGRAM: &str = "kaye.exe";
 pub const UNINSTALLER: &str = "Uninstall Kaye.exe";
 const SHORTCUT: &str = "Kaye.lnk";
 const UNINSTALL_KEY: &str = r"Microsoft\Windows\CurrentVersion\Uninstall\Kaye";
-/// The registry keys for `.kaye` files, which go when Kaye does.
-const FILE_TYPE_KEYS: [&str; 2] = [r"Classes\.kaye", r"Classes\Kaye.Project"];
+/// The registry keys for `.kaye` files and `kaye://` links, which go when Kaye does.
+const FILE_TYPE_KEYS: [&str; 3] = [r"Classes\.kaye", r"Classes\Kaye.Project", r"Classes\kaye"];
 const OPEN_COMMAND_KEY: &str = r"Classes\Kaye.Project\shell\open\command";
 
 /// How far each step gets the progress bar.
@@ -108,12 +108,15 @@ fn add_shortcut(folder: &Path, program: &Path) -> Result<(), String> {
 
 /// The same entries Kaye checks on every launch in `association.rs`. A test holds the two
 /// together, so a Kaye that's been installed and never opened still owns its files.
-fn file_type_entries(registry: &str, program: &str) -> [(String, String); 4] {
+fn file_type_entries(registry: &str, program: &str) -> [(String, &'static str, String); 7] {
     [
-        (format!(r"{registry}\Classes\.kaye"), "Kaye.Project".to_string()),
-        (format!(r"{registry}\Classes\Kaye.Project"), "Kaye Project".to_string()),
-        (format!(r"{registry}\Classes\Kaye.Project\DefaultIcon"), format!(r#""{program}",0"#)),
-        (format!(r"{registry}\{OPEN_COMMAND_KEY}"), format!(r#""{program}" "%1""#)),
+        (format!(r"{registry}\Classes\.kaye"), "", "Kaye.Project".to_string()),
+        (format!(r"{registry}\Classes\Kaye.Project"), "", "Kaye Project".to_string()),
+        (format!(r"{registry}\Classes\Kaye.Project\DefaultIcon"), "", format!(r#""{program}",0"#)),
+        (format!(r"{registry}\{OPEN_COMMAND_KEY}"), "", format!(r#""{program}" "%1""#)),
+        (format!(r"{registry}\Classes\kaye"), "", "URL:Kaye".to_string()),
+        (format!(r"{registry}\Classes\kaye"), "URL Protocol", String::new()),
+        (format!(r"{registry}\Classes\kaye\shell\open\command"), "", format!(r#""{program}" "%1""#)),
     ]
 }
 
@@ -135,8 +138,8 @@ fn register(places: &Places, size: u64) -> Result<(), String> {
     system::set_value(&key, Some("EstimatedSize"), Value::Number((size / 1024) as u32))?;
     system::set_value(&key, Some("NoModify"), Value::Number(1))?;
     system::set_value(&key, Some("NoRepair"), Value::Number(1))?;
-    for (file_key, value) in file_type_entries(&places.registry, &program) {
-        system::set_value(&file_key, None, Value::Text(&value))?;
+    for (file_key, name, value) in file_type_entries(&places.registry, &program) {
+        system::set_value(&file_key, Some(name).filter(|n| !n.is_empty()), Value::Text(&value))?;
     }
     system::file_types_changed();
     Ok(())

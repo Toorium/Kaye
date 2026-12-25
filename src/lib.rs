@@ -36,6 +36,7 @@ pub mod onion;
 pub mod plugins;
 pub mod posing;
 pub mod project;
+pub mod login;
 pub mod publish;
 mod ragdoll;
 pub mod reference;

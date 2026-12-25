@@ -51,6 +51,10 @@
         <RegistryValue Root="HKCU" Key="Software\Classes\Kaye.Project" Type="string" Value="Kaye Project" />
         <RegistryValue Root="HKCU" Key="Software\Classes\Kaye.Project\DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]kaye.exe&quot;,0" />
         <RegistryValue Root="HKCU" Key="Software\Classes\Kaye.Project\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]kaye.exe&quot; &quot;%1&quot;" />
+        <!-- Where the browser comes back to after signing in with Roblox. -->
+        <RegistryValue Root="HKCU" Key="Software\Classes\kaye" Type="string" Value="URL:Kaye" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\kaye" Name="URL Protocol" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\kaye\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]kaye.exe&quot; &quot;%1&quot;" />
       </Component>
     </DirectoryRef>
 

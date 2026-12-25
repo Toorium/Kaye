@@ -428,6 +428,8 @@ pub struct KayeApp {
     pub toasts: Vec<Toast>,
     pub home: home::Home,
     pub connect: connect::Connect,
+    /// Whoever is signed in with Roblox.
+    pub roblox: Option<Arc<crate::login::Session>>,
     pub update: update_popup::UpdatePopup,
     pub about_open: bool,
     by_id: by_id::ById,
@@ -549,7 +551,8 @@ impl KayeApp {
         let (open_tx, open_rx) = channel();
         let (replay_tx, replay_rx) = channel();
         let wake = cc.egui_ctx.clone();
-        let mut assets = AssetStore::new(crate::settings::assets_folder(), settings.system.roblox_api_key.clone(), Arc::new(move || wake.request_repaint()));
+        let session = crate::login::place().and_then(crate::login::Session::load);
+        let mut assets = AssetStore::new(crate::settings::assets_folder(), crate::login::Login { session: session.clone(), key: settings.system.roblox_api_key.trim().to_string() }, Arc::new(move || wake.request_repaint()));
         assets.provide(crate::materials::GRID_ID, crate::materials::baseplate_grid());
         let (device, repaint) = (render_state.device.clone(), cc.egui_ctx.clone());
         let (antialiasing, shadows) = (settings.system.antialiasing, settings.system.shadow_resolution);
@@ -621,7 +624,8 @@ impl KayeApp {
             open_rx,
             toasts: Vec::new(),
             home: home::Home::new(),
-            connect: connect::Connect::new(&settings.system.roblox_api_key),
+            connect: connect::Connect::default(),
+            roblox: session,
             update: update_popup::UpdatePopup::start(&cc.egui_ctx),
             about_open: false,
             by_id: by_id::ById::default(),
@@ -826,14 +830,23 @@ impl KayeApp {
         kept.clone().expect("just filled in")
     }
 
+    /// How Kaye gets into Roblox now.
+    pub fn login(&self) -> crate::login::Login {
+        crate::login::Login { session: self.roblox.clone(), key: self.settings.system.roblox_api_key.trim().to_string() }
+    }
+
     fn poll_assets(&mut self) {
-        self.assets.set_key(&self.settings.system.roblox_api_key);
+        if self.roblox.as_ref().is_some_and(|s| s.is_over()) {
+            self.roblox = None;
+            self.toast(ToastKind::Warning, "Your Roblox sign-in has ended. Sign in again under Edit > Preferences > System.");
+        }
+        self.assets.set_login(&self.login());
         self.assets.poll();
         if !self.assets.key_refused {
             self.key_warned = false;
         } else if !self.key_warned {
             self.key_warned = true;
-            self.toast(ToastKind::Warning, "Roblox refused the API key, so meshes stay as boxes.");
+            self.toast(ToastKind::Warning, "Roblox wouldn't let Kaye in, so meshes stay as boxes. Check your account under Edit > Preferences > System.");
         }
     }
 
@@ -2581,11 +2594,11 @@ impl KayeApp {
         let tx = self.import_tx.clone();
         let repaint = ctx.clone();
         let load = LoadGuard::new(&self.loads);
-        let key = self.settings.system.roblox_api_key.trim().to_string();
+        let login = self.login();
         self.importing += 1;
         std::thread::spawn(move || {
             let _load = load;
-            let _ = tx.send(Import::Animation(animation_from_roblox(id, &key)));
+            let _ = tx.send(Import::Animation(animation_from_roblox(id, &login)));
             let _ = tx.send(Import::Finished);
             repaint.request_repaint();
         });
@@ -4260,12 +4273,12 @@ pub fn window_icon() -> egui::IconData {
 
 /// An animation from Roblox by its ID, or what to tell the person who asked for it. Which
 /// rig it goes on is worked out once it's here, as for one in a file.
-fn animation_from_roblox(id: u64, key: &str) -> Result<Imported, String> {
-    let bytes = assets::download_now(id, key).map_err(|error| {
+fn animation_from_roblox(id: u64, login: &crate::login::Login) -> Result<Imported, String> {
+    let bytes = assets::download_now(id, login).map_err(|error| {
         match error {
-            NoAsset::Private if key.is_empty() => "That animation isn't public, so Kaye needs your Roblox API key to get it.",
+            NoAsset::Private if login.is_empty() => "That animation isn't public, so Kaye needs your Roblox account to get it. Add it under Edit > Preferences > System.",
             NoAsset::Private => "That animation isn't yours or free to use, so Roblox won't share it.",
-            NoAsset::Key => "Roblox turned down your API key, so Kaye can't get that animation.",
+            NoAsset::Key => "Roblox wouldn't let Kaye in, so it can't get that animation.",
             NoAsset::Missing => "Roblox has no animation with that ID.",
             NoAsset::Offline => "Kaye can't reach Roblox.",
         }

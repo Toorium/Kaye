@@ -61,6 +61,11 @@ fn main() -> eframe::Result {
         let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         kaye::mcp::bridge::run(&args);
     }
+    // Windows hands over a `kaye://` link this way, for the window that's waiting for it.
+    if let Some(link) = args.first().and_then(|a| a.to_str()).filter(|a| kaye::login::is_link(a)) {
+        kaye::login::receive(link);
+        return Ok(());
+    }
     // Kaye starts itself this way to update, see src/update.rs.
     if args.first().is_some_and(|a| a == "--update") {
         let parent = args.get(1).and_then(|a| a.to_str()).and_then(|a| a.parse().ok());

@@ -14,6 +14,7 @@ use glam::{Quat, Vec3};
 use kaye::animation::Animation;
 use kaye::assets::NoAsset;
 use kaye::import::import_file;
+use kaye::login::Login;
 use kaye::math::Xf;
 use kaye::models::send::{self, Sent};
 use kaye::models::kept;
@@ -136,7 +137,7 @@ fn send_it(scene: &Scene, pictures: bool, spoil: &dyn Fn(&mut RobloxMesh)) -> (R
         }
         files.borrow().get(&id).cloned().ok_or(NoAsset::Missing)
     };
-    let sent = send::send(&servers, "key", USER, Creator::Me, "Man", &job, &fetch);
+    let sent = send::send(&servers, &Login::with_key("key"), USER, Creator::Me, "Man", &job, &fetch);
     let seen = seen.lock().unwrap().clone();
     (sent, seen)
 }

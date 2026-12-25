@@ -9,6 +9,7 @@ use std::time::Duration;
 use kaye::animation::Animation;
 use glam::{Quat, Vec3};
 use kaye::history::History;
+use kaye::login::Login;
 use kaye::math::Xf;
 use kaye::publish::{self, Creator, Kind, Servers, Trouble, Upload};
 use kaye::scene::Scene;
@@ -31,18 +32,18 @@ fn publish_through(answers: Vec<(u16, Value)>) -> Result<publish::Published, Tro
         "POST" => (200, json!({ "path": "operations/abc-1" })),
         _ => left.lock().unwrap().next().expect("asked again after it was over"),
     });
-    publish::publish(&at(&url), "key", USER, &upload(Creator::Me))
+    publish::publish(&at(&url), &Login::with_key("key"), USER, &upload(Creator::Me))
 }
 
 fn introspected(status: u16, answer: Value) -> Result<publish::Account, Trouble> {
     let url = serve(0, move |request| if request.path.contains("introspect") { (status, answer.clone()) } else { (500, Value::Null) });
-    publish::account(&at(&url), "key")
+    publish::account(&at(&url), &Login::with_key("key"))
 }
 
 #[test]
 fn a_key_says_whose_it_is_and_which_groups_they_are_in() {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let account = publish::account(&at(&serve(0, good_day(0, seen.clone()))), "my-key").unwrap();
+    let account = publish::account(&at(&serve(0, good_day(0, seen.clone()))), &Login::with_key("my-key")).unwrap();
     assert_eq!(account.user, USER);
     let groups: Vec<_> = account.groups.iter().map(|g| (g.id, g.name.as_str())).collect();
     assert_eq!(groups, [(GROUP, "Swing Studio"), (6, "Builders Club"), (5, "Fans of Boxes")], "highest role first");
@@ -77,7 +78,7 @@ fn an_upload_is_what_roblox_asks_for() {
         let seen: Arc<Mutex<Vec<Request>>> = Arc::default();
         let url = serve(0, good_day(2, seen.clone()));
         let sent = upload(creator);
-        let published = publish::publish(&at(&url), "my-key", USER, &sent).unwrap();
+        let published = publish::publish(&at(&url), &Login::with_key("my-key"), USER, &sent).unwrap();
         assert_eq!((published.id, published.in_review), (NEW_ID, false));
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 4, "one upload, two waits and the answer");
@@ -97,7 +98,7 @@ fn a_file_with_the_boundary_in_it_still_arrives_whole() {
     let seen: Arc<Mutex<Vec<Request>>> = Arc::default();
     let url = serve(0, good_day(0, seen.clone()));
     let sent = Upload { file: b"a\r\n--KayeUpload00000000\r\nb".to_vec(), ..upload(Creator::Me) };
-    publish::publish(&at(&url), "key", USER, &sent).unwrap();
+    publish::publish(&at(&url), &Login::with_key("key"), USER, &sent).unwrap();
     assert_eq!(seen.lock().unwrap()[0].form()[1].1, sent.file);
 }
 
@@ -135,13 +136,13 @@ fn a_refusal_says_why() {
     let mut rejected = finished();
     rejected["response"]["moderationResult"]["moderationState"] = json!("Rejected");
     assert_eq!(publish_through(vec![(200, rejected)]), Err(Trouble::Rejected));
-    let answered = |status: u16, body: Value| publish::publish(&at(&serve(0, move |_| (status, body.clone()))), "key", USER, &upload(Creator::Me));
+    let answered = |status: u16, body: Value| publish::publish(&at(&serve(0, move |_| (status, body.clone()))), &Login::with_key("key"), USER, &upload(Creator::Me));
     assert_eq!(answered(400, json!({ "code": "INVALID_ARGUMENT", "message": "The file is not valid." })), refused("The file is not valid."));
     assert_eq!(answered(400, json!({ "errors": [{ "code": 0, "message": "Unsupported" }] })), refused("Unsupported"));
     assert_eq!(answered(500, Value::Null), refused("error 500"));
     assert_eq!(answered(401, Value::Null), Err(Trouble::Key));
     assert_eq!(answered(403, Value::Null), Err(Trouble::Permission));
-    assert_eq!(publish::publish(&at("http://127.0.0.1:1"), "key", USER, &upload(Creator::Me)), Err(Trouble::Offline));
+    assert_eq!(publish::publish(&at("http://127.0.0.1:1"), &Login::with_key("key"), USER, &upload(Creator::Me)), Err(Trouble::Offline));
 }
 
 fn r6() -> (Scene, Animation) {

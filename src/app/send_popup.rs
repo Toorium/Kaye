@@ -60,8 +60,8 @@ impl KayeApp {
         let last = self.animation.clips.iter().rev().find_map(|c| c.published).and_then(|p| p.group);
         let name = self.scene.rigs[rig].name.chars().take(publish::NAME_LENGTH).collect();
         self.send.form = Some(Form { rig, name, creator: last.map_or(Creator::Me, Creator::Group), trouble: None, opening: true, done: false });
-        if self.settings.system.roblox_api_key.trim().is_empty() {
-            self.connect.ask_to_publish("");
+        if self.login().is_empty() {
+            self.connect.ask_to_publish();
         }
     }
 
@@ -74,8 +74,8 @@ impl KayeApp {
     }
 
     fn start_sending(&mut self, ctx: &egui::Context) {
-        let key = self.settings.system.roblox_api_key.trim().to_string();
-        let (Some(Ok(account)), Some(form)) = (self.publish.account(&key), &mut self.send.form) else { return };
+        let login = self.login();
+        let (Some(Ok(account)), Some(form)) = (self.publish.account(&login), &mut self.send.form) else { return };
         let job = match send::job(&self.scene, form.rig) {
             Ok(job) => job,
             Err(why) => {
@@ -87,8 +87,8 @@ impl KayeApp {
         let (tx, answer) = channel();
         let (repaint, title) = (ctx.clone(), name.clone());
         std::thread::spawn(move || {
-            let fetch = |id: u64| assets::download_now(id, &key);
-            let _ = tx.send(send::send(&publish::servers(), &key, user, creator, &title, &job, &fetch));
+            let fetch = |id: u64| assets::download_now(id, &login);
+            let _ = tx.send(send::send(&publish::servers(), &login, user, creator, &title, &job, &fetch));
             repaint.request_repaint();
         });
         self.send.going = Some(Going { answer, project: self.project_number, rig, name });
@@ -116,13 +116,13 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
     if app.send.form.is_none() || app.connect.is_open() {
         return;
     }
-    let key = app.settings.system.roblox_api_key.trim().to_string();
+    let login = app.login();
     let going = app.send.going.is_some();
-    if key.is_empty() {
+    if login.is_empty() {
         app.send.form = None;
         return;
     }
-    app.publish.check(&key, ctx);
+    app.publish.check(&login, ctx);
     let Some(mut form) = app.send.form.take() else { return };
     let (mut send, mut close, mut change_key) = (false, false, false);
     Modal::new(Id::unique(if form.done { "sent_model" } else { "send_model" })).frame(chrome::dialog_frame(ctx)).show(ctx, |ui| {
@@ -145,9 +145,9 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
                     chrome::type_over(ui.ctx(), &field, &form.name);
                 }
             });
-            creator_row(app, ui, &key, &mut form.creator);
+            creator_row(app, ui, &login, &mut form.creator);
         });
-        let account = app.publish.account(&key);
+        let account = app.publish.account(&login);
         let trouble = form.trouble.as_ref().or(account.and_then(|a| a.as_ref().err())).filter(|_| !going);
         if let Some(trouble) = trouble {
             ui.add_space(2.0);
@@ -162,11 +162,11 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
             let ready = !going && matches!(account, Some(Ok(_))) && !form.name.trim().is_empty();
             send = ui.add_enabled(ready, chrome::main_button("Upload")).clicked();
             close = ui.add(chrome::dialog_button(if going { "Close" } else { "Cancel" })).clicked();
-            if !going && matches!(trouble, Some(Trouble::Key | Trouble::Permission)) {
-                change_key = ui.add(chrome::dialog_button("API Key...")).clicked();
+            if !going && matches!(trouble, Some(Trouble::Key | Trouble::Permission | Trouble::SignIn)) {
+                change_key = ui.add(chrome::dialog_button("Connect...")).clicked();
             } else if going || account.is_none() {
                 ui.add_space(4.0);
-                ui.label(RichText::new(if going { "Uploading..." } else { "Checking the key..." }).color(theme::text_dim()));
+                ui.label(RichText::new(if going { "Uploading..." } else { "Checking your account..." }).color(theme::text_dim()));
                 ui.add(Spinner::new().size(14.0).color(theme::text_dim()));
             }
         });
@@ -183,6 +183,6 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
     }
     if change_key {
         app.publish.forget_account();
-        app.connect.ask_to_publish(&key);
+        app.connect.ask_to_publish();
     }
 }

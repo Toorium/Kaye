@@ -90,7 +90,11 @@ fn add_messages() {
 
 unsafe extern "C-unwind" fn open_urls(_: NonNull<AnyObject>, _: Sel, _: NonNull<NSApplication>, urls: NonNull<NSArray<NSURL>>) {
     // SAFETY: AppKit keeps the list alive for the length of the call.
-    let files: Vec<PathBuf> = unsafe { urls.as_ref() }.iter().filter_map(|url| url.to_file_path()).collect();
+    let urls = unsafe { urls.as_ref() };
+    for link in urls.iter().filter_map(|url| url.absoluteString()) {
+        crate::login::receive(&link.to_string());
+    }
+    let files: Vec<PathBuf> = urls.iter().filter_map(|url| url.to_file_path()).collect();
     ask(|asked| asked.files.extend(files));
 }
 

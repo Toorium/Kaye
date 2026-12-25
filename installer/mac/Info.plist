@@ -31,6 +31,18 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Toorium</string>
+	<!-- Where the browser comes back to after signing in with Roblox. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Kaye</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>kaye</string>
+			</array>
+		</dict>
+	</array>
 	<!-- A double-clicked .kaye project opens in Kaye. A rig can too, from Open With. -->
 	<key>CFBundleDocumentTypes</key>
 	<array>

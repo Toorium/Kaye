@@ -1,4 +1,4 @@
-//! Keeps the Roblox API key out of `settings.json`. No interface code.
+//! Keeps the Roblox API key and sign-in out of `settings.json`. No interface code.
 //!
 //! A key in a plain file can be read by anything that copies the folder: a backup, a
 //! sync service, or someone zipping up their settings to share a theme. On Windows it
@@ -9,6 +9,10 @@
 /// The name the key goes by in Credential Manager or the Keychain.
 #[cfg(any(windows, target_os = "macos"))]
 const TARGET: &str = "Kaye/Roblox API key";
+
+/// The same for being signed in with Roblox, see `crate::login`.
+#[cfg(any(windows, target_os = "macos"))]
+const SIGN_IN: &str = "Kaye/Roblox sign-in";
 
 /// Whether there's a secure place for the key on this system.
 pub fn available() -> bool {
@@ -30,6 +34,16 @@ pub fn load_key() -> Option<String> {
 #[cfg(any(windows, target_os = "macos"))]
 pub fn save_key(key: &str) -> bool {
     write(TARGET, key)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn load_sign_in() -> Option<String> {
+    read(SIGN_IN)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn save_sign_in(text: &str) -> bool {
+    write(SIGN_IN, text)
 }
 
 #[cfg(windows)]
@@ -106,6 +120,16 @@ pub fn load_key() -> Option<String> {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn save_key(_key: &str) -> bool {
+    false
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn load_sign_in() -> Option<String> {
+    None
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn save_sign_in(_text: &str) -> bool {
     false
 }
 

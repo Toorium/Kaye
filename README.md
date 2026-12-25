@@ -47,7 +47,7 @@ No plugin, no export menu, no files to go looking for.
 
 ## Getting started
 
-1. Open Kaye and add your Roblox API key. It shows you how, and the key stays on your computer. You can skip this, but meshes and clothing may not show.
+1. Open Kaye. The first time a rig needs your Roblox account, it shows you how to connect it. You can skip this, but meshes and clothing may not show.
 2. Click **Import Rig** and pick R6, R15 or a file. For your own rig, right-click it in Studio and pick **Save to File**.
 3. Pose it. Auto Key is on, so every pose gets a key.
 4. Drag the rig from the Workspace on the right straight into Studio. You can also use **File > Publish to Roblox** or **File > Export**.

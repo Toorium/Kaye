@@ -341,7 +341,7 @@ fn textures_decode_with_a_full_chain_of_sizes() {
 }
 
 fn store(folder: std::path::PathBuf) -> AssetStore {
-    AssetStore::new(Some(folder), String::new(), Arc::new(|| {}))
+    AssetStore::new(Some(folder), Default::default(), Arc::new(|| {}))
 }
 
 fn wait_for(store: &mut AssetStore, id: u64) -> Slot<RobloxMesh> {
@@ -410,6 +410,6 @@ fn with_no_key_an_asset_is_simply_missing() {
 fn a_new_key_tries_missing_assets_again() {
     let mut assets = store(std::env::temp_dir().join("kaye-no-such-cache"));
     wait_for(&mut assets, 777);
-    assets.set_key("a key");
+    assets.set_login(&kaye::login::Login::with_key("a key"));
     assert!(!assets.is_missing_mesh(777));
 }

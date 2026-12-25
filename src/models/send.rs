@@ -19,6 +19,7 @@ use super::MOST_TRIANGLES;
 use super::kept::{mesh_id, picture_id, print_of};
 use crate::assets::NoAsset;
 use crate::import::{MESH_PROPS, TEXTURE_PROPS, content_prop};
+use crate::login::Login;
 use crate::math::Xf;
 use crate::publish::{self, Creator, Kind, Servers, Trouble, Upload};
 use crate::rbxmesh::{self, RobloxMesh, Weights, asset_id};
@@ -158,9 +159,9 @@ pub fn model_file(scene: &Scene, rig: RigId) -> Result<Vec<u8>, String> {
 }
 
 /// Sends it all, and gives what to note in the project. `fetch` downloads an asset by its ID.
-pub fn send(servers: &Servers, key: &str, user: u64, creator: Creator, name: &str, job: &Job, fetch: &dyn Fn(u64) -> Result<Vec<u8>, NoAsset>) -> Result<Sent, Trouble> {
+pub fn send(servers: &Servers, login: &Login, user: u64, creator: Creator, name: &str, job: &Job, fetch: &dyn Fn(u64) -> Result<Vec<u8>, NoAsset>) -> Result<Sent, Trouble> {
     let mut sent = Sent::default();
-    let upload = |kind: Kind, name: String, file: Vec<u8>| publish::publish(servers, key, user, &Upload { description: name.clone(), name, creator, kind, file });
+    let upload = |kind: Kind, name: String, file: Vec<u8>| publish::publish(servers, login, user, &Upload { description: name.clone(), name, creator, kind, file });
     for (index, part) in job.files.iter().enumerate() {
         let title = if index == 0 { name.to_string() } else { format!("{name} {}", index + 1) };
         let model = upload(Kind::Glb, title, part.glb.clone())?;

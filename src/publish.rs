@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::login::{Login, Pass, UPLOAD};
+
 /// The most Roblox takes in one upload.
 const MOST_BYTES: usize = 20 * 1024 * 1024;
 /// How long Roblox can take over an upload before Kaye stops asking.
@@ -50,7 +52,7 @@ pub enum Creator {
     Group(u64),
 }
 
-/// Who a key belongs to, with the groups they're in, highest role first.
+/// Who's publishing, with the groups they're in, highest role first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
     pub user: u64,
@@ -114,8 +116,14 @@ pub struct Published {
 pub enum Trouble {
     /// The key is wrong, switched off or expired.
     Key,
-    /// The key works, but isn't allowed to upload.
+    /// They're known, but aren't allowed to upload.
     Permission,
+    /// They were signed in with Roblox and aren't anymore.
+    SignIn,
+    /// Signing in was called off on Roblox's page.
+    NotAllowed,
+    /// Nothing came back from the browser.
+    TimedOut,
     /// Roblox couldn't be reached.
     Offline,
     /// Moderation turned it down.
@@ -137,7 +145,10 @@ impl Trouble {
     pub fn text(&self) -> String {
         match self {
             Self::Key => "Roblox didn't accept the API key.".to_string(),
-            Self::Permission => "The API key isn't allowed to upload.".to_string(),
+            Self::Permission => "Roblox doesn't let Kaye upload for you.".to_string(),
+            Self::SignIn => "Your Roblox sign-in has ended. Sign in again.".to_string(),
+            Self::NotAllowed => "Kaye wasn't allowed in on Roblox's page.".to_string(),
+            Self::TimedOut => "Nothing came back from the browser. Try again.".to_string(),
             Self::Offline => "Roblox couldn't be reached.".to_string(),
             Self::Rejected => "Roblox's moderation turned it down.".to_string(),
             Self::Slow => "Roblox is taking long. It will show up on the Creator Dashboard.".to_string(),
@@ -150,14 +161,14 @@ impl Trouble {
     }
 }
 
-struct Answer {
-    status: u16,
-    body: Value,
+pub(crate) struct Answer {
+    pub status: u16,
+    pub body: Value,
 }
 
 impl Answer {
     /// The body if all went well, or else what went wrong.
-    fn accepted(self) -> Result<Value, Trouble> {
+    pub fn accepted(self) -> Result<Value, Trouble> {
         match self.status {
             200..300 => Ok(self.body),
             401 => Err(Trouble::Key),
@@ -174,11 +185,11 @@ fn words(body: &Value) -> Option<String> {
 }
 
 /// An ID, which is a number in some answers and text in others.
-fn id_in(value: &Value) -> Option<u64> {
+pub(crate) fn id_in(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok()).filter(|id| *id > 0)
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_resolve(Some(Duration::from_secs(10)))
         .timeout_connect(Some(Duration::from_secs(10)))
@@ -190,15 +201,34 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn read(answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Answer, Trouble> {
+pub(crate) fn read(answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Answer, Trouble> {
     let mut answer = answer.map_err(|_| Trouble::Offline)?;
     let text = answer.body_mut().read_to_string().map_err(|_| Trouble::Offline)?;
     Ok(Answer { status: answer.status().as_u16(), body: serde_json::from_str(&text).unwrap_or_default() })
 }
 
-/// Who the key belongs to. Fails when it can't be used to upload.
-pub fn account(servers: &Servers, key: &str) -> Result<Account, Trouble> {
+/// The way in for an upload.
+fn pass(login: &Login) -> Result<Pass, Trouble> {
+    let mut first = None;
+    for pass in login.passes(UPLOAD) {
+        match pass {
+            Ok(pass) => return Ok(pass),
+            Err(trouble) => first = first.or(Some(trouble)),
+        }
+    }
+    Err(first.unwrap_or(Trouble::Permission))
+}
+
+/// Who it is. Fails when they can't upload.
+pub fn account(servers: &Servers, login: &Login) -> Result<Account, Trouble> {
     let agent = agent();
+    if let Some(session) = login.signed_in_for(UPLOAD) {
+        return Ok(Account { user: session.user, groups: groups(&agent, servers, session.user) });
+    }
+    if login.key.is_empty() {
+        return Err(Trouble::Permission);
+    }
+    let key = &login.key;
     let asked = json!({ "apiKey": key }).to_string();
     let answer = read(agent.post(format!("{}/api-keys/v1/introspect", servers.cloud)).header("Content-Type", "application/json").send(asked))?;
     if (400..500).contains(&answer.status) {
@@ -238,7 +268,7 @@ fn groups(agent: &ureq::Agent, servers: &Servers, user: u64) -> Vec<Group> {
 
 /// Sends the animation up and waits for its ID. This makes a new asset every time, since
 /// Roblox only lets models be replaced.
-pub fn publish(servers: &Servers, key: &str, user: u64, upload: &Upload) -> Result<Published, Trouble> {
+pub fn publish(servers: &Servers, login: &Login, user: u64, upload: &Upload) -> Result<Published, Trouble> {
     if upload.file.len() > MOST_BYTES {
         return Err(Trouble::TooBig);
     }
@@ -254,7 +284,8 @@ pub fn publish(servers: &Servers, key: &str, user: u64, upload: &Upload) -> Resu
         "creationContext": { "creator": creator },
     });
     let (body, boundary) = form(&request.to_string(), upload.kind, &upload.file);
-    let sent = agent.post(format!("{}/assets/v1/assets", servers.cloud)).header("x-api-key", key).header("Content-Type", format!("multipart/form-data; boundary={boundary}")).send(&body[..]);
+    let (header, secret) = pass(login)?;
+    let sent = agent.post(format!("{}/assets/v1/assets", servers.cloud)).header(header, secret).header("Content-Type", format!("multipart/form-data; boundary={boundary}")).send(&body[..]);
     let mut operation = read(sent)?.accepted()?;
     let path = operation["path"].as_str().map(str::to_string);
     let started = std::time::Instant::now();
@@ -269,7 +300,7 @@ pub fn publish(servers: &Servers, key: &str, user: u64, upload: &Upload) -> Resu
             return Err(Trouble::Slow);
         }
         std::thread::sleep(servers.pause);
-        let asked = read(agent.get(format!("{}/assets/v1/{path}", servers.cloud)).header("x-api-key", key).call());
+        let asked = pass(login).and_then(|(header, secret)| read(agent.get(format!("{}/assets/v1/{path}", servers.cloud)).header(header, secret).call()));
         // It's up already, so one lost answer or a busy moment only means asking again.
         operation = match asked {
             Ok(Answer { status: 429 | 500.., .. }) | Err(Trouble::Offline) => continue,

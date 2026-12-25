@@ -21,6 +21,13 @@ fn main() {
     let day = roblox::good_day(waits, Arc::new(Mutex::new(Vec::new())));
     let address = roblox::serve(port, move |request| {
         let mut reply = day(request);
+        // Signing in, which works every time here.
+        match request.path.as_str() {
+            "/oauth/v1/token" => return (200, json!({ "access_token": "access", "refresh_token": "refresh", "expires_in": 899, "scope": "openid profile asset:read asset:write legacy-asset:manage" })),
+            "/oauth/v1/userinfo" => return (200, json!({ "sub": roblox::USER.to_string(), "preferred_username": "BuilderSomeone" })),
+            "/oauth/v1/token/revoke" => return (200, json!(null)),
+            _ => {}
+        }
         match answer.as_str() {
             "old-key" if request.path.contains("introspect") => {
                 reply.1["scopes"] = json!([{ "name": "legacy-asset", "operations": ["manage"] }]);

@@ -432,6 +432,11 @@ fn settings_path() -> Option<PathBuf> {
     Some(own_folder()?.join("Kaye").join("settings.json"))
 }
 
+/// Kaye's own folder, with the settings in it.
+pub fn data_folder() -> Option<PathBuf> {
+    settings_path()?.parent().map(PathBuf::from)
+}
+
 /// The folder where programs keep their own files for this account.
 #[cfg(target_os = "macos")]
 fn own_folder() -> Option<PathBuf> {
@@ -571,7 +576,7 @@ impl Settings {
 
 /// Whether the API key lives in the system's secure store rather than the settings file.
 /// Scripted test runs keep theirs in their own settings file, away from the real key.
-fn key_kept_securely() -> bool {
+pub(crate) fn key_kept_securely() -> bool {
     #[cfg(feature = "devtools")]
     if std::env::var_os("KAYE_SETTINGS").is_some() {
         return false;
