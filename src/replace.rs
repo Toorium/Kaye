@@ -180,6 +180,8 @@ pub fn replace(scene: &mut Scene, animation: &mut Animation, rig: RigId, mut fil
     old.source_file = std::mem::take(&mut new.source_file);
     (old.shirt, old.pants, old.model) = (new.shirt.take(), new.pants.take(), new.model.take());
 
+    scene.meshes.append(&mut file.meshes);
+    scene.pictures.append(&mut file.pictures);
     let names = missing.iter().map(|b| scene.bones[*b].name.clone()).collect();
     for gone in modifiers::delete_bones(scene, &missing) {
         animation.forget_gone(scene, gone);

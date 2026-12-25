@@ -121,10 +121,10 @@ pub fn accept(animation: &mut Animation, fix: &Fix) {
 }
 
 /// Accepts everything there is to, one round after another, since putting one right can bring
-/// out the next. A key is only ever changed once each way.
-pub fn accept_all(scene: &Scene, animation: &mut Animation, keys: Option<&HashSet<KeyId>>, settings: Settings, leave: &HashSet<KeyId>) -> usize {
+/// out the next. A key is only ever changed once each way. Gives what was done.
+pub fn accept_all(scene: &Scene, animation: &mut Animation, keys: Option<&HashSet<KeyId>>, settings: Settings, leave: &HashSet<KeyId>) -> Vec<Fix> {
     let (mut leave, mut keys) = (leave.clone(), keys.cloned());
-    let mut done = 0;
+    let mut done = Vec::new();
     for _ in 0..6 {
         let fixes = look(scene, animation, keys.as_ref(), settings, &leave);
         if fixes.is_empty() {
@@ -146,7 +146,7 @@ pub fn accept_all(scene: &Scene, animation: &mut Animation, keys: Option<&HashSe
                 }
             }
         }
-        done += fixes.len();
+        done.extend(fixes);
     }
     done
 }
@@ -320,6 +320,12 @@ impl Motion {
         index > 0 && same(&self.keys[index - 1]) || self.keys.get(index + 1).is_some_and(same)
     }
 
+    /// Whether a key is part of a hold in a bone that does move, which is how long someone wanted
+    /// it to be.
+    fn pauses(&self, index: usize) -> bool {
+        self.is_held(index) && !(0..self.keys.len()).all(|i| self.is_held(i))
+    }
+
     /// Whether a key can be judged at all: not the first, the last, an extreme or part of a hold.
     fn is_open(&self, index: usize) -> bool {
         index > 0 && index + 1 < self.keys.len() && self.keys[index].kind != KeyKind::Extreme && self.keys[index].sets_all() && !self.is_held(index)
@@ -419,7 +425,7 @@ struct Column<'a> {
 
 impl Column<'_> {
     fn can_move(&self, may: &dyn Fn(BoneId, FrameNumber) -> bool) -> bool {
-        self.keys.iter().all(|(m, i)| m.keys[*i].kind != KeyKind::Extreme && may(m.bone, self.frame) && *i > 0 && *i + 1 < m.keys.len())
+        self.keys.iter().all(|(m, i)| m.keys[*i].kind != KeyKind::Extreme && may(m.bone, self.frame) && *i > 0 && *i + 1 < m.keys.len() && !m.pauses(*i))
     }
 
     fn moved_to(&self, to: FrameNumber) -> Fix {
@@ -481,7 +487,7 @@ fn strays(columns: &[Column], bones: usize, may: &dyn Fn(BoneId, FrameNumber) ->
             let usually = with_others * 4 >= motion.keys.len() * 3 && with_others >= 3;
             let Some(home) = main.iter().map(|c| c.frame).filter(|f| (f - column.frame).abs() <= 2).min_by_key(|f| (f - column.frame).abs()) else { continue };
             let free = motion.keys.iter().all(|k| k.frame != home);
-            let open = *index > 0 && *index + 1 < motion.keys.len() && motion.keys[*index].kind != KeyKind::Extreme;
+            let open = *index > 0 && *index + 1 < motion.keys.len() && motion.keys[*index].kind != KeyKind::Extreme && !motion.pauses(*index);
             let passes = motion.keys.iter().any(|k| k.frame != column.frame && (k.frame - column.frame).signum() == (home - column.frame).signum() && (k.frame - column.frame).abs() < (home - column.frame).abs());
             if !(usually && free && open && !passes && may(motion.bone, column.frame)) {
                 continue;

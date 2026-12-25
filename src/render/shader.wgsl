@@ -752,7 +752,10 @@ fn fs_look(in: FullscreenOut) -> @location(0) vec4<f32> {
         let reach = 0.28 * pow(spread, 0.6);
         light += vec3<f32>(g.look_light.z * 4.2 / pow(spread, 1.6) * exp(-away / reach) * open / weight);
     }
-    var rgb = color.rgb;
+    // Where the picture is see-through, its color comes with that worked in already.
+    let alpha = max(color.a, 0.0);
+    let solid = select(1.0, alpha, alpha < 0.999);
+    var rgb = color.rgb / max(solid, 0.0001);
     if (max(light.r, max(light.g, light.b)) > 0.0) {
         rgb = from_light(to_light(rgb) + light);
     }
@@ -765,6 +768,5 @@ fn fs_look(in: FullscreenOut) -> @location(0) vec4<f32> {
     shown = mix(vec3<f32>(grey), shown, 1.0 + g.look_color.z);
     shown = (shown - 0.5) * (1.0 + g.look_color.y) + 0.5 + g.look_color.x;
     shown = clamp(clamp(shown, vec3<f32>(0.0), vec3<f32>(4.0)) * g.look_tint.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let alpha = max(color.a, 0.0);
-    return vec4<f32>(decoded(shown) * select(1.0, alpha, alpha < 0.999), alpha);
+    return vec4<f32>(decoded(shown) * solid, alpha);
 }

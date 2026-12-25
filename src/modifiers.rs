@@ -746,8 +746,12 @@ fn lies(joints: &[Vec3], otherwise: Vec3) -> (Vec3, Vec3) {
     (line, way_it_bends(joints, line, square_to(otherwise, line)))
 }
 
-/// Changes what a control moves with, without moving it now.
+/// Changes what a control moves with, without moving it now. Following something that goes
+/// where the control goes would have it run away, so that changes nothing.
 pub fn set_follow(scene: &mut Scene, control: BoneId, follow: Option<BoneId>) {
+    if follow.is_some_and(|f| crate::movers::leads_back(scene, f, control)) {
+        return;
+    }
     if shakes(scene) {
         return steadily(scene, |scene| set_follow(scene, control, follow));
     }
@@ -1181,6 +1185,11 @@ pub fn delete_bones(scene: &mut Scene, bones: &[BoneId]) -> Vec<BoneId> {
         } else if scene.bones[bone].kind.is_joint() {
             let mut below = Vec::new();
             bones_below(scene, bone, &mut below);
+            // What they moved goes along with the bone they hung from.
+            let rig = scene.bones[bone].rig;
+            let heir = scene.bones[bone].parent.map(|p| scene.bones[p].name.clone());
+            let names: Vec<String> = below.iter().map(|b| scene.bones[*b].name.clone()).collect();
+            crate::weights::each_mesh(scene, rig, |mesh| names.iter().for_each(|name| crate::weights::hand_over(mesh, name, heir.as_deref())));
             for b in below {
                 scene.bones[b].removed = true;
                 gone.push(b);

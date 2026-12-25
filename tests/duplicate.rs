@@ -10,6 +10,7 @@ use kaye::math::Xf;
 use kaye::modifiers::{self, ModifierKind};
 use kaye::project::{self, View};
 use kaye::scene::{BoneId, BoneLink, PartShape, Scene};
+use kaye::{skeleton, weights};
 
 const FAR: Vec3 = Vec3::new(12.0, 0.0, 0.0);
 
@@ -17,6 +18,79 @@ fn sample(name: &str) -> Scene {
     let mut scene = import_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(name)).unwrap().scene;
     scene.evaluate();
     scene
+}
+
+#[test]
+fn a_copy_has_meshes_of_its_own() {
+    let mut scene = sample("models/man.fbx");
+    let mut animation = Animation::default();
+    animation.ensure_clips(&scene);
+    let copied = duplicate::copy(&scene, &animation, &[0]);
+    let two = copied.paste(&mut scene, &mut animation, FAR, true)[0];
+    let first = weights::kept_mesh(&scene, weights::kept_parts(&scene, 0)[0]).unwrap().clone();
+    let bone = skeleton::bones(&scene, two)[1];
+    skeleton::rename(&mut scene, bone, "Another");
+    let doomed = skeleton::bones(&scene, two)[2];
+    skeleton::delete(&mut scene, &[doomed]);
+    assert_eq!(*weights::kept_mesh(&scene, weights::kept_parts(&scene, 0)[0]).unwrap(), first);
+    let named = |rig| weights::kept_parts(&scene, rig).iter().any(|p| weights::kept_mesh(&scene, *p).unwrap().bones.iter().any(|b| b == "Another"));
+    assert!(named(two) && !named(0));
+    // The file it exports has the copy's own meshes in it.
+    let names: Vec<String> = weights::kept_parts(&scene, two).iter().map(|p| scene.parts[*p].mesh_asset.clone().unwrap()).collect();
+    let file = kaye::export::model_file(&scene, &animation, two).unwrap();
+    let dom = rbx_binary::from_reader(file.as_slice()).unwrap();
+    let text: Vec<String> = dom.descendants().filter(|i| i.class == "MeshPart").map(|i| format!("{:?}", i.properties)).collect();
+    assert!(names.iter().all(|n| text.iter().any(|t| t.contains(n.as_str()))), "{names:?} in {text:?}");
+    assert_saves(&scene, &animation, "own-meshes");
+}
+
+#[test]
+fn a_mesh_and_its_picture_go_along_to_another_project() {
+    let scene = sample("models/man.fbx");
+    let copied = duplicate::copy(&scene, &Animation::default(), &[0]);
+    let (mut other, mut animation) = (Scene::default(), Animation::default());
+    let rig = copied.paste(&mut other, &mut animation, Vec3::ZERO, false)[0];
+    let parts = weights::kept_parts(&other, rig);
+    assert_eq!(parts.len(), weights::kept_parts(&scene, 0).len());
+    assert!(parts.iter().all(|p| weights::kept_mesh(&other, *p).is_some()));
+    assert!(!scene.pictures.is_empty() && other.pictures == scene.pictures);
+}
+
+#[test]
+fn a_model_file_can_take_over_a_rig_with_its_meshes() {
+    let mut scene = sample("models/man.fbx");
+    let mut animation = Animation::default();
+    animation.ensure_clips(&scene);
+    kaye::replace::replace(&mut scene, &mut animation, 0, sample("models/man.glb")).unwrap();
+    let parts = weights::kept_parts(&scene, 0);
+    assert!(!parts.is_empty() && parts.iter().all(|p| weights::kept_mesh(&scene, *p).is_some()));
+}
+
+#[test]
+fn a_target_wont_follow_itself() {
+    let mut scene = sample("R15Rig.rbxm");
+    let camera = scene.add_camera(Xf::IDENTITY, 70.0);
+    let target = modifiers::add_look_at(&mut scene, camera);
+    let was = scene.bones[target].link;
+    modifiers::set_follow(&mut scene, target, Some(target));
+    assert_eq!(scene.bones[target].link, was);
+}
+
+#[test]
+fn bones_from_an_older_project_are_still_the_files_own() {
+    let mut scene = sample("models/man.fbx");
+    let bones = skeleton::bones(&scene, 0);
+    let sources: Vec<_> = bones.iter().map(|b| scene.bones[*b].source).collect();
+    assert!(sources.iter().all(Option::is_some));
+    bones.iter().for_each(|b| scene.bones[*b].source = None);
+    let mut animation = Animation::default();
+    animation.ensure_clips(&scene);
+    let path = std::env::temp_dir().join(format!("kaye-older-{}.kaye", std::process::id()));
+    project::save(&path, &scene, &animation, &view()).unwrap();
+    let back = project::load(&path);
+    let _ = std::fs::remove_file(&path);
+    let back = back.unwrap().scene;
+    assert_eq!(bones.iter().map(|b| back.bones[*b].source).collect::<Vec<_>>(), sources);
 }
 
 fn bone_in(scene: &Scene, rig: usize, name: &str) -> BoneId {

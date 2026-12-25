@@ -148,6 +148,20 @@ pub fn prepare(scene: &mut Scene, rig: RigId) {
     }
 }
 
+/// Kaye 2.0.0 got rigs ready without noting which instance each Bone is, and one without that
+/// passes for a bone made in Kaye.
+pub fn note_bones(scene: &mut Scene, rig: RigId) {
+    let nameless = |b: &BoneId| scene.bones[*b].kind == BoneKind::Skinned && scene.bones[*b].source.is_none();
+    if !scene.rigs[rig].prepared || !scene.rigs[rig].bones.iter().any(nameless) {
+        return;
+    }
+    let Some(dom) = scene.rigs[rig].model.clone().and_then(|m| rbx_binary::from_reader(m.as_slice()).ok()) else { return };
+    let order = model_order(&dom);
+    for (bone, index) in bone_sources(scene, rig, &dom, &order) {
+        scene.bones[bone].source = Some(index);
+    }
+}
+
 /// Which instance in the model each of a rig's Bones is. They come in the same order in both.
 /// A project from before Kaye kept that has none of it, so it's worked out again, before any
 /// bone was added.

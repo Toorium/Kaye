@@ -72,7 +72,13 @@ pub fn register() {
         return;
     };
     let mut changed = false;
+    let links = format!(r"{CLASSES}\{SCHEME}");
     for (key, name, value) in entries(&exe.to_string_lossy()) {
+        // Nothing sends one until people can sign in, and an uninstaller from before 2.1.0
+        // doesn't know to take it away.
+        if key.starts_with(&links) && !crate::login::available() {
+            continue;
+        }
         if read(&key, name).as_deref() != Some(value.as_str()) {
             changed |= write(&key, name, &value);
         }

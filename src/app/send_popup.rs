@@ -2,13 +2,14 @@
 //! the rig can go into Studio. It carries on if the window is closed.
 
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
 
 use egui::{Id, Key, Modal, RichText, Spinner, TextEdit};
 
 use super::publish_popup::{creator_row, row};
 use super::{KayeApp, ToastKind, chrome, theme};
 use crate::assets;
-use crate::models::send::{self, Sent};
+use crate::models::send::{self, Already, Sent};
 use crate::publish::{self, Creator, Trouble};
 use crate::scene::RigId;
 
@@ -18,6 +19,9 @@ const WIDTH: f32 = 400.0;
 pub struct SendPopup {
     form: Option<Form>,
     going: Option<Going>,
+    already: Arc<Mutex<Already>>,
+    /// They've been told that leaving now loses the upload.
+    warned: bool,
 }
 
 struct Form {
@@ -44,6 +48,12 @@ impl SendPopup {
 
     pub fn leave_project(&mut self) {
         self.form = None;
+    }
+
+    /// Something to say before the project is left, the first time that's tried.
+    pub fn before_leaving(&mut self) -> Option<String> {
+        let going = self.going.as_ref()?;
+        (!std::mem::replace(&mut self.warned, true)).then(|| format!("{} is still uploading. Leave again if you don't want to wait for it.", going.name))
     }
 }
 
@@ -85,10 +95,12 @@ impl KayeApp {
         };
         let (rig, user, creator, name) = (form.rig, account.user, form.creator, form.name.trim().to_string());
         let (tx, answer) = channel();
+        let already = self.send.already.clone();
+        self.send.warned = false;
         let (repaint, title) = (ctx.clone(), name.clone());
         std::thread::spawn(move || {
             let fetch = |id: u64| assets::download_now(id, &login);
-            let _ = tx.send(send::send(&publish::servers(), &login, user, creator, &title, &job, &fetch));
+            let _ = tx.send(send::send(&publish::servers(), &login, user, creator, &title, &job, &fetch, &already));
             repaint.request_repaint();
         });
         self.send.going = Some(Going { answer, project: self.project_number, rig, name });
@@ -148,7 +160,8 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
             creator_row(app, ui, &login, &mut form.creator);
         });
         let account = app.publish.account(&login);
-        let trouble = form.trouble.as_ref().or(account.and_then(|a| a.as_ref().err())).filter(|_| !going);
+        let no_way_back = matches!(account, Some(Ok(a)) if !a.downloads).then_some(&Trouble::Download);
+        let trouble = form.trouble.as_ref().or(account.and_then(|a| a.as_ref().err())).or(no_way_back).filter(|_| !going);
         if let Some(trouble) = trouble {
             ui.add_space(2.0);
             let mut words = trouble.text();
@@ -159,10 +172,10 @@ pub fn window(app: &mut KayeApp, ctx: &egui::Context) {
         }
         ui.add_space(6.0);
         chrome::dialog_buttons(ui, |ui| {
-            let ready = !going && matches!(account, Some(Ok(_))) && !form.name.trim().is_empty();
+            let ready = !going && matches!(account, Some(Ok(a)) if a.downloads) && !form.name.trim().is_empty();
             send = ui.add_enabled(ready, chrome::main_button("Upload")).clicked();
             close = ui.add(chrome::dialog_button(if going { "Close" } else { "Cancel" })).clicked();
-            if !going && matches!(trouble, Some(Trouble::Key | Trouble::Permission | Trouble::SignIn)) {
+            if !going && matches!(trouble, Some(Trouble::Key | Trouble::Permission | Trouble::Download | Trouble::SignIn)) {
                 change_key = ui.add(chrome::dialog_button("Connect...")).clicked();
             } else if going || account.is_none() {
                 ui.add_space(4.0);

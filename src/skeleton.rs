@@ -234,6 +234,7 @@ pub fn delete(scene: &mut Scene, doomed: &[BoneId]) -> Vec<BoneId> {
         weights::each_mesh(scene, rig, |mesh| weights::hand_over(mesh, &name, heir.as_deref()));
         relink(scene, rig);
         gone.extend(modifiers::delete_bones(scene, &[bone]));
+        relink(scene, rig);
         scene.rigs[rig].rigged = true;
     }
     scene.evaluate();

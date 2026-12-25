@@ -1402,13 +1402,9 @@ impl Scene {
         };
         let part_extent = part.map_or(0.6, |p| self.parts[p].size.max_element());
 
-        if !bone.children.is_empty() {
-            let mean = bone
-                .children
-                .iter()
-                .map(|c| self.bones[*c].head())
-                .sum::<Vec3>()
-                / bone.children.len() as f32;
+        let below: Vec<Vec3> = bone.children.iter().filter(|c| !self.bones[**c].removed).map(|c| self.bones[*c].head()).collect();
+        if !below.is_empty() {
+            let mean = below.iter().sum::<Vec3>() / below.len() as f32;
             // A hub like a torso has children pulling in opposite directions, so
             // their average lands on the head and tells us nothing.
             if head.distance(mean) > part_extent * 0.25 {

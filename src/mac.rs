@@ -94,7 +94,7 @@ unsafe extern "C-unwind" fn open_urls(_: NonNull<AnyObject>, _: Sel, _: NonNull<
     for link in urls.iter().filter_map(|url| url.absoluteString()) {
         crate::login::receive(&link.to_string());
     }
-    let files: Vec<PathBuf> = urls.iter().filter_map(|url| url.to_file_path()).collect();
+    let files: Vec<PathBuf> = urls.iter().filter(|url| url.absoluteString().is_some_and(|link| !crate::login::is_link(&link.to_string()))).filter_map(|url| url.to_file_path()).collect();
     ask(|asked| asked.files.extend(files));
 }
 

@@ -137,7 +137,7 @@ fn send_it(scene: &Scene, pictures: bool, spoil: &dyn Fn(&mut RobloxMesh)) -> (R
         }
         files.borrow().get(&id).cloned().ok_or(NoAsset::Missing)
     };
-    let sent = send::send(&servers, &Login::with_key("key"), USER, Creator::Me, "Man", &job, &fetch);
+    let sent = send::send(&servers, &Login::with_key("key"), USER, Creator::Me, "Man", &job, &fetch, &Mutex::default());
     let seen = seen.lock().unwrap().clone();
     (sent, seen)
 }
@@ -236,6 +236,34 @@ fn a_picture_that_is_left_out_goes_up_by_itself() {
     assert!(String::from_utf8_lossy(&up[1].form()[0].1).contains("\"assetType\":\"Image\""));
     scene.sent.take_in(sent.unwrap());
     assert!(mesh_parts(&scene).iter().any(|(_, _, t)| *t == format!("rbxassetid://{NEW_ID}")));
+}
+
+#[test]
+fn trying_again_leaves_no_second_copy() {
+    let scene = open("man.fbx");
+    let seen: Arc<Mutex<Vec<Request>>> = Arc::default();
+    let url = serve(0, good_day(0, seen.clone()));
+    let servers = Servers { cloud: url.clone(), groups: url, pause: Duration::ZERO };
+    let already = Mutex::default();
+    let up = || seen.lock().unwrap().iter().filter(|r| r.method == "POST").count();
+    let try_it = |fetch: &dyn Fn(u64) -> Result<Vec<u8>, NoAsset>| send::send(&servers, &Login::with_key("key"), USER, Creator::Me, "Man", &send::job(&scene, 0).unwrap(), fetch, &already);
+    // Moderation can take longer than Kaye waits.
+    assert!(matches!(try_it(&|_| Err(NoAsset::Private)), Err(Trouble::Lost(_))));
+    assert!(matches!(try_it(&|_| Err(NoAsset::Key)), Err(Trouble::Download)));
+    assert_eq!(up(), 1);
+    let glb = seen.lock().unwrap().iter().find_map(|r| r.form().into_iter().find(|f| f.0.contains("model.glb")).map(|f| f.1)).unwrap();
+    let made = roblox_makes(&glb, true, &|_| {});
+    try_it(&|id| made.get(&id).cloned().ok_or(NoAsset::Missing)).unwrap();
+    assert_eq!(up(), 1, "the one that went up is used");
+}
+
+#[test]
+fn a_bone_deleted_while_animating_leaves_a_mesh_that_can_go_up() {
+    let mut scene = open("man.fbx");
+    let bone = skeleton::bones(&scene, 0).into_iter().next_back().unwrap();
+    kaye::modifiers::delete_bones(&mut scene, &[bone]);
+    scene.evaluate();
+    send_it(&scene, true, &|_| {}).0.unwrap();
 }
 
 #[test]

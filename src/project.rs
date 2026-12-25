@@ -160,6 +160,7 @@ fn parse(bytes: &[u8]) -> Result<Project, String> {
     project.animation.ensure_clips(&project.scene);
     upgrade_heads(&mut project.scene);
     upgrade_joints(&mut project.scene);
+    (0..project.scene.rigs.len()).for_each(|r| crate::rigging::note_bones(&mut project.scene, r));
     upgrade_locks(&project.scene, &mut project.animation);
     project.scene.evaluate();
     Ok(project)

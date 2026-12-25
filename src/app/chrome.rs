@@ -386,6 +386,7 @@ fn project_side(app: &mut KayeApp, ui: &mut Ui) {
     }
     if !app.home.open {
         ai_sign(app, ui);
+        super::live_popup::sign(app, ui);
     }
 }
 
@@ -470,6 +471,11 @@ fn file_menu(app: &mut KayeApp, ui: &mut Ui) {
             if let Some(clip) = clip {
                 app.open_publish(clip);
             }
+        }
+        let mut live = app.live.is_on();
+        if switch(ui, editing && app.can_live_sync(), &mut live, "Live Sync with Studio") {
+            app.toggle_live_sync(ui.ctx());
+            ui.close();
         }
         if item(ui, "Render Animation...", "", editing && !app.scene.is_empty()) {
             app.open_render(app.render_choices());

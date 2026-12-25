@@ -1542,7 +1542,7 @@ fn build_frame(app: &KayeApp, rect: Rect, ppp: f32) -> FrameInput {
         material_maps: parts.material_maps,
         skinned: parts.skinned,
         bones_on_top: app.view.bones_on_top,
-        lights: part_lights(app),
+        lights: part_lights(app, looked_at(&app.camera)),
         style: scene_style(app),
         look: app.camera_look(),
     }
@@ -1566,7 +1566,7 @@ fn camera_frame(app: &KayeApp, picture: Rect, ppp: f32, camera: BoneId) -> Frame
         material_maps: parts.material_maps,
         skinned: parts.skinned,
         bones_on_top: false,
-        lights: part_lights(app),
+        lights: part_lights(app, ahead_of(&view)),
         style: scene_style(app),
         look: crate::camera_effects::look(&app.scene, camera),
     }
@@ -1601,7 +1601,7 @@ fn still(app: &KayeApp, part_look: PartLook, camera: &crate::camera::OrbitCamera
         material_maps: parts.material_maps,
         skinned: parts.skinned,
         bones_on_top: false,
-        lights: part_lights(app),
+        lights: part_lights(app, looked_at(camera)),
         style,
         look,
     }
@@ -1948,14 +1948,23 @@ fn accustomed_style(app: &KayeApp) -> SceneStyle {
 }
 
 /// Every light in a part that shows, for Accustomed.
-fn part_lights(app: &KayeApp) -> Vec<crate::accustomed::Placed> {
+fn part_lights(app: &KayeApp, around: Vec3) -> Vec<crate::accustomed::Placed> {
     if app.settings.viewport.shading != Shading::Accustomed {
         return Vec::new();
     }
     let scene = &app.scene;
     let shown = scene.parts.iter().enumerate().filter(|(id, p)| !p.lights.is_empty() && scene.part_is_visible(*id));
     let lights: Vec<_> = shown.flat_map(|(_, p)| p.lights.iter().map(|l| l.placed(p.world, p.size))).collect();
-    crate::accustomed::nearest(lights, app.camera.target)
+    crate::accustomed::nearest(lights, around)
+}
+
+/// About where what a view shows is.
+fn looked_at(camera: &crate::camera::OrbitCamera) -> Vec3 {
+    camera.through.map_or(camera.target, |view| ahead_of(&view))
+}
+
+fn ahead_of(view: &ThroughView) -> Vec3 {
+    view.frame.point(Vec3::NEG_Z * 10.0)
 }
 
 /// How many shadow texels receivers are lifted off themselves.

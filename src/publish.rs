@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::login::{Login, Pass, UPLOAD};
+use crate::login::{DOWNLOAD, Login, Pass, UPLOAD};
 
 /// The most Roblox takes in one upload.
 const MOST_BYTES: usize = 20 * 1024 * 1024;
@@ -44,7 +44,7 @@ pub fn servers() -> Servers {
 }
 
 /// Whose the published animation is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Creator {
     /// The one whose key it is.
     #[default]
@@ -57,6 +57,8 @@ pub enum Creator {
 pub struct Account {
     pub user: u64,
     pub groups: Vec<Group>,
+    /// Whether they can download too, which sending a model needs.
+    pub downloads: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +120,8 @@ pub enum Trouble {
     Key,
     /// They're known, but aren't allowed to upload.
     Permission,
+    /// They can upload, but not get back what Roblox made of it.
+    Download,
     /// They were signed in with Roblox and aren't anymore.
     SignIn,
     /// Signing in was called off on Roblox's page.
@@ -146,6 +150,7 @@ impl Trouble {
         match self {
             Self::Key => "Roblox didn't accept the API key.".to_string(),
             Self::Permission => "Roblox doesn't let Kaye upload for you.".to_string(),
+            Self::Download => "Kaye also has to download the model back. Your key needs legacy-asset with manage for that.".to_string(),
             Self::SignIn => "Your Roblox sign-in has ended. Sign in again.".to_string(),
             Self::NotAllowed => "Kaye wasn't allowed in on Roblox's page.".to_string(),
             Self::TimedOut => "Nothing came back from the browser. Try again.".to_string(),
@@ -223,7 +228,7 @@ fn pass(login: &Login) -> Result<Pass, Trouble> {
 pub fn account(servers: &Servers, login: &Login) -> Result<Account, Trouble> {
     let agent = agent();
     if let Some(session) = login.signed_in_for(UPLOAD) {
-        return Ok(Account { user: session.user, groups: groups(&agent, servers, session.user) });
+        return Ok(Account { user: session.user, groups: groups(&agent, servers, session.user), downloads: session.may(DOWNLOAD) || !login.key.is_empty() });
     }
     if login.key.is_empty() {
         return Err(Trouble::Permission);
@@ -247,7 +252,8 @@ pub fn account(servers: &Servers, login: &Login) -> Result<Account, Trouble> {
         return Err(Trouble::Permission);
     }
     let user = id_in(&about["authorizedUserId"]).ok_or(Trouble::Key)?;
-    Ok(Account { user, groups: groups(&agent, servers, user) })
+    let downloads = about["scopes"].as_array().is_some_and(|all| all.iter().any(|s| s["name"].as_str().is_some_and(|n| n.contains("legacy-asset"))));
+    Ok(Account { user, groups: groups(&agent, servers, user), downloads })
 }
 
 /// The groups someone is in, which anyone can look up. None at all if that fails, since

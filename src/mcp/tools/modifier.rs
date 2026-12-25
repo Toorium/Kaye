@@ -828,6 +828,9 @@ fn apply(ws: &mut Workspace, mut index: usize, args: &Args) -> Result<Vec<String
         }
         ModifierKind::LookAt(look) => {
             if let Some(follow) = follow_bone(ws, args, "target_follows", bone)? {
+                if follow.is_some_and(|f| crate::movers::leads_back(&ws.scene, f, look.target)) {
+                    return Err("Its target can't follow itself, or something that follows it.".to_string());
+                }
                 modifiers::set_follow(&mut ws.scene, look.target, follow);
                 said.push(format!("its target following {}", follow.map_or("the world".to_string(), |b| ws.scene.bones[b].name.clone())));
             }

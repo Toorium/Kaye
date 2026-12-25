@@ -89,6 +89,8 @@ impl KayeApp {
         }
         (self.scene, self.animation) = (scene, animation);
         self.scene.evaluate();
+        // Skinned meshes bend from how the rig rests, which is what just changed.
+        self.rest_pose.take();
     }
 
     /// Ends a scale, keeping it or putting everything back. Returns whether there was one.
@@ -103,6 +105,7 @@ impl KayeApp {
         let Scaling { what, scene, animation, shown } = *scaling;
         (self.scene, self.animation) = (scene, animation);
         self.scene.evaluate();
+        self.rest_pose.take();
         if keep && shown != glam::Vec3::ONE {
             let label = match what[0] {
                 Scaled::Rig(_) => "Scale rig",
@@ -124,5 +127,6 @@ impl KayeApp {
         scale::scale_rig(&mut self.scene, &mut self.animation, rig, by);
         // Exactly what was asked for, however many steps it took.
         self.scene.rigs[rig].scale = scale;
+        self.rest_pose.take();
     }
 }

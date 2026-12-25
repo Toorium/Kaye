@@ -217,6 +217,22 @@ fn a_column_off_the_beat_goes_back_on_together() {
 }
 
 #[test]
+fn a_hold_keeps_its_length() {
+    let s = r15();
+    let clean = walk(&s, &every(10, 90), 90);
+    let end: HashSet<KeyId> = clean.tracks.keys().map(|b| (*b, 30)).collect();
+    // On frame 24 instead of 30, in the pose from 20.
+    let mut a = clean.moved(&end, -6);
+    for track in a.tracks.values_mut() {
+        let pose = track.key_at(20).unwrap().pose;
+        let key = *track.key_at(24).unwrap();
+        track.insert(Key { pose, ..key });
+    }
+    let fixes = look(&s, &a, 0.5);
+    assert!(!fixes.iter().any(|f| f.is_timing() && [20, 24].contains(&f.frame())), "{}", say(&s, &fixes));
+}
+
+#[test]
 fn a_column_with_no_beat_goes_where_the_motion_is_smooth() {
     let s = r15();
     let frames = [0, 5, 12, 17, 25, 31, 36, 44, 50];
@@ -321,7 +337,7 @@ fn accepting_all_puts_a_messy_walk_right_and_then_stops() {
     let mut a = a.moved(&column, 2);
     let spoiled = a.clone();
     let done = autocorrect::accept_all(&s, &mut a, None, settings, &HashSet::new());
-    assert!((5..=6).contains(&done), "{done}");
+    assert!((5..=6).contains(&done.len()), "{done:?}");
     for (name, frame, by) in bad {
         let left = off(&a, &clean, bone(&s, name), frame);
         assert!(left < by.abs() * 0.35, "{name} is still off by {left} of {by}");

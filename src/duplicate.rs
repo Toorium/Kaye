@@ -9,6 +9,7 @@ use glam::Vec3;
 use crate::animation::{Animation, Clip, Track};
 use crate::dynamics::Dynamics;
 use crate::math::Xf;
+use crate::models::kept::{KeptMesh, mesh_id, mesh_name, new_id, picture_id};
 use crate::modifiers::{self, Modifier, ModifierKind, Setup};
 use crate::scene::{Bone, BoneId, BoneLink, Drive, PartId, RigId, Scene, free_name};
 
@@ -138,8 +139,23 @@ impl RigCopy {
         let there = same_project.then(|| scene.clone());
         let places = Places { parts, bones, rigs, from, still_there: there.as_ref() };
 
+        // A mesh Kaye keeps gets a copy too, or painting one rig would paint the other.
+        let mut meshes: HashMap<u64, u64> = HashMap::new();
         for &id in &part_ids {
             let mut part = from.parts[id].clone();
+            if let Some(kept) = part.mesh_asset.as_deref().and_then(mesh_id).and_then(|id| from.meshes.iter().find(|m| m.id == id)) {
+                let id = *meshes.entry(kept.id).or_insert_with(|| {
+                    let id = new_id();
+                    scene.meshes.push(KeptMesh { id, mesh: kept.mesh.clone() });
+                    id
+                });
+                part.mesh_asset = Some(mesh_name(id));
+            }
+            if let Some(kept) = part.texture_asset.as_deref().and_then(picture_id).and_then(|id| from.pictures.iter().find(|p| p.id == id)) {
+                if !scene.pictures.iter().any(|p| p.id == kept.id) {
+                    scene.pictures.push(kept.clone());
+                }
+            }
             part.rig = places.rigs[&part.rig];
             part.drive = match part.drive {
                 Drive::Root => Drive::Root,
@@ -163,6 +179,8 @@ impl RigCopy {
         for &id in &self.rigs {
             let mut rig = from.rigs[id].clone();
             let old_name = rig.name.clone();
+            // The model it came from names the meshes it had before.
+            rig.rigged |= from.rigs[id].parts.iter().any(|p| from.parts[*p].mesh_asset.as_deref().and_then(mesh_id).is_some());
             rig.name = free_name(without_number(&rig.name), |name| scene.rigs.iter().any(|r| !r.removed && r.name == name));
             rig.parts = rig.parts.iter().filter_map(|p| places.parts.get(p).copied()).collect();
             rig.bones = rig.bones.iter().filter_map(|b| places.bones.get(b).copied()).collect();
@@ -194,6 +212,9 @@ impl RigCopy {
         let copied = |m: &&Modifier| places.bones.contains_key(&m.bone);
         scene.modifiers.extend(from.modifiers.iter().filter(copied).filter_map(|m| places.modifier(m)));
 
+        if !same_project && !meshes.is_empty() {
+            scene.sent.take_in(from.sent.clone());
+        }
         animation.tracks.extend(places.tracks(&self.animation.tracks));
         for clip in &self.animation.clips {
             let Some(&rig) = places.rigs.get(&clip.rig) else {

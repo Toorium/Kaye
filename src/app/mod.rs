@@ -20,6 +20,7 @@ mod render_popup;
 mod references;
 mod rig_mode;
 mod scaling;
+mod live_popup;
 mod send_popup;
 mod side;
 mod skinning;
@@ -435,6 +436,7 @@ pub struct KayeApp {
     by_id: by_id::ById,
     publish: publish_popup::PublishPopup,
     send: send_popup::SendPopup,
+    live: live_popup::Live,
     rendering: render_popup::RenderPopup,
     /// The window has been checked against the screen it opened on.
     fitted_to_screen: bool,
@@ -631,6 +633,7 @@ impl KayeApp {
             by_id: by_id::ById::default(),
             publish: publish_popup::PublishPopup::default(),
             send: send_popup::SendPopup::default(),
+            live: live_popup::Live::default(),
             rendering: render_popup::RenderPopup::default(),
             fitted_to_screen: false,
             prefs_open: false,
@@ -1261,6 +1264,7 @@ impl KayeApp {
         let before = (self.scene.rig_state(), self.animation.clone());
         let poses = self.poses();
         edit(&mut self.scene, &mut self.animation);
+        self.rest_pose.take();
         self.show_frame();
         let after = (self.scene.rig_state(), self.animation.clone());
         if after != before {
@@ -2654,7 +2658,7 @@ impl KayeApp {
 
     /// Takes a file's picture from the 3D view, once nothing's in front of it.
     fn take_thumbnail(&mut self, ctx: &egui::Context) {
-        let blocked = self.home.open || self.loader.is_covering() || self.connect.is_open() || self.by_id.is_open() || self.publish.is_open() || self.send.is_open() || self.rendering.is_open() || self.update.is_showing() || self.prefs_open || self.about_open || self.leaving.is_some();
+        let blocked = self.home.open || self.loader.is_covering() || self.connect.is_open() || self.by_id.is_open() || self.publish.is_open() || self.send.is_open() || self.live.is_asking() || self.rendering.is_open() || self.update.is_showing() || self.prefs_open || self.about_open || self.leaving.is_some();
         let Some((_, frames)) = self.thumbnail_due.as_mut().filter(|_| !blocked) else {
             return;
         };
@@ -2803,6 +2807,10 @@ impl KayeApp {
     /// come through here to ask first.
     pub fn request_leave(&mut self, ctx: &egui::Context, leave: Leave) {
         if self.leaving.is_some() {
+            return;
+        }
+        if let Some(warning) = self.send.before_leaving() {
+            self.toast(ToastKind::Warning, warning);
             return;
         }
         // The answer depends on how that save turns out.
@@ -3127,6 +3135,7 @@ impl KayeApp {
         self.watching = Default::default();
         self.publish.leave_project();
         self.send.leave_project();
+        self.rigging.attaching = None;
         self.rendering.leave_project();
         self.view.placing_point = None;
         self.view.point = None;
@@ -3973,7 +3982,7 @@ impl KayeApp {
             return;
         }
         // An open menu owns the keyboard, so Esc closes it instead of deselecting.
-        let blocked = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.prefs.capturing.is_some() || self.leaving.is_some() || self.connect.is_open() || self.by_id.is_open() || self.publish.is_open() || self.send.is_open() || self.rendering.is_open() || self.update.is_showing() || self.ai.is_asking() || self.timeline.is_typing();
+        let blocked = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || self.prefs.capturing.is_some() || self.leaving.is_some() || self.connect.is_open() || self.by_id.is_open() || self.publish.is_open() || self.send.is_open() || self.live.is_asking() || self.rendering.is_open() || self.update.is_showing() || self.ai.is_asking() || self.timeline.is_typing();
         if blocked || timeline::scaling_keys(self, ctx) || breakdown::keys(self, ctx) || clean_up::keys(self, ctx) || correcting::keys(self, ctx) {
             return;
         }
@@ -4494,6 +4503,7 @@ impl eframe::App for KayeApp {
         }
         publish_popup::window(self, &ctx);
         send_popup::window(self, &ctx);
+        self.update_live_sync(&ctx);
         render_popup::window(self, &ctx);
         update_popup::window(self, &ctx);
         self.take_thumbnail(&ctx);

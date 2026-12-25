@@ -1787,7 +1787,8 @@ fn control_follow_row(app: &mut KayeApp, ui: &mut Ui, control: BoneId, root: Bon
     };
     prop_row(ui, "Follow", |ui| {
         if !app.scene.bones[root].kind.is_joint() {
-            if let Some(choice) = target_combo(app, ui, root, follow, "World") {
+            let choices = crate::movers::targets_for(&app.scene, root).into_iter().filter(|b| !crate::movers::leads_back(&app.scene, *b, control)).collect();
+            if let Some(choice) = follow_combo(app, ui, control, follow, choices, "World") {
                 app.edit_rig("Change follow", |scene, _| modifiers::set_follow(scene, control, choice));
             }
             return;

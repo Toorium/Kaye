@@ -6,7 +6,8 @@
 //! bones and weights.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::{Mat3, Quat, Vec3};
 use rbx_dom_weak::types::{ContentId, Ref, Variant};
@@ -158,22 +159,47 @@ pub fn model_file(scene: &Scene, rig: RigId) -> Result<Vec<u8>, String> {
     write(scene, rig, &parts, Quat::IDENTITY).map(|(file, _)| file)
 }
 
+/// Files that are on Roblox already, and their IDs. Sending can fail after that, and trying
+/// again mustn't leave a second copy on someone's account.
+#[derive(Default)]
+pub struct Already(HashMap<(u64, Creator), u64>);
+
 /// Sends it all, and gives what to note in the project. `fetch` downloads an asset by its ID.
-pub fn send(servers: &Servers, login: &Login, user: u64, creator: Creator, name: &str, job: &Job, fetch: &dyn Fn(u64) -> Result<Vec<u8>, NoAsset>) -> Result<Sent, Trouble> {
+#[allow(clippy::too_many_arguments)]
+pub fn send(servers: &Servers, login: &Login, user: u64, creator: Creator, name: &str, job: &Job, fetch: &dyn Fn(u64) -> Result<Vec<u8>, NoAsset>, already: &Mutex<Already>) -> Result<Sent, Trouble> {
     let mut sent = Sent::default();
-    let upload = |kind: Kind, name: String, file: Vec<u8>| publish::publish(servers, login, user, &Upload { description: name.clone(), name, creator, kind, file });
+    let print = |file: &[u8]| {
+        let mut hasher = DefaultHasher::new();
+        file.hash(&mut hasher);
+        (hasher.finish(), creator)
+    };
+    let known = || already.lock().unwrap_or_else(PoisonError::into_inner);
+    let upload = |kind: Kind, name: String, file: Vec<u8>| -> Result<u64, Trouble> {
+        let print = print(&file);
+        if let Some(id) = known().0.get(&print) {
+            return Ok(*id);
+        }
+        let id = publish::publish(servers, login, user, &Upload { description: name.clone(), name, creator, kind, file })?.id;
+        known().0.insert(print, id);
+        Ok(id)
+    };
+    // One that came out wrong is no use, so trying again sends a new one.
+    let spoiled = |file: &[u8], trouble: Trouble| {
+        known().0.remove(&print(file));
+        trouble
+    };
     for (index, part) in job.files.iter().enumerate() {
         let title = if index == 0 { name.to_string() } else { format!("{name} {}", index + 1) };
         let model = upload(Kind::Glb, title, part.glb.clone())?;
-        let came = parts_in(&patient(servers, fetch, model.id)?).ok_or_else(|| lost("Kaye couldn't read the model Roblox made"))?;
+        let came = parts_in(&patient(servers, fetch, model)?).ok_or_else(|| spoiled(&part.glb, lost("Kaye couldn't read the model Roblox made")))?;
         let mut number = 0;
         for going in &part.meshes {
             let mut ids = Vec::new();
             for piece in &going.pieces {
-                let made = came.iter().find(|m| m.number == Some(number)).or(came.first().filter(|_| came.len() == 1)).ok_or_else(|| lost("Roblox left a mesh out"))?;
+                let made = came.iter().find(|m| m.number == Some(number)).or(came.first().filter(|_| came.len() == 1)).ok_or_else(|| spoiled(&part.glb, lost("Roblox left a mesh out")))?;
                 number += 1;
                 let file = patient(servers, fetch, made.mesh)?;
-                check(piece, &rbxmesh::parse(&file).map_err(Trouble::File)?)?;
+                rbxmesh::parse(&file).map_err(Trouble::File).and_then(|theirs| check(piece, &theirs)).map_err(|trouble| spoiled(&part.glb, trouble))?;
                 ids.push(made.mesh);
                 if let (Some(ours), Some(theirs)) = (going.picture, made.picture) {
                     sent.take_in(Sent { pictures: vec![(ours, theirs)], ..Sent::default() });
@@ -187,7 +213,7 @@ pub fn send(servers: &Servers, login: &Login, user: u64, creator: Creator, name:
         if let Some(file) = job.pictures.get(&picture).filter(|_| sent.picture(picture).is_none()) {
             let (file, jpeg) = as_web_picture(file).map_err(Trouble::File)?;
             let up = upload(if jpeg { Kind::Jpeg } else { Kind::Png }, format!("{name} Texture"), file)?;
-            sent.pictures.push((picture, up.id));
+            sent.pictures.push((picture, up));
         }
     }
     Ok(sent)
@@ -199,10 +225,10 @@ fn lost(what: &str) -> Trouble {
 
 /// A new asset can take a moment before it can be downloaded.
 fn patient(servers: &Servers, fetch: &dyn Fn(u64) -> Result<Vec<u8>, NoAsset>, id: u64) -> Result<Vec<u8>, Trouble> {
-    for _ in 0..20 {
+    for _ in 0..40 {
         match fetch(id) {
             Ok(bytes) => return Ok(bytes),
-            Err(NoAsset::Key) => return Err(Trouble::Permission),
+            Err(NoAsset::Key) => return Err(Trouble::Download),
             Err(_) => std::thread::sleep(servers.pause),
         }
     }

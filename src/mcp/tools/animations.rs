@@ -432,7 +432,7 @@ fn correct_animation(ws: &mut Workspace, args: &Args) -> Result<String, String> 
     if flag(args, "accept")?.unwrap_or(false) {
         let done = autocorrect::accept_all(&ws.scene, &mut ws.animation, Some(&keys), settings, &leave);
         ws.show();
-        return Ok(format!("Corrected {}.", count(done, "thing")));
+        return Ok(format!("Corrected {}.", count(done.len(), "thing")));
     }
     let lines = found.iter().take(60).map(|fix| match fix {
         Fix::Pose { bone, frame, from, to } => {

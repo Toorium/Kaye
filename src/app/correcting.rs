@@ -176,7 +176,16 @@ impl KayeApp {
         let Some(now) = &self.correcting else { return };
         let (keys, skipped, settings) = (now.keys.clone(), &now.skipped | &now.corrected, self.settings.animation.correct);
         let mut corrected = self.animation.clone();
-        autocorrect::accept_all(&self.scene, &mut corrected, Some(&keys), settings, &skipped);
+        let done = autocorrect::accept_all(&self.scene, &mut corrected, Some(&keys), settings, &skipped);
+        if let Some(now) = &mut self.correcting {
+            for fix in &done {
+                carry(&mut now.keys, fix);
+                carry(&mut self.watching.fresh, fix);
+                if !fix.is_timing() {
+                    now.corrected.extend(fix.keys());
+                }
+            }
+        }
         self.edit_animation("Correct Animation", |a| *a = corrected);
         self.look_again();
     }

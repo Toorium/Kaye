@@ -468,6 +468,8 @@ pub struct ViewportRenderer {
     textures: HashMap<u64, wgpu::BindGroup>,
     target: Option<Target>,
     texture_id: Option<egui::TextureId>,
+    /// Its picture is only read back, so egui isn't given it. Egui would keep it for good.
+    pub off_screen: bool,
 }
 
 fn create_shadow_map(device: &wgpu::Device, size: u32) -> wgpu::TextureView {
@@ -1030,6 +1032,7 @@ impl ViewportRenderer {
             textures: HashMap::new(),
             target: None,
             texture_id: None,
+            off_screen: false,
         }
     }
 
@@ -1118,6 +1121,7 @@ impl ViewportRenderer {
         let mut renderer = rs.renderer.write();
         match self.texture_id {
             Some(id) => renderer.update_egui_texture_from_wgpu_texture(device, &sample_view, wgpu::FilterMode::Linear, id),
+            None if self.off_screen => {}
             None => {
                 self.texture_id = Some(renderer.register_native_texture(device, &sample_view, wgpu::FilterMode::Linear));
             }
@@ -1548,7 +1552,7 @@ impl ViewportRenderer {
             pass.draw(0..3, 0..1);
         }
         queue.submit([encoder.finish()]);
-        self.texture_id.unwrap()
+        self.texture_id.unwrap_or_default()
     }
 }
 

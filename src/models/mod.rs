@@ -91,11 +91,15 @@ pub fn import_file(path: &Path) -> Result<Imported, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Could not read the file: {e}"))?;
     let name = path.file_name().map_or("model".into(), |n| n.to_string_lossy().into_owned());
     let ending = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    let raw = match ending.as_str() {
-        "gltf" | "glb" => gltf::read(&bytes, path)?,
-        _ => fbx::read(&bytes, path)?,
+    // The libraries that read these can panic on a file that breaks its format's rules.
+    let read = || -> Result<Imported, String> {
+        let raw = match ending.as_str() {
+            "gltf" | "glb" => gltf::read(&bytes, path)?,
+            _ => fbx::read(&bytes, path)?,
+        };
+        build(raw, &name)
     };
-    build(raw, &name)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| Err("That file is damaged.".to_string()))
 }
 
 /// A file named in a model, looked for beside it. What a model says is only trusted as far as
@@ -134,6 +138,23 @@ fn build(mut raw: Raw, file_name: &str) -> Result<Imported, String> {
     let mut rest: Vec<Mat4> = Vec::with_capacity(raw.nodes.len());
     for node in &raw.nodes {
         rest.push(node.bound.unwrap_or_else(|| node.parent.map_or(Mat4::IDENTITY, |p| rest[p]) * node.local));
+    }
+    // A file saved in the middle of a pose has its meshes in that pose, but its bones rest where
+    // they were attached. A sword in a hand goes back there with the hand.
+    let mut posed: Vec<Mat4> = Vec::with_capacity(raw.nodes.len());
+    for node in &raw.nodes {
+        posed.push(node.parent.map_or(Mat4::IDENTITY, |p| posed[p]) * node.local);
+    }
+    for surface in raw.surfaces.iter_mut().filter(|s| s.pulls.is_empty()) {
+        let (was, is) = (posed[surface.node], rest[surface.node]);
+        if was.determinant().abs() < 1e-20 || was.abs_diff_eq(is, 1e-5) {
+            continue;
+        }
+        let back = is * was.inverse();
+        let turn = Mat3::from_mat4(back);
+        let turn = if turn.determinant().abs() > 1e-20 { turn.inverse().transpose() } else { turn };
+        surface.positions.iter_mut().for_each(|p| *p = back.transform_point3(*p));
+        surface.normals.iter_mut().for_each(|n| *n = (turn * *n).normalize_or(Vec3::Y));
     }
     // A mesh that moves by itself needs a bone to do it, and so does whatever carries one.
     let moves: HashSet<usize> = (0..raw.nodes.len()).filter(|n| raw.motions.iter().any(|m| m.frames.iter().any(|f| !f[*n].abs_diff_eq(m.frames[0][*n], 1e-5)))).collect();
@@ -388,4 +409,22 @@ fn needed(track: &[Xf]) -> Vec<usize> {
 fn to_srgb(light: f32) -> f32 {
     let light = light.clamp(0.0, 1.0);
     if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sword_goes_back_to_rest_with_the_hand() {
+        // The hand rests at 1 and was saved lifted to 3, with the sword a step out from it.
+        let at = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+        let node = |name: &str, parent, local, bound| RawNode { name: name.into(), parent, local, bound, bone: name == "Hand" };
+        let block = |node, x: f32, y: f32| Surface { name: format!("Block{node}"), node, positions: vec![Vec3::new(x, y, 0.0), Vec3::new(x + 0.1, y, 0.0), Vec3::new(x, y + 0.1, 0.1)], normals: vec![Vec3::Y; 3], uvs: vec![[0.0; 2]; 3], indices: vec![0, 1, 2], ..Default::default() };
+        let body = Surface { pulls: vec![vec![(0, 1.0)]; 3], ..block(2, 0.0, 1.0) };
+        let nodes = vec![node("Hand", None, at(0.0, 3.0), Some(at(0.0, 1.0))), node("Sword", Some(0), at(1.0, 0.0), None), node("Body", None, Mat4::IDENTITY, None)];
+        let made = build(Raw { nodes, surfaces: vec![body, block(1, 1.0, 3.0)], unitless: true, ..Default::default() }, "posed.glb").unwrap();
+        let low = made.scene.meshes[1].mesh.bounds();
+        assert!((low.0.y - low.1.y / 2.0 - 1.0).abs() < 1e-4, "{low:?}");
+    }
 }

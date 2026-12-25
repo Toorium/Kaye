@@ -105,6 +105,8 @@ function CameraPlayer.Play(_self: any?, name: string?)
 		stride += column.Width
 	end
 	local root = rig:WaitForChild("RootPart") :: BasePart
+	-- Another may have started while this one waited.
+	CameraPlayer:Stop()
 	local camera = workspace.CurrentCamera
 	local kind, subject, view, spot = camera.CameraType, camera.CameraSubject, camera.FieldOfView, camera.CFrame
 

@@ -57,6 +57,11 @@ impl Wanted {
         [width, height].map(|v| (v * fit / 2.0).round() as u32 * 2)
     }
 
+    /// Whether it's all of a loop.
+    fn goes_round(&self, animation: &crate::animation::Animation) -> bool {
+        animation.looping && (self.start, self.end) == (animation.start, animation.end)
+    }
+
     /// How many pictures that makes. A loop's last frame is its first again, so it's left off.
     pub fn count(&self, timeline_fps: f32, looping: bool) -> u32 {
         let length = (self.end - self.start).max(0) as f64 / f64::from(timeline_fps.max(0.1));
@@ -183,9 +188,9 @@ impl KayeApp {
         view.smooth_views = false;
         self.rendering.done = None;
         self.rendering.job = Some(Job {
-            count: wanted.count(fps, self.animation.looping),
+            count: wanted.count(fps, wanted.goes_round(&self.animation)),
             view,
-            viewport: self.settings.viewport.clone(),
+            viewport: crate::settings::ViewportSettings { show_grid: wanted.grid, ..self.settings.viewport.clone() },
             lighting: self.settings.lighting.clone(),
             floor_y: self.view.show_grid_floor_y,
             preparing: Some(rx),
@@ -244,7 +249,11 @@ fn draw(app: &mut KayeApp, rs: &egui_wgpu::RenderState, job: &mut Job) -> Result
         input.style.background_alpha = 0.0;
     }
     let shadows = app.settings.system.shadow_resolution;
-    let renderer = app.rendering.renderer.get_or_insert_with(|| ViewportRenderer::new(&rs.device, true, shadows));
+    let renderer = app.rendering.renderer.get_or_insert_with(|| {
+        let mut renderer = ViewportRenderer::new(&rs.device, true, shadows);
+        renderer.off_screen = true;
+        renderer
+    });
     renderer.configure(&rs.device, true, shadows);
     renderer.render(rs, &input);
     *app.spare_parts.borrow_mut() = input.parts;
@@ -404,7 +413,7 @@ fn fields(app: &KayeApp, ui: &mut Ui, wanted: &mut Wanted) {
         }
     });
     let [width, height] = wanted.size();
-    let count = wanted.count(app.animation.fps, app.animation.looping);
+    let count = wanted.count(app.animation.fps, wanted.goes_round(&app.animation));
     let summary = format!("{width} x {height}, {:.1} seconds, {count} frames", count as f32 / wanted.fps as f32);
     row(ui, "", |ui| {
         ui.label(RichText::new(summary).small().color(theme::text_dim()));

@@ -545,7 +545,9 @@ fn stiffen_small(skin: &Skin, pulls: &mut [Pulls], small: f32) {
 /// have changed while they were being worked out.
 pub fn apply(scene: &mut Scene, worked: &Worked) -> bool {
     let fits = worked.meshes.iter().all(|(skin, _)| kept_mesh(scene, skin.part).is_some_and(|m| m.positions.len() == skin.spot_of.len()));
-    if !fits {
+    let now = |part: PartId| -> HashSet<&str> { skeleton::bones(scene, scene.parts[part].rig).into_iter().map(|b| scene.bones[b].name.as_str()).collect() };
+    let named = || worked.meshes.first().is_none_or(|(skin, _)| now(skin.part) == worked.names.iter().map(String::as_str).collect());
+    if !fits || !named() {
         return false;
     }
     for (skin, pulls) in &worked.meshes {
