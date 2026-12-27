@@ -50,3 +50,11 @@ fn only_whats_here_is_offered() {
     use kaye::settings::Action;
     assert!(!Action::AddBone.is_offered() && !Action::PaintWeights.is_offered() && Action::JoinParts.is_offered());
 }
+
+/// Roblox lets only 10 people sign in until it has reviewed Kaye.
+#[test]
+fn signing_in_waits_for_roblox() {
+    if std::env::var_os("KAYE_ROBLOX_APP").is_none() {
+        assert!(!kaye::login::available());
+    }
+}

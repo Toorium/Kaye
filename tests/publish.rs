@@ -146,7 +146,7 @@ fn a_refusal_says_why() {
     for body in [json!({ "code": "PERMISSION_DENIED", "message": why }), json!({ "errors": [{ "code": 0, "message": why }] }), json!(why)] {
         assert_eq!(answered(403, body), Err(Trouble::Denied(why.into())));
     }
-    assert!(Trouble::Denied(why.into()).text().contains("authorized this creator. If you"));
+    assert!(Trouble::Denied(why.into()).text().contains(if kaye::login::available() { "authorized this creator. If you signed in" } else { "authorized this creator. Check that your API key" }));
     assert_eq!(publish::publish(&at("http://127.0.0.1:1"), &Login::with_key("key"), USER, &upload(Creator::Me)), Err(Trouble::Offline));
 }
 

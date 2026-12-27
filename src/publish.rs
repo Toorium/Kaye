@@ -151,9 +151,13 @@ impl Trouble {
     pub fn text(&self) -> String {
         match self {
             Self::Key => "Roblox didn't accept the API key.".to_string(),
+            Self::Permission if !crate::login::available() => "This API key doesn't include uploading. Make one that has assets with read and write.".to_string(),
             Self::Permission => "This connection to Roblox doesn't include uploading. Connect again and allow it.".to_string(),
-            Self::Denied(why) if why.is_empty() => "Roblox refused, without saying why. If you signed in, connect again and select this account or group on Roblox's page.".to_string(),
-            Self::Denied(why) => format!("Roblox refused: {}. If you signed in, connect again and select this account or group on Roblox's page.", why.trim_end_matches('.')),
+            Self::Denied(why) => {
+                let said = if why.is_empty() { "Roblox refused, without saying why".to_string() } else { format!("Roblox refused: {}", why.trim_end_matches('.')) };
+                let then = if crate::login::available() { "If you signed in, connect again and select this account or group on Roblox's page" } else { "Check that your API key is allowed to do this for this account or group" };
+                format!("{said}. {then}.")
+            }
             Self::Download => "Kaye also has to download the model back, and Roblox refused that. Connect again, or use an API key that has legacy-asset with manage.".to_string(),
             Self::SignIn => "Your Roblox sign-in has ended. Sign in again.".to_string(),
             Self::NotAllowed => "Kaye wasn't allowed in on Roblox's page.".to_string(),

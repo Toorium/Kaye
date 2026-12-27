@@ -50,7 +50,7 @@ No plugin, no export menu, no files to go looking for.
 
 ## Getting started
 
-1. Open Kaye. It asks you to sign in with Roblox the first time. You can skip this, but some meshes and clothing may not show.
+1. Open Kaye. To show private meshes and clothing, and to publish, add a Roblox API key: go to **Edit > Preferences > System** and click **Get Key**.
 2. Click **Import Rig** and pick R6, R15 or a file. For your own rig, right-click it in Studio and pick **Save to File**.
 3. Pose it. Auto Key is on, so every pose gets a key.
 4. Drag the rig from the Workspace on the right straight into Studio. You can also use **File > Publish to Roblox** or **File > Export**.

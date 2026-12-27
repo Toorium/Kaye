@@ -25,8 +25,11 @@ pub const SCHEME: &str = "kaye";
 /// Where Roblox sends the browser after, as it's written on the app's page on Roblox.
 const BACK: &str = "kaye://signed-in";
 /// Kaye's app on Roblox, from https://create.roblox.com/dashboard/credentials. It isn't a
-/// secret. If it's ever empty there's no signing in, only an API key from Preferences.
+/// secret.
 const APP: &str = "3642922326467136698";
+/// Whether Roblox has reviewed that app. Until it has, only 10 people can ever sign in, so
+/// nobody is offered it and an API key from Preferences is the way.
+const REVIEWED: bool = crate::LATER;
 /// Looking up who it is, uploading, and downloading what's theirs.
 const SCOPES: &str = "openid profile asset:read asset:write legacy-asset:manage";
 
@@ -42,7 +45,7 @@ fn app() -> String {
     if let Ok(app) = std::env::var("KAYE_ROBLOX_APP") {
         return app;
     }
-    APP.to_string()
+    if REVIEWED { APP.to_string() } else { String::new() }
 }
 
 /// Whether there's a way to sign in at all, or only API keys.
