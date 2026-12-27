@@ -1,12 +1,12 @@
 {
-    "version":  "2.0.0",
-    "notes":  "The biggest Kaye update so far.\n\n- A completely new look, with a new logo and icons\n- IK rebuilt, with a control at each end of the limb. Foot Lock is part of it now, and your old projects play the same\n- Ragdolls rebuilt with real physics\n- 3D Graph, for bending paths right in the view\n- Shake, Walk Speed, Mirror Cycle, Clean Up Keys, Pivot and a trackball\n- R6 and R15 rigs built in, and swapping a rig while keeping its animation\n- Publish to Roblox, straight from the File menu\n- Kaye for Mac is coming to this release very soon\n\nAnd still the best part: drag your rig out of Kaye and drop it straight into Roblox Studio, with every animation on it.\n\nGood to know:\n\n- 2.0.0 comes with a new license, the Kaye License 2.0. It\u0027s still free, and what you make is yours. If you\u0027re updating, the license in this window is the old one, and the new one is at https://github.com/Toorium/Kaye/blob/main/LICENSE\n- The Plugins menu and selection sets are gone\n- Projects that use the new IK or Shake won\u0027t open in older versions",
+    "version":  "2.1.0",
+    "notes":  "Lighting, cameras and video, plus a lot that was asked for.\n\n- Render Animation makes an MP4 or pictures, with your camera, its effects and your sounds\n- Accustomed, a shading mode made to look like Roblox Studio\n- Lighting is an object in the Workspace now, and every setting can have keys\n- Point, Spot and Surface Lights and Attachments, from your Roblox files or new\n- Camera effects such as Blur, Bloom and Depth of Field, and cameras export with all of it\n- Live Sync shows your pose on the rig in Studio while you work\n- Smart Bone, for hair, tails and capes that swing and stay out of the body\n- New modifiers: Follow, Orbit, Dolly Zoom, Limit Position, Limit Distance, Floor and Wave\n- Scale parts, shapes and whole rigs, and fade them in and out with keys\n- Copy and paste whole rigs, even between projects\n- Each limb has a pivot of its own\n- R6 limbs have Roblox\u0027s rounded edges, with Sharpen for square ones\n\nIn Preferences you can also turn on Smart Timeline, which ends the animation at your last key, and a WASD camera like Studio\u0027s.\n\nFixed:\n\n- Faces that didn\u0027t show up, and the classic smile on heads with a face of their own\n- IK bending the wrong way on some custom rigs. To fix one you already have, take its IK off and add it again\n\nAnd you can still drag your rig out of Kaye and drop it straight into Roblox Studio, with every animation on it.\n\nGood to know:\n\n- Live Sync needs \"Enable Studio as MCP server\" turned on in Studio\u0027s Assistant settings\n- Projects that use the new things won\u0027t open in older versions",
     "files":  [
                   {
                       "path":  "kaye.exe",
-                      "size":  39302144,
-                      "sha256":  "efdbe4264d3d6a851143e8ac73232fa386c23c0d3b59cbd9998147a23a04ff91",
-                      "url":  "https://github.com/Toorium/Kaye/releases/download/v2.0.0/kaye.exe"
+                      "size":  42381824,
+                      "sha256":  "dc9824504cf5bf3698039040e1c4c86519820040ea660563e22ca3477cd51e27",
+                      "url":  "https://github.com/Toorium/Kaye/releases/download/v2.1.0/kaye.exe"
                   }
               ]
 }
