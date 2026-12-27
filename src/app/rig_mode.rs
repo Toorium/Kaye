@@ -11,6 +11,7 @@ use super::side::{ROW_HEIGHT, channel_field, channel_gap, channel_row, info, pro
 use super::skinning::{self, Attaching, BrushSettings, Painting};
 use super::{KayeApp, Selection, ToastKind, theme};
 use crate::animation::{Animation, angles_near};
+use crate::LATER;
 use crate::gizmo::{AxisLock, Moving, OpKind, Session};
 use crate::math::Xf;
 use crate::modifiers;
@@ -117,7 +118,7 @@ impl KayeApp {
 
     /// Whether it's something the Rigging tab moves: where a joint turns, or a bone.
     fn is_pivot(&self, bone: BoneId) -> bool {
-        matches!(self.scene.bones[bone].link, BoneLink::Joint { .. } | BoneLink::Skinned { .. })
+        matches!(self.scene.bones[bone].link, BoneLink::Joint { .. }) || (LATER && skeleton::is_bone(&self.scene, bone))
     }
 
     /// Joins every picked part after the first to the first, with a Motor6D each.
@@ -168,7 +169,7 @@ impl KayeApp {
     pub fn rig_delete(&mut self) {
         let picks = self.rigging.picks.clone();
         match self.selection {
-            Selection::Bone(bone) if skeleton::is_bone(&self.scene, bone) => {
+            Selection::Bone(bone) if LATER && skeleton::is_bone(&self.scene, bone) => {
                 let bones: Vec<BoneId> = std::iter::once(bone).chain(self.extra_bones.iter().copied()).collect();
                 self.edit_rig("Delete bone", |scene, animation| {
                     for gone in skeleton::delete(scene, &bones) {
@@ -262,7 +263,9 @@ impl KayeApp {
     }
 
     pub(super) fn rig_shortcuts(&mut self, ctx: &egui::Context) {
-        skinning::shortcuts(self, ctx);
+        if LATER {
+            skinning::shortcuts(self, ctx);
+        }
         if self.pressed(ctx, Action::JoinParts) {
             self.join_picked();
         }
@@ -314,7 +317,9 @@ pub fn tools(app: &KayeApp) -> Vec<Vec<ToolButton>> {
         ],
         vec![ToolButton::new(Icon::Attachment, tint, part, app.tip(Action::AddAttachment), |app, _| app.add_attachment())],
     ];
-    groups.extend(skinning::tools(app));
+    if LATER {
+        groups.extend(skinning::tools(app));
+    }
     groups
 }
 
@@ -349,7 +354,7 @@ fn rows(scene: &Scene) -> Vec<(usize, Row)> {
             continue;
         }
         rows.push((0, Row::Rig(rig_id)));
-        let bones = skeleton::bones(scene, rig_id);
+        let bones = if LATER { skeleton::bones(scene, rig_id) } else { Vec::new() };
         let mut next: Vec<(usize, BoneId)> = bones.iter().rev().filter(|b| skeleton::parent(scene, **b).is_none()).map(|b| (1, *b)).collect();
         while let Some((depth, bone)) = next.pop() {
             rows.push((depth, Row::Bone(bone)));
@@ -462,7 +467,7 @@ pub fn properties(app: &mut KayeApp, ui: &mut Ui) {
                 return;
             }
             match app.selection {
-                Selection::Bone(b) if skeleton::is_bone(&app.scene, b) => bone_properties(app, ui, b),
+                Selection::Bone(b) if LATER && skeleton::is_bone(&app.scene, b) => bone_properties(app, ui, b),
                 Selection::Part(p) => part_properties(app, ui, p),
                 Selection::Bone(b) if matches!(app.scene.bones[b].link, BoneLink::Joint { .. }) => joint_properties(app, ui, b),
                 Selection::Attachment(a) => attachment_properties(app, ui, a),
@@ -604,7 +609,9 @@ fn rig_properties(app: &mut KayeApp, ui: &mut Ui, rig: RigId) {
     section(ui, "Rig", |ui| {
         info(ui, "Parts", &parts.to_string());
         info(ui, "Joints", &joints.to_string());
-        info(ui, "Bones", &skeleton::bones(&app.scene, rig).len().to_string());
+        if LATER {
+            info(ui, "Bones", &skeleton::bones(&app.scene, rig).len().to_string());
+        }
         info(ui, "Attachments", &attachments.to_string());
     });
 }

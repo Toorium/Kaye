@@ -29,10 +29,13 @@ pub struct Imported {
 }
 
 /// Every kind of file that opens as a rig.
-pub const EXTENSIONS: [&str; 7] = ["rbxm", "rbxmx", "rblxm", "fbx", "gltf", "glb", "obj"];
+pub const EXTENSIONS: &[&str] = if crate::LATER { &["rbxm", "rbxmx", "rblxm", "fbx", "gltf", "glb", "obj"] } else { &["rbxm", "rbxmx", "rblxm"] };
 
 pub fn import_file(path: &Path) -> Result<Imported, String> {
     if crate::models::is_model(path) {
+        if !crate::LATER {
+            return Err("Kaye can't open 3D models from other programs yet. Bring it into Roblox Studio, then save it from there as an .rbxm.".into());
+        }
         return crate::models::import_file(path);
     }
     let bytes = std::fs::read(path).map_err(|e| format!("Could not read the file: {e}"))?;
@@ -53,7 +56,7 @@ pub(crate) fn read_dom(bytes: &[u8]) -> Result<WeakDom, String> {
     } else if bytes.starts_with(b"<roblox") {
         rbx_xml::from_reader_default(bytes).map_err(|e| format!("Not a valid .rbxmx file: {e}"))
     } else {
-        Err("This is not a Roblox model file. Kaye opens .rbxm and .rbxmx from Studio, and .fbx, .gltf, .glb and .obj.".into())
+        Err("This is not a Roblox model file. Kaye opens .rbxm and .rbxmx from Studio.".into())
     }
 }
 
@@ -102,7 +105,11 @@ pub fn import_dom(dom: &WeakDom, file_name: &str) -> Result<Imported, String> {
     let loose: Vec<Ref> = descendants(dom, dom.root().children()).into_iter().filter(|r| !in_a_rig.contains(r)).collect();
     let loose = instances::adopt_loose(&mut out.scene, dom, &loose);
     if out.scene.parts.is_empty() && out.sequences.is_empty() && !loose {
-        return Err("The file opened, but it has no parts, rigs or effects in it.".into());
+        let kept_back = |r: &Ref| dom.get_by_ref(*r).and_then(|i| instances::Kind::from_class(&i.class)).is_some_and(instances::Kind::is_effect);
+        if !crate::LATER && descendants(dom, dom.root().children()).iter().any(kept_back) {
+            return Err("That file only has particles, Beams or Trails in it, which Kaye doesn't show yet.".into());
+        }
+        return Err("The file opened, but it has no parts, rigs or lights in it.".into());
     }
     out.scene.evaluate();
     out.scene.compute_tails();

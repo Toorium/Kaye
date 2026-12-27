@@ -12,7 +12,9 @@ use kaye::scene::{BoneId, BoneKind, Scene};
 use kaye::{posing, project};
 
 fn rig(file: &str) -> Scene {
-    import_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(file)).unwrap().scene
+    // Models from other programs are kept back for a later update, and still have to work.
+    let open = if file.starts_with("models/") { kaye::models::import_file } else { import_file };
+    open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(file)).unwrap().scene
 }
 
 fn bone(s: &Scene, name: &str) -> BoneId {

@@ -13,7 +13,7 @@ use std::time::Duration;
 use glam::{Quat, Vec3};
 use kaye::animation::Animation;
 use kaye::assets::NoAsset;
-use kaye::import::import_file;
+use kaye::models::import_file;
 use kaye::login::Login;
 use kaye::math::Xf;
 use kaye::models::send::{self, Sent};

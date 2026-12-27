@@ -520,6 +520,7 @@ fn key_types_and_priority_change() {
     assert!(refused(&mut ws, "set_range", json!({ "priority": "Urgent" })).starts_with("There's no priority called \"Urgent\"."));
 }
 
+#[cfg(feature = "later")]
 #[test]
 fn a_mesh_gets_a_skeleton() {
     let scene = import_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/models/man.obj")).unwrap().scene;

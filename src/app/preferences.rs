@@ -500,7 +500,7 @@ fn keymap(app: &mut KayeApp, ui: &mut Ui) {
     });
     let filter = app.prefs.filter.trim().to_lowercase();
     let mut section = "";
-    for action in Action::ALL.iter().copied() {
+    for action in Action::ALL.iter().copied().filter(|a| a.is_offered()) {
         let combo = app.settings.keys.get(action);
         let text = combo.label();
         if !filter.is_empty() && !action.label().to_lowercase().contains(&filter) && !text.to_lowercase().contains(&filter) {

@@ -1,5 +1,10 @@
 //! Kaye: a Blender-style animation tool built only for Roblox rigs.
 
+/// Whether to offer what's kept back for a later update: particles, Beams and Trails, rigs from
+/// other programs, and making bones and painting weights in the Rigging tab. A project that has
+/// any of it already still opens, plays and exports with it. `--features later` turns it on.
+pub const LATER: bool = cfg!(feature = "later");
+
 pub mod accustomed;
 pub mod animation;
 pub mod app;

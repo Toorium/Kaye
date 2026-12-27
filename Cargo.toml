@@ -43,6 +43,8 @@ ustr = "1.1.0"
 [features]
 # Scripted UI testing: see src/devscript.rs.
 devtools = []
+# What's built and kept back for a later update: see LATER in src/lib.rs.
+later = []
 
 # Without devtools, KAYE_SETTINGS is ignored and a run would touch the real settings.
 [[example]]

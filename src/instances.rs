@@ -39,6 +39,11 @@ pub enum Kind {
 impl Kind {
     pub const ALL: [Kind; 7] = [Kind::Attachment, Kind::PointLight, Kind::SpotLight, Kind::SurfaceLight, Kind::Emitter, Kind::Beam, Kind::Trail];
 
+    /// The ones there are to add.
+    pub fn offered() -> impl Iterator<Item = Kind> {
+        Kind::ALL.into_iter().filter(|k| crate::LATER || !k.is_effect())
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Kind::Attachment => "Attachment",
@@ -717,12 +722,12 @@ pub fn lights(scene: &Scene) -> Vec<Placed> {
 
 /// Which instances in a model turn into objects: every light and effect, and the Attachments
 /// that hold one or that a Beam or Trail ends at. The rest, which are for accessories and
-/// constraints, stay the Rigging tab's.
+/// constraints, stay the Rigging tab's. Effects stay in the model as they are until they're offered.
 fn wanted(dom: &WeakDom, order: &[Ref]) -> HashSet<Ref> {
     let mut out = HashSet::new();
     for r in order {
         let Some(inst) = dom.get_by_ref(*r) else { continue };
-        let Some(kind) = Kind::from_class(&inst.class).filter(|k| *k != Kind::Attachment) else {
+        let Some(kind) = Kind::from_class(&inst.class).filter(|k| *k != Kind::Attachment && (crate::LATER || !k.is_effect())) else {
             continue;
         };
         out.insert(*r);

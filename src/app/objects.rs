@@ -39,7 +39,7 @@ pub fn tint(kind: Kind) -> Color32 {
 
 /// The items that add one, for menus.
 pub fn new_items(app: &mut KayeApp, ui: &mut Ui, folder: Option<FolderId>, into: Option<Holder>) {
-    for kind in Kind::ALL {
+    for kind in Kind::offered() {
         if matches!(kind, Kind::PointLight | Kind::Emitter) {
             ui.separator();
         }

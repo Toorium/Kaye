@@ -467,7 +467,7 @@ fn file_menu(app: &mut KayeApp, ui: &mut Ui) {
                 }
             });
         });
-        if item(ui, "Upload Model to Roblox...", "", own.is_some_and(|r| !crate::models::send::unsent(&app.scene, r).is_empty())) {
+        if (crate::LATER || own.is_some()) && item(ui, "Upload Model to Roblox...", "", own.is_some_and(|r| !crate::models::send::unsent(&app.scene, r).is_empty())) {
             if let Some(rig) = own {
                 app.open_send(rig);
             }
@@ -892,7 +892,7 @@ fn object_tools() -> Vec<ToolButton> {
             app.add_instance(kind, app.selected_folder(), into);
         })
     };
-    Kind::ALL.map(add).into()
+    Kind::offered().map(add).collect()
 }
 
 fn import_tools() -> Vec<ToolButton> {

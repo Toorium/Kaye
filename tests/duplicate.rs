@@ -15,7 +15,9 @@ use kaye::{skeleton, weights};
 const FAR: Vec3 = Vec3::new(12.0, 0.0, 0.0);
 
 fn sample(name: &str) -> Scene {
-    let mut scene = import_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(name)).unwrap().scene;
+    // Models from other programs are kept back for a later update, and still have to work.
+    let open = if name.starts_with("models/") { kaye::models::import_file } else { import_file };
+    let mut scene = open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(name)).unwrap().scene;
     scene.evaluate();
     scene
 }

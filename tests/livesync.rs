@@ -96,7 +96,7 @@ impl Drop for Ending {
 
 fn rig() -> Scene {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/models");
-    let mut scene = kaye::import::import_file(&folder.join("man.fbx")).unwrap().scene;
+    let mut scene = kaye::models::import_file(&folder.join("man.fbx")).unwrap().scene;
     scene.evaluate();
     scene
 }

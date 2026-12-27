@@ -705,6 +705,12 @@ macro_rules! actions {
                 KeyCombo::parse(text).expect("built-in shortcut is valid")
             }
 
+            /// Whether there's anything for it to do in this version.
+            pub fn is_offered(self) -> bool {
+                use Action::*;
+                crate::LATER || !matches!(self, AddBone | ExtrudeBone | MirrorBones | PaintWeights | SmallerBrush | LargerBrush)
+            }
+
             /// The action a settings file means, or nothing for one this version doesn't have.
             fn named(name: String) -> Option<Self> {
                 serde_json::from_value(serde_json::Value::String(name)).ok()
@@ -848,7 +854,7 @@ impl KeyMap {
         let flying = |a: Action| a.section() == Action::FlyForward.section();
         Action::ALL
             .iter()
-            .any(|other| *other != action && flying(*other) == flying(action) && self.get(*other) == combo && modal(*other) == modal(action) && !apart(action, *other) && !apart(*other, action))
+            .any(|other| *other != action && other.is_offered() && action.is_offered() && flying(*other) == flying(action) && self.get(*other) == combo && modal(*other) == modal(action) && !apart(action, *other) && !apart(*other, action))
     }
 }
 
@@ -889,7 +895,7 @@ mod tests {
         assert!(keys.conflicts(Action::FlyUp) && keys.conflicts(Action::FlyForward));
         assert!(!keys.conflicts(Action::ToolMove));
         keys.set(Action::AddBone, KeyCombo::parse("W").unwrap());
-        assert!(keys.conflicts(Action::AddBone), "tools work in the Rigging tab too");
+        assert_eq!(keys.conflicts(Action::AddBone), crate::LATER, "tools work in the Rigging tab too");
         let nav = Settings::default().navigation;
         assert!(nav.auto_ortho && !nav.fly, "Auto Orthographic starts on, and flying off");
     }

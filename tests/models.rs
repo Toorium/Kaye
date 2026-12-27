@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use glam::Vec3;
 use kaye::animation::Animation;
-use kaye::import::{Imported, import_file};
+use kaye::import::Imported;
+use kaye::models::import_file;
 use kaye::math::Xf;
 use kaye::models::kept;
 use kaye::rbxmesh::{RobloxMesh, asset_id};

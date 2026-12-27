@@ -1,6 +1,9 @@
 //! Attachments, lights and effects as objects: coming in from models, going with what they're
 //! in, keys, undo, copies, deleting and older projects.
 
+// Particles are kept back for a later update, and most of this is about them.
+#![cfg_attr(not(feature = "later"), allow(unused_imports, dead_code))]
+
 use std::path::Path;
 
 use glam::{Quat, Vec3};
@@ -71,6 +74,7 @@ fn arm(scene: &Scene) -> (BoneId, usize) {
     (bone, scene.parts.iter().position(|p| p.drive == Drive::Bone(bone)).unwrap())
 }
 
+#[cfg(feature = "later")]
 #[test]
 fn effects_come_in_with_everything_studio_set() {
     let scene = torch();
@@ -98,6 +102,7 @@ fn effects_come_in_with_everything_studio_set() {
     assert_eq!(instances::lights(&scene).len(), 1);
 }
 
+#[cfg(feature = "later")]
 #[test]
 fn effects_with_no_part_stand_by_themselves() {
     let alone = InstanceBuilder::new("Attachment").with_name("Boom").with_child(emitter()).with_child(emitter().with_name("Smoke"));
@@ -129,6 +134,7 @@ fn a_light_in_a_hand_goes_with_it() {
     assert!(instances::lights(&scene).is_empty());
 }
 
+#[cfg(feature = "later")]
 #[test]
 fn settings_have_keys_and_switches_hold_between_them() {
     let mut scene = torch();
@@ -152,6 +158,7 @@ fn settings_have_keys_and_switches_hold_between_them() {
     assert_eq!(at(30.0), (20.0, 0.0));
 }
 
+#[cfg(feature = "later")]
 #[test]
 fn a_burst_waits_out_its_delay_and_quiets_a_new_emitter() {
     let mut scene = torch();
@@ -170,6 +177,7 @@ fn a_burst_waits_out_its_delay_and_quiets_a_new_emitter() {
     assert_eq!(instances::number(&scene, new, Prop::Enabled).x, 0.0, "only the burst comes out");
 }
 
+#[cfg(feature = "later")]
 #[test]
 fn what_is_in_something_goes_when_it_does() {
     let mut scene = torch();
@@ -202,6 +210,7 @@ fn a_beam_lets_go_of_an_attachment_that_is_deleted() {
     assert_eq!(scene.bones[beam].object.as_ref().unwrap().ends, [Some(tip), None]);
 }
 
+#[cfg(feature = "later")]
 #[test]
 fn separate_modifiers_leave_effects_alone() {
     let mut scene = torch();
@@ -217,6 +226,7 @@ fn separate_modifiers_leave_effects_alone() {
     assert!(instances::control_of(&scene, fire, Prop::Emit).is_some());
 }
 
+#[cfg(feature = "later")]
 #[test]
 fn copies_have_their_own_and_grow_with_the_rig() {
     let mut scene = torch();
@@ -240,6 +250,7 @@ fn copies_have_their_own_and_grow_with_the_rig() {
     assert_eq!(instances::number(&scene, named(&scene, "Fire"), Prop::Speed).x, 2.0, "the first one stays as it was");
 }
 
+#[cfg(feature = "later")]
 #[test]
 fn a_second_model_keeps_its_effects_to_itself() {
     let mut scene = r6();
@@ -276,6 +287,7 @@ fn parent<'a>(dom: &'a WeakDom, inst: &Instance) -> &'a Instance {
     dom.get_by_ref(inst.parent()).unwrap()
 }
 
+#[cfg(feature = "later")]
 #[test]
 fn effects_go_back_to_roblox_as_they_came() {
     let (scene, animation) = (torch(), Animation::default());
@@ -334,6 +346,7 @@ fn what_kaye_adds_or_deletes_is_added_and_deleted_there() {
     }
 }
 
+#[cfg(feature = "later")]
 #[test]
 fn whats_keyed_comes_with_a_script_that_plays_it() {
     let mut scene = torch();

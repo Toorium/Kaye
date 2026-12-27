@@ -154,7 +154,11 @@ pub(super) fn specs() -> Vec<Spec> {
         Spec {
             name: "import_file",
             title: "Import file",
-            description: "Bring a file into Kaye, as dropping it on the window does: a Roblox model (.rbxm or .rbxmx) or a 3D model (.fbx, .gltf, .glb or .obj, with its bones and animations) comes in as a rig or model, a picture or video as a reference, and a sound onto the timeline. A .kaye project opens in place of what's open, and Kaye asks its owner first if that isn't saved. With replace, the rig in the file takes the place of one that's here and keeps its animations, IK and other modifiers, as Replace in its Properties does. That needs the same bones, by name. It takes a moment, so call get_scene after.",
+            description: if crate::LATER {
+                "Bring a file into Kaye, as dropping it on the window does: a Roblox model (.rbxm or .rbxmx) or a 3D model (.fbx, .gltf, .glb or .obj, with its bones and animations) comes in as a rig or model, a picture or video as a reference, and a sound onto the timeline. A .kaye project opens in place of what's open, and Kaye asks its owner first if that isn't saved. With replace, the rig in the file takes the place of one that's here and keeps its animations, IK and other modifiers, as Replace in its Properties does. That needs the same bones, by name. It takes a moment, so call get_scene after."
+            } else {
+                "Bring a file into Kaye, as dropping it on the window does: a Roblox model (.rbxm or .rbxmx) comes in as a rig or model, a picture or video as a reference, and a sound onto the timeline. A .kaye project opens in place of what's open, and Kaye asks its owner first if that isn't saved. With replace, the rig in the file takes the place of one that's here and keeps its animations, IK and other modifiers, as Replace in its Properties does. That needs the same bones, by name. It takes a moment, so call get_scene after."
+            },
             kind: Kind::Window,
             schema: schema(
                 json!({

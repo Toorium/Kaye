@@ -32,15 +32,14 @@ No plugin, no export menu, no files to go looking for.
 ## What it does
 
 - **Rigs:** R6, R15, custom and skinned rigs from Studio, or a ready-made R6 or R15 in one click. Swap a rig for another and keep its animation.
-- **From Blender and others:** open `.fbx`, `.gltf`, `.glb` and `.obj` files with their meshes, bones, weights and animations.
 - **Posing:** IK with a control at each end of the limb, Blender's G and R keys, mirroring, breakdowns and snapping.
 - **Animating:** a timeline and Graph Editor, plus a 3D Graph for bending paths right in the view. Onion skins, animated cameras, sounds and reference videos.
 - **Physics:** ragdolls that land on things and lie still, springs for hair and capes, and Shake for anything that trembles.
 - **Live Sync:** the rig in your open Studio place shows your pose while you work in Kaye.
-- **Effects and lights:** Roblox's particles, beams, trails and lights, from your own files or new. Play them or set off a burst anywhere on the timeline, and fade parts in and out.
+- **Lights:** Roblox's point, spot and surface lights, from your own files or new. Key their settings, and fade parts in and out.
 - **Rendering:** make a video of an animation, with your camera, its effects and your sounds.
-- **Into Roblox:** drag the rig into Studio, publish the animation straight to Roblox, or export a file, with markers and priority. Your own model can go up with it from **File > Upload Model to Roblox**.
-- **Rigging:** join parts with Motor6Ds and move their joints. Give a mesh bones by clicking or with a ready-made skeleton, attach it in one click, and paint which bone moves what.
+- **Into Roblox:** drag the rig into Studio, publish the animation straight to Roblox, or export a file, with markers and priority.
+- **Rigging:** join parts with Motor6Ds and move their joints.
 - **AI apps:** Claude, ChatGPT and others can work in Kaye while you watch, once you turn it on in Preferences.
 
 ## Download

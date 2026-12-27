@@ -119,7 +119,9 @@ pub fn specs() -> Vec<Spec> {
     // Files and pictures come last, after everything that changes the work.
     let files = specs.split_off(specs.iter().position(|s| s.name == "save_project").unwrap_or(specs.len()));
     specs.extend(animations::specs());
-    specs.extend(bones::specs());
+    if crate::LATER {
+        specs.extend(bones::specs());
+    }
     specs.extend(objects::specs());
     specs.extend(modifier::specs());
     specs.extend(window::specs());
@@ -338,7 +340,7 @@ pub fn run(name: &str, args: &Args, ws: &mut Workspace, project: Option<&Path>) 
         "export_rbxm" => export_rbxm(ws, args).map(Outcome::Export),
         "view_picture" => view_picture(ws, args).map(Outcome::Picture),
         _ => animations::run(name, args, ws)
-            .or_else(|| bones::run(name, args, ws))
+            .or_else(|| bones::run(name, args, ws).filter(|_| crate::LATER))
             .or_else(|| objects::run(name, args, ws))
             .or_else(|| modifier::run(name, args, ws))
             .or_else(|| window::run(name, args, ws))
